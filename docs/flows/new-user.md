@@ -56,6 +56,26 @@ curl -fsSL https://raw.githubusercontent.com/songzhekb/kitport/main/install.sh |
 
 ### ② `kp init`
 
+#### 2-0 检查 GitHub 能否访问
+
+`kp init`、`kp apply`、`kp sync` 开始前都先做这一步，**在改动电脑之前**完成。
+
+- 检查对象：`github.com`、`api.github.com`、下载用的 `objects.githubusercontent.com`；macOS 需要装 Homebrew 时再加 `ghcr.io`。
+- 方式：用 HTTPS 请求，每个地址最多等 5 秒，几个地址同时检查（ICMP ping 常被防火墙拦，不可靠）。
+- 全部正常：只显示一行 `✓ GitHub 连接正常`，不打断流程。
+- 有任何一个不通：
+
+```
+✗ 无法访问 GitHub（api.github.com 5 秒内无响应）
+
+kitport 的清单保存、软件下载都依赖 GitHub，现在继续很可能中途失败。
+本机没有做任何改动。
+
+请确认网络可以访问 GitHub 后，重新运行  kp init
+```
+
+> 设计点：在动手之前就发现网络问题，比装到一半失败好（结果可靠排第一）。提示里写清「本机没有做任何改动」，让用户放心重试。
+
 #### 2-1 开场：先说清楚要做什么
 
 ```
@@ -282,7 +302,8 @@ kitport 不会读取、保存或上传密码、token、SSH 私钥等任何凭据
 
 | 情况 | 处理 |
 |---|---|
-| 断网、GitHub 访问失败 | 说明哪一步失败，提示重新运行同一条命令；已完成的步骤不重复 |
+| 开始前 GitHub 访问不了 | 2-0 检查拦下，不做任何改动，提示确认网络后重试 |
+| 运行中途断网 | 说明哪一步失败，提示重新运行同一条命令；已完成的步骤不重复 |
 | 运行中按 Ctrl+C | 记录进度；下次运行时询问「继续上次的安装？」 |
 | 仓库名已被占用 | 让用户选择：使用已有仓库（是 kitport 仓库时）/ 换一个名字 |
 | 仓库是公开的 | 拒绝保存，说明原因 |
