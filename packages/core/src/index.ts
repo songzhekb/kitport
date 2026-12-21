@@ -66,3 +66,25 @@ export type {
   RuntimeCheckItem,
   ToolCheckItem,
 } from "./check.ts";
+
+export {
+  appendWindowsPath,
+  detectDepsState,
+  executeDepsPlan,
+  formatDepsExecutionResult,
+  formatDepsPlan,
+  pathContainsDir,
+  planDeps,
+  resolveMiseShimsDir,
+  WINDOWS_USER_ENV_KEY,
+} from "./deps.ts";
+export type {
+  DepsAction,
+  DepsActionKind,
+  DepsExecutionResult,
+  DepsPlan,
+  DepsRequirements,
+  DepsState,
+  DepsStepResult,
+  ExecuteDepsOptions,
+} from "./deps.ts";

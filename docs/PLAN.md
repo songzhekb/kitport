@@ -312,7 +312,7 @@
 | 3 | ✅ 检查 GitHub 能否访问，读取系统代理设置（2026-12-21 完成） | 否 | 问题 2 |
 | 4 | ✅ `kp apply --dry-run`：对比清单和本机，列出计划（支持本地与 `github:` 清单，2026-12-21 完成） | 否 | 只读，可在开发电脑上反复测 |
 | 5 | ✅ `kp check`：检查实际执行到的版本与来源路径（2026-12-21 完成） | 否 | 问题 23 |
-| 6 | 准备依赖：mise 安装并在 PowerShell / zsh / fish 中激活；macOS 自动装 Homebrew；没有 `gh` 就装上 | 是 | 体验要求 2、3 |
+| 6 | ✅ 准备依赖：按需安装 mise / gh / macOS Homebrew，备份并把 mise shims 加入用户 PATH（2026-12-21 完成） | 是 | 体验要求 2、3 |
 | 7 | `kp apply` 执行：并行下载、顺序安装；Windows 只授权一次；失败汇总；中断续装 | 是 | 体验要求 1、4，问题 19、20 |
 | 8 | 安装脚本 `install.ps1` / `install.sh`（Bun 运行时 + kp.js + 启动脚本）和 `kp self-update`；实测 `.cmd` 的 Ctrl+C 提示、下载来的 `.ps1` 是否被执行策略拦 | 是 | M0 结果 1、6 |
 | 9 | 发布流程：GitHub Actions 打包 kp.js 并生成 SHA256；GitHub Pages + `kitport.kelvoid.com`（DNS 由用户添加） | 否 | — |

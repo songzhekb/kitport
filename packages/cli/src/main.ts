@@ -1,16 +1,22 @@
+import { createInterface } from "node:readline/promises";
 import {
   checkGitHub,
   checkMachine,
   createManifestReader,
   createRealSys,
+  detectDepsState,
   detectProxy,
+  executeDepsPlan,
   formatApplyPlan,
   formatCheckReport,
+  formatDepsExecutionResult,
+  formatDepsPlan,
   formatError,
   formatGitHubCheckResult,
   isGitHubRef,
   loadManifest,
   planApply,
+  planDeps,
   scanMachine,
   type GitHubCheckResult,
   type ManifestReader,
@@ -26,17 +32,31 @@ const HELP = `kitport ${VERSION}
   kp sync     按清单安装，或在多台电脑之间保持一致
 
 团队场景：
-  kp apply <地址> --dry-run   按清单预览将要安装的内容（不改动本机）
-  kp check <地址>             检查本机是否与清单一致`;
+  kp apply <地址> [--dry-run] [--yes]   按清单准备依赖并安装（加 --dry-run 仅预览）
+  kp check <地址>                       检查本机是否与清单一致`;
 
 export interface CliIO {
   out: (text: string) => void;
   err: (text: string) => void;
+  /** 交互式确认；未提供时从标准输入读取（非交互终端返回 false） */
+  confirm?: (prompt: string) => Promise<boolean>;
+}
+
+async function defaultConfirm(prompt: string): Promise<boolean> {
+  if (!process.stdin.isTTY) return false;
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const answer = (await rl.question(prompt)).trim().toLowerCase();
+    return answer === "" || answer === "y" || answer === "yes";
+  } finally {
+    rl.close();
+  }
 }
 
 const defaultIO: CliIO = {
   out: (text) => console.log(text),
   err: (text) => console.error(text),
+  confirm: defaultConfirm,
 };
 
 async function loadManifestForCli(
@@ -44,7 +64,7 @@ async function loadManifestForCli(
   retryCommand: string,
   sys: Sys,
   io: CliIO,
-): Promise<ResolvedManifest | undefined> {
+): Promise<{ resolved?: ResolvedManifest; proxyUrl?: string }> {
   const proxy = await detectProxy(sys);
   const baseReader = createManifestReader(sys, { proxyUrl: proxy.url });
 
@@ -65,54 +85,90 @@ async function loadManifestForCli(
   const loaded = await loadManifest(target, reader);
   if (netFailure) {
     io.err(formatGitHubCheckResult(netFailure, retryCommand));
-    return undefined;
+    return {};
   }
   if (!loaded.resolved) {
     for (const e of loaded.errors) io.err(formatError(e));
-    return undefined;
+    return {};
   }
-  return loaded.resolved;
+  return { resolved: loaded.resolved, proxyUrl: proxy.url };
 }
 
 async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number> {
   let target: string | undefined;
   let dryRun = false;
+  let yes = false;
 
   for (const arg of args) {
     if (arg === "--dry-run") {
       dryRun = true;
+    } else if (arg === "--yes" || arg === "-y") {
+      yes = true;
     } else if (arg === "-h" || arg === "--help") {
-      io.out("用法：kp apply <本地路径或 github:<owner>/<repo>[/<路径>]> --dry-run");
+      io.out("用法：kp apply <本地路径或 github:<owner>/<repo>[/<路径>]> [--dry-run] [--yes]");
       return 0;
     } else if (arg.startsWith("-")) {
-      io.err(`未知选项：${arg}\n用法：kp apply <地址> --dry-run`);
+      io.err(`未知选项：${arg}\n用法：kp apply <地址> [--dry-run] [--yes]`);
       return 1;
     } else if (target === undefined) {
       target = arg;
     } else {
-      io.err(`参数过多：${arg}\n用法：kp apply <地址> --dry-run`);
+      io.err(`参数过多：${arg}\n用法：kp apply <地址> [--dry-run] [--yes]`);
       return 1;
     }
   }
 
   if (!target) {
-    io.err("请指定清单路径或 GitHub 地址。\n用法：kp apply <地址> --dry-run");
+    io.err("请指定清单路径或 GitHub 地址。\n用法：kp apply <地址> [--dry-run] [--yes]");
     return 1;
   }
 
-  if (!dryRun) {
-    io.err(`安装功能尚未实现，请先加上 --dry-run 预览计划：\n  kp apply ${target} --dry-run`);
-    return 1;
-  }
-
-  const resolved = await loadManifestForCli(target, `kp apply ${target} --dry-run`, sys, io);
+  const retryCommand = dryRun ? `kp apply ${target} --dry-run` : `kp apply ${target}`;
+  const { resolved, proxyUrl } = await loadManifestForCli(target, retryCommand, sys, io);
   if (!resolved) return 1;
 
-  // 第一次运行 winget 时可能要十几秒（更新软件源），先告诉用户在做什么
-  io.err("正在扫描本机已安装的软件和运行环境…");
-  const state = await scanMachine(sys);
-  const plan = planApply(resolved, state);
-  io.out(formatApplyPlan(plan, { dryRun: true }));
+  if (dryRun) {
+    // 第一次运行 winget 时可能要十几秒（更新软件源），先告诉用户在做什么
+    io.err("正在扫描本机已安装的软件和运行环境…");
+    const state = await scanMachine(sys);
+    const plan = planApply(resolved, state);
+    io.out(formatApplyPlan(plan, { dryRun: true }));
+    return 0;
+  }
+
+  // 非 --dry-run：先准备底层依赖（gh、mise、macOS Homebrew 及启用 PATH）
+  io.err("正在检查所需依赖…");
+  const depsState = await detectDepsState(sys);
+  const needMise = Object.keys(resolved.runtimes).length > 0 || Object.keys(resolved.tools).length > 0;
+  const needBrew = sys.platform === "macos" && (Object.keys(resolved.packages).length > 0 || needMise);
+  const depsPlan = planDeps(depsState, { needMise, needGh: true, needBrew }, sys.homeDir);
+
+  if (depsPlan.blocker) {
+    io.err(formatDepsPlan(depsPlan));
+    return 1;
+  }
+
+  if (depsPlan.actions.length > 0) {
+    io.out(formatDepsPlan(depsPlan));
+    if (!yes) {
+      const confirmFn = io.confirm ?? defaultConfirm;
+      const confirmed = await confirmFn("\n继续？[Y/n] ");
+      if (!confirmed) {
+        io.out("已取消，本机没有做任何改动。");
+        return 0;
+      }
+    }
+    const execResult = await executeDepsPlan(depsPlan, sys, {
+      proxyUrl,
+      onProgress: (msg) => io.err(msg),
+    });
+    io.out(formatDepsExecutionResult(execResult));
+    if (!execResult.ok) return 1;
+  } else {
+    io.out(formatDepsPlan(depsPlan));
+  }
+
+  io.out(`\n依赖准备已完成。安装清单中软件与运行环境的功能将在下一步接入；现在可运行 kp apply ${target} --dry-run 预览计划。`);
   return 0;
 }
 
@@ -139,7 +195,7 @@ async function handleCheck(args: string[], sys: Sys, io: CliIO): Promise<number>
     return 1;
   }
 
-  const resolved = await loadManifestForCli(target, `kp check ${target}`, sys, io);
+  const { resolved } = await loadManifestForCli(target, `kp check ${target}`, sys, io);
   if (!resolved) return 1;
 
   io.err("正在检查本机环境…");

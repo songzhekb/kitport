@@ -1,0 +1,431 @@
+// M1 第 6 项：准备底层依赖（mise、gh、macOS Homebrew）并启用 mise（将 shims 目录加入用户 PATH）。
+// 改动前先备份原 PATH / 配置文件，所有系统操作均通过 Sys 接口完成。
+import { posix, win32 } from "node:path";
+import type { Platform, Sys } from "./sys.ts";
+
+function joinFor(platform: Platform, ...parts: string[]): string {
+  return platform === "windows" ? win32.join(...parts) : posix.join(...parts);
+}
+
+export const WINDOWS_USER_ENV_KEY = "HKCU\\Environment";
+
+export interface DepsState {
+  platform: Platform;
+  wingetInstalled: boolean;
+  brewInstalled: boolean;
+  miseInstalled: boolean;
+  ghInstalled: boolean;
+  miseShimsDir: string;
+  /** Windows 用户级 PATH 原文（来自 HKCU\Environment\Path） */
+  userPath?: string;
+  /** mise shims 目录是否已在持久化的用户 PATH / shell 配置中 */
+  miseShimsEnabled: boolean;
+  /** 本机检测到的已有版本管理器（只提示，不改动） */
+  conflictingManagers: string[];
+}
+
+export interface DepsRequirements {
+  needMise: boolean;
+  needGh: boolean;
+  needBrew?: boolean;
+}
+
+export type DepsActionKind = "install-brew" | "install-mise" | "install-gh" | "enable-mise-shims";
+
+export interface DepsAction {
+  kind: DepsActionKind;
+  label: string;
+  /** 预计耗时或操作说明 */
+  detail: string;
+  /** 启用 shims 时的目标目录 */
+  shimsDir?: string;
+}
+
+export interface DepsPlan {
+  platform: Platform;
+  /** 缺少前提包管理器（Windows 缺 winget），无法继续自动安装 */
+  blocker?: string;
+  actions: DepsAction[];
+  /** 已经装好的依赖名称，用于向用户说明「已跳过」 */
+  alreadyReady: string[];
+  /** 检测到的已有版本管理器（如 nvm），只提示不改动 */
+  conflictingManagers: string[];
+  backupDir: string;
+}
+
+export interface DepsStepResult {
+  action: DepsAction;
+  status: "done" | "skipped" | "failed";
+  error?: string;
+  backupPath?: string;
+}
+
+export interface DepsExecutionResult {
+  ok: boolean;
+  results: DepsStepResult[];
+  /** 只要安装了工具或改了 PATH，就建议打开新终端 */
+  needNewTerminal: boolean;
+}
+
+function normalizePathEntry(p: string): string {
+  return p.trim().replace(/[\\/]+$/, "").toLowerCase();
+}
+
+/** 判断 Windows PATH 字符串中是否已包含目标目录（忽略大小写和末尾斜杠） */
+export function pathContainsDir(pathValue: string | undefined, dir: string): boolean {
+  if (!pathValue) return false;
+  const target = normalizePathEntry(dir);
+  if (!target) return false;
+  return pathValue
+    .split(";")
+    .map(normalizePathEntry)
+    .some((entry) => entry === target);
+}
+
+/** 把目录追加到 Windows 用户级 PATH 末尾（幂等，不覆盖已有顺序） */
+export function appendWindowsPath(currentPath: string | undefined, dir: string): { next: string; changed: boolean } {
+  if (pathContainsDir(currentPath, dir)) {
+    return { next: currentPath ?? "", changed: false };
+  }
+  const parts = (currentPath ?? "")
+    .split(";")
+    .map((p) => p.trim())
+    .filter((p) => p !== "");
+  parts.push(dir);
+  return { next: parts.join(";"), changed: true };
+}
+
+/** 计算当前系统下 mise shims 目录路径 */
+export function resolveMiseShimsDir(sys: Sys): string {
+  const customDataDir = sys.env("MISE_DATA_DIR");
+  if (customDataDir && customDataDir.trim() !== "") {
+    return joinFor(sys.platform, customDataDir.trim(), "shims");
+  }
+  if (sys.platform === "windows") {
+    const localAppData = sys.env("LOCALAPPDATA") ?? joinFor("windows", sys.homeDir, "AppData", "Local");
+    return joinFor("windows", localAppData, "mise", "shims");
+  }
+  return joinFor(sys.platform, sys.homeDir, ".local", "share", "mise", "shims");
+}
+
+function detectConflictingManagers(pathValue: string | undefined): string[] {
+  if (!pathValue) return [];
+  const lower = pathValue.replace(/\\/g, "/").toLowerCase();
+  const found: string[] = [];
+  if (lower.includes("/nvm4w/") || lower.includes("/.nvm/") || lower.includes("/nvm/")) found.push("nvm");
+  if (lower.includes("/fnm/") || lower.includes("/.fnm/")) found.push("fnm");
+  if (lower.includes("/volta/") || lower.includes("/.volta/")) found.push("Volta");
+  if (lower.includes("/pyenv/") || lower.includes("/.pyenv/")) found.push("pyenv");
+  return found;
+}
+
+/** 检测本机依赖状态（只读，不改动电脑） */
+export async function detectDepsState(sys: Sys): Promise<DepsState> {
+  const miseShimsDir = resolveMiseShimsDir(sys);
+  const [wingetRes, brewRes, miseRes, ghRes, userPathRaw] = await Promise.all([
+    sys.platform === "windows" ? sys.exec("winget", ["--version"], { timeoutMs: 5000 }) : Promise.resolve(undefined),
+    sys.platform === "macos" ? sys.exec("brew", ["--version"], { timeoutMs: 5000 }) : Promise.resolve(undefined),
+    sys.exec("mise", ["--version"], { timeoutMs: 5000 }),
+    sys.exec("gh", ["--version"], { timeoutMs: 5000 }),
+    sys.platform === "windows"
+      ? sys.readRegistryValue(WINDOWS_USER_ENV_KEY, "Path")
+      : Promise.resolve(undefined),
+  ]);
+
+  const userPath = typeof userPathRaw === "string" ? userPathRaw : undefined;
+  let miseShimsEnabled = false;
+  if (sys.platform === "windows") {
+    miseShimsEnabled = pathContainsDir(userPath, miseShimsDir);
+  } else {
+    const zshrc = joinFor(sys.platform, sys.homeDir, ".zshrc");
+    if (await sys.exists(zshrc)) {
+      const content = await sys.readFile(zshrc);
+      miseShimsEnabled = content.includes(miseShimsDir) || content.includes("mise/shims") || content.includes("mise activate");
+    }
+    if (!miseShimsEnabled) {
+      const envPath = sys.env("PATH") ?? "";
+      miseShimsEnabled = envPath.split(":").some((p) => p.trim() === miseShimsDir);
+    }
+  }
+
+  return {
+    platform: sys.platform,
+    wingetInstalled: wingetRes !== undefined && !wingetRes.notFound && wingetRes.exitCode === 0,
+    brewInstalled: brewRes !== undefined && !brewRes.notFound && brewRes.exitCode === 0,
+    miseInstalled: !miseRes.notFound && miseRes.exitCode === 0,
+    ghInstalled: !ghRes.notFound && ghRes.exitCode === 0,
+    miseShimsDir,
+    userPath,
+    miseShimsEnabled,
+    conflictingManagers: detectConflictingManagers(sys.env("PATH")),
+  };
+}
+
+/** 根据当前状态与需求生成依赖准备计划（纯函数） */
+export function planDeps(state: DepsState, req: DepsRequirements, homeDir: string): DepsPlan {
+  const backupDir = joinFor(state.platform, homeDir, ".kitport", "backups");
+  const actions: DepsAction[] = [];
+  const alreadyReady: string[] = [];
+
+  const needInstallSomething = (req.needMise && !state.miseInstalled) || (req.needGh && !state.ghInstalled);
+
+  if (state.platform === "windows" && needInstallSomething && !state.wingetInstalled) {
+    return {
+      platform: state.platform,
+      blocker: "本机未检测到 winget，无法自动安装依赖。请先从 Microsoft Store 安装「应用安装程序（App Installer）」后重试。",
+      actions: [],
+      alreadyReady,
+      conflictingManagers: state.conflictingManagers,
+      backupDir,
+    };
+  }
+
+  if (state.platform === "macos" && (req.needBrew || needInstallSomething)) {
+    if (state.brewInstalled) {
+      alreadyReady.push("Homebrew");
+    } else {
+      actions.push({
+        kind: "install-brew",
+        label: "安装 Homebrew（macOS 软件包管理器）",
+        detail: "首次安装需下载 Xcode 命令行工具，约 10～20 分钟，中途会请你输入一次电脑密码",
+      });
+    }
+  }
+
+  if (req.needGh) {
+    if (state.ghInstalled) {
+      alreadyReady.push("GitHub CLI (gh)");
+    } else {
+      actions.push({
+        kind: "install-gh",
+        label: "安装 GitHub CLI (gh)",
+        detail: "约 15～30 秒（用于登录 GitHub 与读取私有清单）",
+      });
+    }
+  }
+
+  if (req.needMise) {
+    if (state.miseInstalled) {
+      alreadyReady.push("运行环境管理工具 (mise)");
+    } else {
+      actions.push({
+        kind: "install-mise",
+        label: "安装运行环境管理工具 (mise)",
+        detail: "约 15～30 秒（用于安装和固定 Node / Java / Python 等版本）",
+      });
+    }
+
+    if (state.miseShimsEnabled) {
+      alreadyReady.push("终端环境路径");
+    } else {
+      actions.push({
+        kind: "enable-mise-shims",
+        label:
+          state.platform === "windows"
+            ? `把 ${state.miseShimsDir} 加入用户 PATH`
+            : `在 ~/.zshrc 中加入 ${state.miseShimsDir}`,
+        detail: `改动前会先把原设置备份到 ${backupDir}（不会覆盖已有顺序）`,
+        shimsDir: state.miseShimsDir,
+      });
+    }
+  }
+
+  return {
+    platform: state.platform,
+    actions,
+    alreadyReady,
+    conflictingManagers: state.conflictingManagers,
+    backupDir,
+  };
+}
+
+function makeBackupStamp(now: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+}
+
+export interface ExecuteDepsOptions {
+  proxyUrl?: string;
+  onProgress?: (message: string) => void;
+  now?: Date;
+}
+
+/** 按计划顺序执行依赖准备 */
+export async function executeDepsPlan(
+  plan: DepsPlan,
+  sys: Sys,
+  options: ExecuteDepsOptions = {},
+): Promise<DepsExecutionResult> {
+  const results: DepsStepResult[] = [];
+  const proxyEnv = options.proxyUrl
+    ? { HTTPS_PROXY: options.proxyUrl, https_proxy: options.proxyUrl }
+    : undefined;
+  const stamp = makeBackupStamp(options.now);
+
+  for (const action of plan.actions) {
+    options.onProgress?.(`正在执行：${action.label}（${action.detail}）…`);
+
+    if (action.kind === "install-brew") {
+      const res = await sys.exec(
+        "/bin/bash",
+        ["-c", '$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)'],
+        { env: proxyEnv, timeoutMs: 25 * 60 * 1000 },
+      );
+      if (res.exitCode !== 0) {
+        results.push({ action, status: "failed", error: res.stderr.trim() || `退出码 ${res.exitCode}` });
+        // Homebrew 失败时，后续依赖 brew 的步骤也无法继续
+        break;
+      }
+      results.push({ action, status: "done" });
+      continue;
+    }
+
+    if (action.kind === "install-gh" || action.kind === "install-mise") {
+      const isGh = action.kind === "install-gh";
+      const res =
+        plan.platform === "windows"
+          ? await sys.exec(
+              "winget",
+              [
+                "install",
+                "--id",
+                isGh ? "GitHub.cli" : "jdx.mise",
+                "-e",
+                "--silent",
+                "--accept-package-agreements",
+                "--accept-source-agreements",
+              ],
+              { env: proxyEnv, timeoutMs: 5 * 60 * 1000 },
+            )
+          : await sys.exec("brew", ["install", isGh ? "gh" : "mise"], {
+              env: proxyEnv,
+              timeoutMs: 5 * 60 * 1000,
+            });
+
+      if (res.exitCode !== 0) {
+        results.push({
+          action,
+          status: "failed",
+          error: res.timedOut ? "安装超时" : res.stderr.trim() || res.stdout.trim() || `退出码 ${res.exitCode}`,
+        });
+      } else {
+        results.push({ action, status: "done" });
+      }
+      continue;
+    }
+
+    if (action.kind === "enable-mise-shims") {
+      const shimsDir = action.shimsDir ?? resolveMiseShimsDir(sys);
+      if (plan.platform === "windows") {
+        const currentRaw = await sys.readRegistryValue(WINDOWS_USER_ENV_KEY, "Path");
+        const current = typeof currentRaw === "string" ? currentRaw : "";
+        const { next, changed } = appendWindowsPath(current, shimsDir);
+        if (!changed) {
+          results.push({ action, status: "skipped" });
+          continue;
+        }
+        const backupPath = joinFor("windows", plan.backupDir, `user-path-${stamp}.txt`);
+        await sys.writeFile(backupPath, `${current}\n`);
+
+        // 通过环境变量传值并用 .NET SetEnvironmentVariable 写入用户 PATH，避免 setx 1024 字符截断与转义问题
+        const res = await sys.exec(
+          "powershell",
+          [
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "[Environment]::SetEnvironmentVariable('Path', $env:KITPORT_NEW_PATH, 'User')",
+          ],
+          { env: { KITPORT_NEW_PATH: next }, timeoutMs: 15000 },
+        );
+        if (res.exitCode !== 0) {
+          results.push({
+            action,
+            status: "failed",
+            backupPath,
+            error: res.stderr.trim() || `写入用户 PATH 失败（退出码 ${res.exitCode}）`,
+          });
+        } else {
+          results.push({ action, status: "done", backupPath });
+        }
+      } else {
+        const zshrc = joinFor(plan.platform, sys.homeDir, ".zshrc");
+        const existed = await sys.exists(zshrc);
+        const current = existed ? await sys.readFile(zshrc) : "";
+        if (current.includes(shimsDir) || current.includes("mise/shims")) {
+          results.push({ action, status: "skipped" });
+          continue;
+        }
+        let backupPath: string | undefined;
+        if (existed) {
+          backupPath = joinFor(plan.platform, plan.backupDir, `zshrc-${stamp}.bak`);
+          await sys.writeFile(backupPath, current);
+        }
+        const line = `export PATH="${shimsDir}:$PATH" # added by kitport`;
+        const next = current.endsWith("\n") || current === "" ? `${current}${line}\n` : `${current}\n${line}\n`;
+        await sys.writeFile(zshrc, next);
+        results.push({ action, status: "done", backupPath });
+      }
+    }
+  }
+
+  const ok = results.every((r) => r.status !== "failed");
+  const needNewTerminal = results.some((r) => r.status === "done");
+  return { ok, results, needNewTerminal };
+}
+
+/** 格式化依赖准备计划，用于在确认前展示给用户 */
+export function formatDepsPlan(plan: DepsPlan): string {
+  const lines: string[] = [];
+  if (plan.blocker) {
+    lines.push(`✗ ${plan.blocker}`);
+    return lines.join("\n");
+  }
+  if (plan.actions.length === 0) {
+    lines.push(`✓ 依赖已就绪（${plan.alreadyReady.join("、")}），跳过准备步骤。`);
+    return lines.join("\n");
+  }
+
+  lines.push("即将准备以下依赖：");
+  for (const action of plan.actions) {
+    lines.push(`  · ${action.label}`);
+    lines.push(`    ${action.detail}`);
+  }
+
+  if (plan.alreadyReady.length > 0) {
+    lines.push("");
+    lines.push(`已就绪（跳过）：${plan.alreadyReady.join("、")}`);
+  }
+
+  if (plan.conflictingManagers.length > 0) {
+    lines.push("");
+    lines.push(
+      `提示：检测到本机已安装 ${plan.conflictingManagers.join("、")}，kitport 不会改动它。如希望优先使用清单版本，之后可按 kp check 的提示调整 PATH。`,
+    );
+  }
+
+  return lines.join("\n");
+}
+
+/** 格式化依赖准备的执行结果 */
+export function formatDepsExecutionResult(execResult: DepsExecutionResult): string {
+  const lines: string[] = [];
+  for (const r of execResult.results) {
+    if (r.status === "done") {
+      lines.push(`  ✓ ${r.action.label}`);
+      if (r.backupPath) lines.push(`      原配置已备份到：${r.backupPath}`);
+    } else if (r.status === "skipped") {
+      lines.push(`  — ${r.action.label}（已存在，跳过）`);
+    } else {
+      lines.push(`  ✗ ${r.action.label}：${r.error ?? "失败"}`);
+      if (r.backupPath) lines.push(`      原配置已备份到：${r.backupPath}`);
+    }
+  }
+
+  if (execResult.needNewTerminal) {
+    lines.push("");
+    lines.push("⚠ 已更新安装或环境路径，请打开一个新的终端窗口使新命令生效。");
+  }
+
+  return lines.join("\n");
+}
