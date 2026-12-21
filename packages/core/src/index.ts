@@ -57,7 +57,9 @@ export {
   parseZuluBuildVersion,
 } from "./check.ts";
 export type {
+  CheckFailure,
   CheckReport,
+  FormatCheckOptions,
   CommandProbeSpec,
   ExecutableOrigin,
   OriginKind,

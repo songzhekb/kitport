@@ -55,7 +55,7 @@ runtimes:
     const { out, io } = captureIO();
     const code = await runCli(["check", "./team.kit.yaml"], sys, io);
     expect(code).toBe(0);
-    expect(out.join("\n")).toContain("✓ 全部一致");
+    expect(out.join("\n")).toContain("✓ 2 项正常：git、node");
   });
 
   test("存在不一致时退出码为 1", async () => {
@@ -84,6 +84,9 @@ runtimes:
     const { out, io } = captureIO();
     const code = await runCli(["check", "./team.kit.yaml"], sys, io);
     expect(code).toBe(1);
-    expect(out.join("\n")).toContain("实际版本为 24.22.1，来自 nvm");
+    const text = out.join("\n");
+    expect(text).toContain("node   要求 22.11.0，实际 24.22.1（nvm 装的）");
+    // 修复步骤里用的是用户输入的清单地址
+    expect(text).toContain("运行 kp apply ./team.kit.yaml 补装 node 22.11.0。");
   });
 });

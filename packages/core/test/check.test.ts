@@ -99,11 +99,9 @@ describe("checkMachine + formatCheckReport", () => {
     expect(nodeCall?.options.cwd).toBe("C:\\Users\\alice");
 
     const text = formatCheckReport(report);
-    expect(text).toContain("✓ git  已安装");
-    expect(text).toContain("✓ node 22.11.0  实际 22.11.0");
-    expect(text).toContain("✓ rust 1.83  mise 已安装（未检查实际版本）");
-    expect(text).toContain("✓ npm:pnpm@9  实际 9.15.0");
-    expect(text).toContain("✓ 全部一致");
+    expect(text).toBe(
+      "环境检查（清单：team.kit.yaml）\n\n✓ 4 项正常：git、node、rust（未检查实际版本）、pnpm",
+    );
   });
 
   test("被 nvm 抢先时指出实际版本、来源与 PATH 修复提示", async () => {
@@ -146,9 +144,12 @@ describe("checkMachine + formatCheckReport", () => {
     expect(report.runtimes[0]?.miseHasDefault).toBe(true);
 
     const text = formatCheckReport(report);
-    expect(text).toContain("✗ node 22.11.0  实际版本为 24.22.1，来自 nvm（清单要求 22.11.0）");
-    expect(text).toContain("mise 已安装 node 22.11.0，但 PATH 中 nvm");
-    expect(text).toContain("✗ 发现 1 项不一致");
+    expect(text).toContain("✗ 1 项和清单不一致");
+    expect(text).toContain("  node   要求 22.11.0，实际 24.22.1（nvm 装的）");
+    expect(text).toContain("  1. PATH 里 nvm 排在 kitport 前面，影响 node。");
+    expect(text).toContain("把 C:\\nvm4w\\nodejs 移到 PATH 后面，或卸载 nvm，然后打开新终端。");
+    // kitport 里已经有 22.11.0，不需要再补装
+    expect(text).not.toContain("补装");
   });
 
   test("命令不存在、多版本缺失次要版本时报告失败", async () => {
@@ -197,10 +198,13 @@ describe("checkMachine + formatCheckReport", () => {
 
     expect(report.ok).toBe(false);
     const text = formatCheckReport(report);
-    expect(text).toContain("缺少并存版本：zulu-17");
-    expect(text).toContain("未找到命令 go");
-    expect(text).toContain("未找到命令 sf");
-    expect(text).toContain("✗ 发现 3 项不一致");
+    expect(text).toContain("✗ 3 项和清单不一致");
+    expect(text).toContain("  java   缺少 zulu-17（zulu-21 正常）");
+    expect(text).toContain("  go     未安装（要求 1.23）");
+    expect(text).toContain("  sf     未安装（要求 2）");
+    // 三项合成一步
+    expect(text).toContain("  1. 运行 kp apply <清单> 补装 java zulu-17、go 1.23、sf 2。");
+    expect(text).not.toContain("  2. ");
   });
 
   test("版本一致但不是 mise 管理的：显示 ⚠，不影响 ok", async () => {
@@ -221,11 +225,20 @@ describe("checkMachine + formatCheckReport", () => {
       { ...EMPTY_STATE, miseInstalled: true },
     );
     expect(report.ok).toBe(true);
-    expect(report.runtimes[0]?.warning).toContain("不是 mise 管理的");
+    expect(report.runtimes[0]?.warning).toContain("不是 kitport 装的");
     const text = formatCheckReport(report);
-    expect(text).toContain("⚠ python 3.12  实际 3.12.10");
-    expect(text).toContain("注意：版本一致，但来自 C:\\Users\\test\\AppData\\Local\\Programs\\Python\\Python312\\python.exe，不是 mise 管理的，换电脑时不会同步。");
-    expect(text).toContain("⚠ 全部一致（1 项通过，其中 1 项不是 mise 管理的）。");
+    expect(text).toBe(
+      [
+        "环境检查（清单：t.yaml）",
+        "",
+        "⚠ 1 项版本正确，但不是 kitport 装的",
+        "",
+        "  python   3.12.10（单独安装）",
+        "",
+        "  现在可以正常使用。但团队以后升级版本时，它不会跟着更新。",
+        "  想交给 kitport 管理：卸载单独安装的那一份，再运行 kp apply <清单>。",
+      ].join("\n"),
+    );
   });
 
   test("Java 清单写 mise 记录的 Zulu 版本号也能匹配", async () => {
@@ -276,10 +289,79 @@ describe("checkMachine + formatCheckReport", () => {
     );
     expect(report.ok).toBe(false);
     const text = formatCheckReport(report);
-    expect(text).toContain("运行 sf --version 超过 15 秒没有结果");
-    expect(text).toContain("请稍后重新运行 kp check");
+    expect(text).toContain("  sf   检查超时（运行 sf --version 超过 15 秒没有结果）");
+    expect(text).toContain("  1. 检查 sf 时超时（第一次运行有些工具比较慢），请稍后重新运行 kp check <清单>。");
     expect(text).not.toContain("未找到命令");
     expect(sys.execCalls.find((c) => c.command === "sf")?.options.timeoutMs).toBe(15000);
+  });
+});
+
+describe("formatCheckReport 分组与合并修复步骤", () => {
+  test("同一管理器引起的 ✗ 和 ⚠ 合成一步；单独安装、找不到命令各成一步；界面不出现 mise", async () => {
+    const out: Record<string, [string, string]> = {
+      node: ["v24.22.1\n", "C:\\nvm4w\\nodejs\\node.exe"],
+      sf: ["@salesforce/cli/2.160.6 win32-x64 node-v24.22.1\n", "C:\\nvm4w\\nodejs\\sf.cmd"],
+      python: ["Python 3.11.9\n", "C:\\Python311\\python.exe"],
+    };
+    const sys = createFakeSys({
+      platform: "windows",
+      commands: (cmd, args) => {
+        if (cmd === "where" && out[args[0]!]) return { exitCode: 0, stdout: `${out[args[0]!]![1]}\r\n`, stderr: "" };
+        if (out[cmd]) return { exitCode: 0, stdout: out[cmd]![0], stderr: "" };
+        return { exitCode: -1, stdout: "", stderr: "", notFound: true };
+      },
+    });
+    const report = await checkMachine(
+      {
+        sources: ["team.kit.yaml"],
+        packages: { zed: { winget: "ZedIndustries.Zed", from: "team.kit.yaml" } },
+        runtimes: {
+          node: { versions: ["22.11.0"], from: "team.kit.yaml" },
+          python: { versions: ["3.12"], from: "team.kit.yaml" },
+          go: { versions: ["1.23"], from: "team.kit.yaml" },
+        },
+        tools: { "npm:@salesforce/cli": { version: "2", from: "team.kit.yaml" } },
+      },
+      sys,
+      {
+        ...EMPTY_STATE,
+        miseInstalled: true,
+        miseTools: {
+          node: [{ version: "22.11.0", installed: true, active: false }],
+          python: [{ version: "3.12.7", installed: true, active: false }],
+          go: [{ version: "1.23.4", installed: true, active: false }],
+        },
+      },
+    );
+    const text = formatCheckReport(report, { manifestRef: "team.kit.yaml" });
+    expect(text).toBe(
+      [
+        "环境检查（清单：team.kit.yaml）",
+        "",
+        "✗ 4 项和清单不一致",
+        "",
+        "  zed      未安装",
+        "  node     要求 22.11.0，实际 24.22.1（nvm 装的）",
+        "  python   要求 3.12，实际 3.11.9（单独安装）",
+        "  go       当前终端找不到",
+        "",
+        "  怎么修：",
+        "  1. PATH 里 nvm 排在 kitport 前面，影响 node、sf。",
+        "     把 C:\\nvm4w\\nodejs 移到 PATH 后面，或卸载 nvm，然后打开新终端。",
+        "  2. python 用的是单独安装的 C:\\Python311\\python.exe。",
+        "     把 C:\\Python311 移到 PATH 后面，或卸载它，然后打开新终端。",
+        "  3. kitport 已装好 go，但当前终端找不到。请打开新终端再试；还不行就运行 kp apply team.kit.yaml。",
+        "  4. 运行 kp apply team.kit.yaml 补装 zed。",
+        "",
+        "⚠ 1 项版本正确，但不是 kitport 装的",
+        "",
+        "  sf   2.160.6（nvm 装的，上面第 1 步会一起解决）",
+        "",
+        "  现在可以正常使用。但团队以后升级版本时，它不会跟着更新。",
+        "  想交给 kitport 管理：卸载单独安装的那一份，再运行 kp apply team.kit.yaml。",
+      ].join("\n"),
+    );
+    expect(text.toLowerCase()).not.toContain("mise");
   });
 });
 

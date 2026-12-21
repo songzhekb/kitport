@@ -144,7 +144,7 @@ async function handleCheck(args: string[], sys: Sys, io: CliIO): Promise<number>
 
   io.err("正在检查本机环境…");
   const report = await checkMachine(resolved, sys);
-  io.out(formatCheckReport(report));
+  io.out(formatCheckReport(report, { manifestRef: target }));
   return report.ok ? 0 : 1;
 }
 
