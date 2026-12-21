@@ -106,6 +106,51 @@
 | 依赖 | macOS 上没有 Homebrew 时由 kp 自动安装（提示输入管理员密码）；mise 作为内置依赖，缺少时自动安装，不写进清单 |
 | 原则 | 不替用户做决定：`apply` 先显示计划，确认后执行；永远不卸载。只用官方软件源 |
 
+### 扫描与安装方案（2026-12-21）
+
+#### 扫描（`kp init`、`kp sync`、`kp snapshot`）
+
+各项互不依赖，并行执行。Windows 数据为本机实测（Windows 11 日文版，42 个可导出软件、注册表 54 条）；macOS 为估计，M1 实测。
+
+| 系统 | 扫描什么 | 用什么 | 耗时 |
+|---|---|---|---|
+| Windows | 可重装的软件 ID | `winget export`（JSON） | 实测 2.2 秒（第二次 0.9 秒） |
+| Windows | 名称、版本、没有安装来源的软件 | 读注册表「已安装程序」（`Uninstall` 键：HKLM 64/32 位、HKCU） | 实测 0.15 秒 |
+| 两者 | 运行环境版本 | `node -v`、`java -version`、`python --version` 等 | 实测 0.34 秒 |
+| 两者 | 全局 CLI 工具 | 直接读全局 `node_modules` 目录（不用 `npm ls -g`：实测 16.8 秒） | 实测 0.02～0.4 秒 |
+| macOS | Homebrew 装的软件 | `brew info --json=v2 --installed` | 估计 1～3 秒 |
+| macOS | 拖进「应用程序」的软件 | 读 `/Applications`，用 kp 内置的「应用名 → cask」索引对照 | 估计不到 1 秒 |
+
+- **不用 `winget list`**：没有 JSON 输出、表头随系统语言变化（见 new-user.md 问题 5）。
+- **「应用名 → cask」索引在发版时生成并打包进 kp**：Homebrew 官方 `cask.json` 约 20MB，不在扫描时下载；索引随 kp 版本更新。
+- 目标：整个扫描 **5 秒以内**（Windows 实测约 3 秒）。
+
+#### 安装（第一次 `kp sync`、`kp apply`）
+
+| 内容 | Windows | macOS |
+|---|---|---|
+| 软件 | `winget install` | `brew install` / `brew install --cask` |
+| 运行环境、全局 CLI 工具 | mise | mise |
+| 字体 | winget（有的话），否则列入手动清单 | Homebrew 字体 cask，否则列入手动清单 |
+| 设置文件 | chezmoi | chezmoi |
+
+**性能策略：先并行下载，再按顺序安装**，让下载和安装时间重叠。
+
+| 环节 | 并行 | 原因 |
+|---|---|---|
+| 下载 | 可以 | 只受网速限制 |
+| Windows 安装 | 不可以 | Windows Installer 同一时间只允许一个 MSI 安装 |
+| macOS 安装 | 基本按顺序 | Homebrew 默认按顺序安装 |
+| 运行环境（mise） | 可以 | mise 支持并行安装 |
+
+**耗时估计**（27 个软件 + 3 个运行环境，普通家用网络；M1 实测后替换为基线）：
+
+| 场景 | 估计 | 主要耗时 |
+|---|---|---|
+| Windows 新电脑 | 10～20 分钟 | 按顺序安装；JDK 约 200MB |
+| macOS 新电脑（第一次） | 20～35 分钟 | 安装 Homebrew 时下载 Xcode 命令行工具，约 10～20 分钟 |
+| 日常 `kp sync`（无新软件） | 3～5 秒 | 扫描 + 与 GitHub 比对 |
+
 ### 团队管理员职责
 
 | 职责 | 时机 |
@@ -158,7 +203,8 @@
 
 - [ ] 公司电脑（由 Intune 管理）会不会拦截未签名的 kp 单文件（AppLocker / WDAC 策略）。
 - [ ] mise 在 Windows 上管理 Node、Java 和 npm 全局工具（如 `@salesforce/cli`）是否稳定。
-- [ ] `kp snapshot` 的输入：`winget export` 会漏掉很多软件（这台电脑上 42 个被导出、103 个已安装项被跳过，其中包括 Snipaste、Keeper、NVM），需要改用 `winget list` 并过滤掉系统组件和运行库。
+- [ ] 扫描输入：`winget export` 会漏掉很多软件（这台电脑上 42 个被导出、103 个已安装项被跳过，其中包括 Snipaste、Keeper、NVM）。方案已定为 `winget export` + 读注册表（见「扫描与安装方案」），需验证注册表能补上这些被漏掉的软件，并能为它们找到可安装来源。
+- [ ] macOS 扫描和安装耗时：在真机上实测，替换「扫描与安装方案」里的估计值。
 
 ## 七、开发阶段
 
