@@ -1,0 +1,212 @@
+import { describe, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  classifyHttpError,
+  createFakeSys,
+  createRealSys,
+  detectPlatform,
+  parseRegQueryOutput,
+} from "../src/index.ts";
+
+describe("detectPlatform", () => {
+  test("映射 Node/Bun 平台名", () => {
+    expect(detectPlatform("win32")).toBe("windows");
+    expect(detectPlatform("darwin")).toBe("macos");
+    expect(detectPlatform("linux")).toBe("linux");
+  });
+});
+
+describe("parseRegQueryOutput", () => {
+  test("解析 REG_DWORD 十六进制与 REG_SZ", () => {
+    const out = [
+      "",
+      "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings",
+      "    ProxyEnable    REG_DWORD    0x1",
+      "    ProxyServer    REG_SZ       http://127.0.0.1:7890",
+      "",
+    ].join("\r\n");
+
+    expect(parseRegQueryOutput(out, "ProxyEnable")).toBe(1);
+    expect(parseRegQueryOutput(out, "proxyenable")).toBe(1);
+    expect(parseRegQueryOutput(out, "ProxyServer")).toBe("http://127.0.0.1:7890");
+    expect(parseRegQueryOutput(out, "NotExists")).toBeUndefined();
+  });
+
+  test("解析含空格的 REG_SZ 值", () => {
+    const out = "    DisplayName    REG_SZ    Microsoft Visual C++ 2022 X64 Runtime\r\n";
+    expect(parseRegQueryOutput(out, "DisplayName")).toBe("Microsoft Visual C++ 2022 X64 Runtime");
+  });
+
+  test("值名含空格（如 Shell Folders 下的 Local AppData）", () => {
+    const out = [
+      "",
+      "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders",
+      "    Local AppData    REG_SZ    C:\\Users\\test\\AppData\\Local",
+      "    Desktop    REG_SZ    C:\\Users\\test\\Desktop",
+      "",
+    ].join("\r\n");
+    expect(parseRegQueryOutput(out, "Local AppData")).toBe("C:\\Users\\test\\AppData\\Local");
+    expect(parseRegQueryOutput(out, "local appdata")).toBe("C:\\Users\\test\\AppData\\Local");
+    expect(parseRegQueryOutput(out, "Desktop")).toBe("C:\\Users\\test\\Desktop");
+    expect(parseRegQueryOutput(out, "AppData")).toBeUndefined();
+  });
+
+  test("空值返回空字符串", () => {
+    expect(parseRegQueryOutput("    Empty    REG_SZ    \r\n", "Empty")).toBe("");
+  });
+});
+
+describe("classifyHttpError", () => {
+  test("区分 timeout、tls 与普通 network 错误", () => {
+    const timeoutErr = new Error("The operation timed out.");
+    timeoutErr.name = "TimeoutError";
+    expect(classifyHttpError(timeoutErr).kind).toBe("timeout");
+
+    expect(classifyHttpError(new Error("unable to verify the first certificate")).kind).toBe("tls");
+    expect(classifyHttpError(new Error("SELF_SIGNED_CERT_IN_CHAIN")).kind).toBe("tls");
+    expect(classifyHttpError(new Error("Failed to connect to github.com")).kind).toBe("network");
+  });
+});
+
+describe("createFakeSys", () => {
+  test("环境变量在 Windows 下不区分大小写，macOS 下区分", () => {
+    const win = createFakeSys({ platform: "windows", env: { HTTPS_PROXY: "http://127.0.0.1:7890" } });
+    expect(win.env("https_proxy")).toBe("http://127.0.0.1:7890");
+    expect(win.env("HTTPS_PROXY")).toBe("http://127.0.0.1:7890");
+
+    const mac = createFakeSys({ platform: "macos", env: { HTTPS_PROXY: "http://127.0.0.1:7890" } });
+    expect(mac.env("HTTPS_PROXY")).toBe("http://127.0.0.1:7890");
+    expect(mac.env("https_proxy")).toBeUndefined();
+  });
+
+  test("内存文件读写、存在检查与目录列举", async () => {
+    const sys = createFakeSys({
+      files: {
+        "C:\\Users\\test\\kit\\a.yaml": "schema_version: 1\n",
+        "C:\\Users\\test\\kit\\sub\\b.yaml": "schema_version: 1\n",
+      },
+    });
+
+    expect(await sys.exists("C:/Users/test/kit/a.yaml")).toBe(true);
+    expect(await sys.exists("C:\\Users\\test\\kit")).toBe(true);
+    expect(await sys.exists("C:\\Users\\test\\nope.yaml")).toBe(false);
+    expect(await sys.readFile("C:/Users/test/kit/a.yaml")).toBe("schema_version: 1\n");
+    expect(await sys.readDir("C:\\Users\\test\\kit")).toEqual(["a.yaml", "sub"]);
+
+    await sys.writeFile("C:\\Users\\test\\kit\\c.yaml", "hello");
+    expect(await sys.readFile("C:/Users/test/kit/c.yaml")).toBe("hello");
+  });
+
+  test("命令模拟与调用记录", async () => {
+    const sys = createFakeSys({
+      commands: {
+        "node -v": { stdout: "v22.11.0\n" },
+        "mise --version": { exitCode: 0, stdout: "2026.12.0\n" },
+      },
+    });
+
+    const nodeRes = await sys.exec("node", ["-v"]);
+    expect(nodeRes).toEqual({ exitCode: 0, stdout: "v22.11.0\n", stderr: "", timedOut: undefined, notFound: undefined });
+
+    const missing = await sys.exec("not-a-tool", ["--version"]);
+    expect(missing.notFound).toBe(true);
+    expect(missing.exitCode).toBe(-1);
+
+    expect(sys.execCalls.map((c) => [c.command, c.args])).toEqual([
+      ["node", ["-v"]],
+      ["not-a-tool", ["--version"]],
+    ]);
+  });
+
+  test("注册表仅在 Windows 生效且键名不区分大小写", async () => {
+    const key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
+    const win = createFakeSys({
+      platform: "windows",
+      registry: { [`${key}\\ProxyEnable`]: 1, [`${key}\\ProxyServer`]: "127.0.0.1:7890" },
+    });
+    expect(await win.readRegistryValue(key, "proxyenable")).toBe(1);
+    expect(await win.readRegistryValue(key, "ProxyServer")).toBe("127.0.0.1:7890");
+    expect(await win.readRegistryValue(key, "Missing")).toBeUndefined();
+
+    const mac = createFakeSys({
+      platform: "macos",
+      registry: { [`${key}\\ProxyEnable`]: 1 },
+    });
+    expect(await mac.readRegistryValue(key, "ProxyEnable")).toBeUndefined();
+  });
+
+  test("HTTP 模拟与调用记录", async () => {
+    const sys = createFakeSys({
+      http: {
+        "https://api.github.com": { ok: true, status: 200, body: "" },
+        "https://github.com": { ok: false, error: "timed out", errorKind: "timeout" },
+      },
+    });
+
+    const ok = await sys.httpRequest("https://api.github.com", { method: "HEAD", timeoutMs: 5000, proxy: "http://127.0.0.1:7890" });
+    expect(ok).toEqual({ ok: true, status: 200, body: "" });
+
+    const fail = await sys.httpRequest("https://github.com", { method: "HEAD" });
+    expect(fail).toEqual({ ok: false, error: "timed out", errorKind: "timeout" });
+
+    expect(sys.httpCalls[0]?.options.proxy).toBe("http://127.0.0.1:7890");
+  });
+});
+
+describe("createRealSys", () => {
+  test("在临时目录读写文件与列目录", async () => {
+    const sys = createRealSys();
+    const dir = await mkdtemp(join(tmpdir(), "kitport-sys-"));
+    try {
+      const nested = join(dir, "a", "b.txt");
+      expect(await sys.exists(nested)).toBe(false);
+      await sys.writeFile(nested, "kitport");
+      expect(await sys.exists(nested)).toBe(true);
+      expect(await sys.readFile(nested)).toBe("kitport");
+      expect(await sys.readDir(join(dir, "a"))).toEqual(["b.txt"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("不存在的命令返回 notFound 而不抛异常", async () => {
+    const sys = createRealSys();
+    const res = await sys.exec("kitport-definitely-not-installed-cmd-xyz");
+    expect(res.notFound).toBe(true);
+    expect(res.exitCode).toBe(-1);
+  });
+
+  test("命令执行超时返回 timedOut", async () => {
+    const sys = createRealSys();
+    const res = await sys.exec(process.execPath, ["-e", "await Bun.sleep(2000)"], { timeoutMs: 80 });
+    expect(res.timedOut).toBe(true);
+    expect(res.exitCode).toBe(-1);
+  });
+
+  test("超时时连同子进程一起结束，并按时返回", async () => {
+    const sys = createRealSys();
+    // shell 启动的子进程（ping / sleep）继承输出管道：只结束 shell 的话，管道要等子进程自己退出才关闭
+    const [cmd, args] =
+      process.platform === "win32"
+        ? ["cmd", ["/c", "echo started & ping -n 8 127.0.0.1 >nul"]]
+        : ["sh", ["-c", "echo started; sleep 8"]];
+    const start = performance.now();
+    const res = await sys.exec(cmd, args, { timeoutMs: 500 });
+    const elapsed = performance.now() - start;
+    expect(res.timedOut).toBe(true);
+    expect(res.stdout).toContain("started");
+    expect(elapsed).toBeLessThan(3000);
+  });
+
+  test.if(process.platform === "win32")("读取含空格的注册表值名", async () => {
+    const sys = createRealSys();
+    const value = await sys.readRegistryValue(
+      "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders",
+      "Local AppData",
+    );
+    expect(typeof value).toBe("string");
+    expect(String(value).toLowerCase()).toContain("appdata");
+  });
+});

@@ -1,0 +1,173 @@
+// 测试用内存版 Sys 实现：不访问真实文件系统、注册表、子进程和网络。
+// 后续测试 GitHub 连通性、kp apply --dry-run、kp check 等逻辑时直接注入使用。
+import type { ExecOptions, ExecResult, HttpOptions, HttpResponse, Platform, RegistryValue, Sys } from "./sys.ts";
+
+export type CommandHandler = (command: string, args: string[], options: ExecOptions) => ExecResult | Promise<ExecResult>;
+export type HttpHandler = (url: string, options: HttpOptions) => HttpResponse | Promise<HttpResponse>;
+
+export interface FakeSysOptions {
+  platform?: Platform;
+  homeDir?: string;
+  env?: Record<string, string>;
+  files?: Record<string, string>;
+  /** 键格式：`${keyPath}\\${valueName}`，大小写不敏感 */
+  registry?: Record<string, RegistryValue>;
+  /**
+   * 预设命令响应：
+   * - 传对象时，按 `${command} ${args.join(" ")}`.trim() 精确匹配
+   * - 传函数时，由调用方自定义匹配逻辑
+   */
+  commands?: Record<string, Partial<ExecResult>> | CommandHandler;
+  /**
+   * 预设 HTTP 响应：
+   * - 传对象时，按 URL 精确匹配
+   * - 传函数时，由调用方自定义匹配逻辑
+   */
+  http?: Record<string, HttpResponse> | HttpHandler;
+}
+
+export interface ExecCall {
+  command: string;
+  args: string[];
+  options: ExecOptions;
+}
+
+export interface HttpCall {
+  url: string;
+  options: HttpOptions;
+}
+
+export interface FakeSys extends Sys {
+  readonly files: Map<string, string>;
+  readonly execCalls: ExecCall[];
+  readonly httpCalls: HttpCall[];
+}
+
+function normalizePath(p: string): string {
+  return p.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/\/$/, "");
+}
+
+function registryKey(keyPath: string, valueName: string): string {
+  return `${keyPath}\\${valueName}`.toLowerCase();
+}
+
+export function createFakeSys(options: FakeSysOptions = {}): FakeSys {
+  const platform: Platform = options.platform ?? "windows";
+  const homeDir = options.homeDir ?? (platform === "windows" ? "C:\\Users\\test" : "/Users/test");
+  const envMap = new Map<string, string>(Object.entries(options.env ?? {}));
+  const files = new Map<string, string>();
+  for (const [k, v] of Object.entries(options.files ?? {})) {
+    files.set(normalizePath(k), v);
+  }
+  const registry = new Map<string, RegistryValue>();
+  for (const [k, v] of Object.entries(options.registry ?? {})) {
+    registry.set(k.toLowerCase(), v);
+  }
+
+  const execCalls: ExecCall[] = [];
+  const httpCalls: HttpCall[] = [];
+
+  const env = (name: string): string | undefined => {
+    if (platform !== "windows") return envMap.get(name);
+    const direct = envMap.get(name);
+    if (direct !== undefined) return direct;
+    const lower = name.toLowerCase();
+    for (const [k, v] of envMap) {
+      if (k.toLowerCase() === lower) return v;
+    }
+    return undefined;
+  };
+
+  const exec = async (command: string, args: string[] = [], execOpts: ExecOptions = {}): Promise<ExecResult> => {
+    execCalls.push({ command, args: [...args], options: execOpts });
+    if (typeof options.commands === "function") {
+      return await options.commands(command, args, execOpts);
+    }
+    const key = args.length > 0 ? `${command} ${args.join(" ")}` : command;
+    const preset = options.commands?.[key];
+    if (!preset) {
+      return { exitCode: -1, stdout: "", stderr: `command not found: ${command}`, notFound: true };
+    }
+    return {
+      exitCode: preset.exitCode ?? 0,
+      stdout: preset.stdout ?? "",
+      stderr: preset.stderr ?? "",
+      timedOut: preset.timedOut,
+      notFound: preset.notFound,
+    };
+  };
+
+  const readFile = async (path: string): Promise<string> => {
+    const content = files.get(normalizePath(path));
+    if (content === undefined) {
+      const err = new Error(`ENOENT: no such file: ${path}`) as NodeJS.ErrnoException;
+      err.code = "ENOENT";
+      throw err;
+    }
+    return content;
+  };
+
+  const writeFile = async (path: string, content: string): Promise<void> => {
+    files.set(normalizePath(path), content);
+  };
+
+  const exists = async (path: string): Promise<boolean> => {
+    const target = normalizePath(path);
+    if (files.has(target)) return true;
+    const prefix = `${target}/`;
+    for (const key of files.keys()) {
+      if (key.startsWith(prefix)) return true;
+    }
+    return false;
+  };
+
+  const readDir = async (path: string): Promise<string[]> => {
+    const prefix = `${normalizePath(path)}/`;
+    const entries = new Set<string>();
+    for (const key of files.keys()) {
+      if (!key.startsWith(prefix)) continue;
+      const rest = key.slice(prefix.length);
+      const first = rest.split("/")[0];
+      if (first) entries.add(first);
+    }
+    if (entries.size === 0) {
+      const err = new Error(`ENOENT: no such directory: ${path}`) as NodeJS.ErrnoException;
+      err.code = "ENOENT";
+      throw err;
+    }
+    return [...entries].sort();
+  };
+
+  const readRegistryValue = async (keyPath: string, valueName: string): Promise<RegistryValue | undefined> => {
+    if (platform !== "windows") return undefined;
+    return registry.get(registryKey(keyPath, valueName));
+  };
+
+  const httpRequest = async (url: string, httpOpts: HttpOptions = {}): Promise<HttpResponse> => {
+    httpCalls.push({ url, options: httpOpts });
+    if (typeof options.http === "function") {
+      return await options.http(url, httpOpts);
+    }
+    const preset = options.http?.[url];
+    if (!preset) {
+      return { ok: false, error: `unmocked url: ${url}`, errorKind: "network" };
+    }
+    return preset;
+  };
+
+  return {
+    platform,
+    homeDir,
+    files,
+    execCalls,
+    httpCalls,
+    env,
+    exec,
+    readFile,
+    writeFile,
+    exists,
+    readDir,
+    readRegistryValue,
+    httpRequest,
+  };
+}
