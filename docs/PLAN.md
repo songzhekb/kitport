@@ -53,7 +53,7 @@
 ### D. 自己换电脑（包括从 Windows 换到 macOS）
 
 1. 平时在 `my.kit.yaml` 里写 `extends: team.kit.yaml`，再加上个人软件和字体；Zed、Obsidian 的设置交给 chezmoi 管理。
-2. 新电脑：安装 kp → `kp apply github:<你>/my-env`，按顺序执行：团队基线 → 个人软件 → 字体 → 调用 chezmoi 还原设置（字体必须先于设置）。
+2. 新电脑：安装 kp → `kp sync`（第一次同步即完整安装，自动找到你的清单），按顺序执行：团队基线 → 个人软件 → 字体 → 调用 chezmoi 还原设置（字体必须先于设置）。
 3. 运行 `kp check`，打开 Zed、Obsidian 核对界面。
 
 ### E. 新用户第一次使用，并在多台电脑之间同步
@@ -69,7 +69,7 @@
    - 检测到已知软件（如 Zed、Obsidian）时询问「要同步它们的设置吗？」，用户不需要知道设置文件放在哪。
 
 **第二台电脑**
-3. 安装 kp → `kp apply github:<你>/my-kit`。
+3. 安装 kp → `kp sync`。这台电脑第一次同步，kp 自动在账号下找到清单并走完整安装流程，不需要输入仓库地址。
 
 **日常（任意一台电脑）**
 4. 运行 `kp sync`，双向同步（即多台电脑取并集）：
@@ -86,7 +86,7 @@
 | 差异化 | 现有工具各管一块：mise 管版本、chezmoi 管设置文件、UniGetUI 管 Windows 软件同步、Mackup 管设置文件位置（只支持 macOS / Linux）。kitport：**Windows 和 macOS 都能用，软件、版本、设置一起管，新用户不需要分别学这些工具** |
 | 形态 | CLI，命令 `kp`（全名 `kitport`）。Bun + TypeScript，`bun build --compile` 打包成单文件，可在 Windows 上交叉编译出 macOS 版 |
 | 清单 | `team.kit.yaml`：团队基线，只管工具和版本，放私有仓库。`my.kit.yaml`：个人清单，`extends` 团队基线，加上个人软件、字体；设置交给 chezmoi |
-| 命令 | `kp init`（新用户建清单和仓库）、`kp sync`（多台电脑双向同步）、`kp apply [--dry-run]`、`kp check`、`kp snapshot` |
+| 命令 | **个人用户只需要 `kp init`（建清单和仓库）和 `kp sync`（新电脑第一次运行 = 按清单装好；之后 = 保持一致）**。团队场景另有 `kp apply <地址> [--dry-run]`、`kp check`、`kp snapshot` |
 | 设置文件位置库 | kitport 自带常见软件（Zed、VS Code、Obsidian 等）在 Windows / macOS 上的设置文件位置，以及它依赖的字体。底层用 chezmoi 存储和还原，由 kp 自动安装和调用，用户不直接接触 |
 | 依赖 GitHub | **只支持 GitHub**：kp 的发布、清单存储、设置还原都依赖 GitHub，不做其他存储后端和国内镜像（避免增加复杂度）。README 写明这一点；`kp init` / `kp apply` / `kp sync` 开始前先检查 GitHub 能否访问，访问不了就在改动电脑之前停止 |
 | 凭据 | 目的是让用户信赖、保护隐私。kitport 不读取、不保存、不上传用户的凭据（密码、SSH 私钥、设置文件里的 token 等），`kp init` 开场即说明；做法是设置文件位置库事先规定只同步哪些文件、文件里的哪些部分，而不是扫描内容去找凭据。确实需要的权限要事先告诉用户用途、范围、存在哪：GitHub 登录交给 `gh`，kp 不另存 token |
@@ -168,7 +168,7 @@
 |---|---|---|---|
 | **M0 验证与准备** | 「六、需要验证」中的三项；装 Bun，搭项目骨架；整理第一版过滤名单 | — | 三项验证都有结论并记入本文；骨架能在两个系统上打包运行 |
 | **M1 引擎** | 清单格式（含 `extends`）；`kp apply [--dry-run]`、`kp check`；自动安装 Homebrew、mise 并激活；体验要求 1～4；安装脚本 + GitHub Releases（此时把仓库改为公开） | B、C | 手写一份团队清单，在 Windows 和 macOS 上从零各装一次，`kp check` 全部 ✓；中途失败后重跑能补齐 |
-| **M2 新用户上手** | `kp init`：扫描、过滤、交互勾选、建私有仓库；`kp snapshot`（与 init 共用扫描）；体验要求 6 | E（前半）、A | 一位没用过 kitport 的开发者，不看说明，10 分钟内完成 `kp init` 并在第二台电脑 `kp apply` 成功 |
+| **M2 新用户上手** | `kp init`：扫描、过滤、交互勾选、建私有仓库；第一次 `kp sync`（自动找到清单，复用 M1 的安装引擎）；`kp snapshot`（与 init 共用扫描）；体验要求 6 | E（前半）、A | 一位没用过 kitport 的开发者，不看说明，10 分钟内完成 `kp init` 并在第二台电脑第一次 `kp sync` 装好 |
 | **M3 设置与字体** | 设置文件位置库第一批（待定 9）；调用 chezmoi 存储和还原；字体；体验要求 5 | D | 换一台电脑后，Zed、Obsidian 的界面、字号、主题与旧电脑一致 |
 | **M4 日常同步** | `kp sync` 双向同步；冲突处理（待定 8）；与 `kp check` 的分工（待定 7） | E（日常） | 两台电脑各自新装软件后，各运行一次 `kp sync`，两边清单与实际安装一致 |
 | **M5 发布前** | 找 3 位团队外的开发者实测；补文档；隐私说明（清单存在用户自己的私有仓库） | 全部 | 3 人中至少 2 人独立完成场景 E |
