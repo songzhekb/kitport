@@ -34,6 +34,8 @@ export interface ProxyInfo {
   envVar?: string;
   /** 检测到 Windows 自动代理配置（PAC）但未配置静态代理时记录其地址 */
   pacUrl?: string;
+  /** 检测到但 kitport 用不了的代理（Bun 的 fetch 只支持 http/https 代理，不支持 socks） */
+  unsupported?: { url: string; source: Exclude<ProxySource, "none">; envVar?: string };
 }
 
 export interface EndpointCheckResult {
@@ -58,6 +60,16 @@ export interface GitHubCheckResult {
   proxy: ProxyInfo;
   endpoints: EndpointCheckResult[];
   timeoutMs: number;
+}
+
+/** 把文字中代理地址里的密码换成 ***，如 http://alice:S3cret@proxy:8080 → http://alice:***@proxy:8080 */
+export function maskProxyCredentials(text: string): string {
+  return text.replace(/([a-z][a-z0-9+.-]*:\/\/[^\s:/@]+):[^\s@/]+@/gi, "$1:***@");
+}
+
+/** Bun 的 fetch 只支持 http/https 代理 */
+function isSupportedProxy(url: string): boolean {
+  return /^https?:\/\//i.test(url);
 }
 
 function normalizeProxyUrl(raw: string): string | undefined {
@@ -101,16 +113,24 @@ export function parseWindowsProxyServer(raw: string): string | undefined {
   return undefined;
 }
 
-/** 检测应使用的代理：优先环境变量，其次 Windows 系统代理 */
+/**
+ * 检测应使用的代理：优先环境变量，其次 Windows 系统代理。
+ * socks 代理 Bun 用不了：记在 unsupported 里，继续找下一个来源；都没有时按直连。
+ * 注意：Bun 会自己读取 HTTPS_PROXY，所以 HTTPS_PROXY 是 socks 时无法改为直连，检查会失败，提示里说明原因。
+ */
 export async function detectProxy(sys: Sys): Promise<ProxyInfo> {
+  let unsupported: ProxyInfo["unsupported"];
   const envCandidates = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
   for (const name of envCandidates) {
     const value = sys.env(name);
     if (!value) continue;
     const url = normalizeProxyUrl(value);
-    if (url) return { url, source: "env", envVar: name };
+    if (!url) continue;
+    if (isSupportedProxy(url)) return { url, source: "env", envVar: name, ...(unsupported && { unsupported }) };
+    unsupported ??= { url, source: "env", envVar: name };
   }
 
+  let pacUrl: string | undefined;
   if (sys.platform === "windows") {
     const [enabled, server, autoConfig] = await Promise.all([
       sys.readRegistryValue(WINDOWS_INTERNET_SETTINGS_KEY, "ProxyEnable"),
@@ -120,15 +140,14 @@ export async function detectProxy(sys: Sys): Promise<ProxyInfo> {
 
     if (enabled === 1 && typeof server === "string") {
       const url = parseWindowsProxyServer(server);
-      if (url) return { url, source: "windows-registry" };
+      if (url && isSupportedProxy(url)) return { url, source: "windows-registry", ...(unsupported && { unsupported }) };
+      if (url) unsupported ??= { url, source: "windows-registry" };
     }
 
-    if (typeof autoConfig === "string" && autoConfig.trim() !== "") {
-      return { source: "none", pacUrl: autoConfig.trim() };
-    }
+    if (typeof autoConfig === "string" && autoConfig.trim() !== "") pacUrl = autoConfig.trim();
   }
 
-  return { source: "none" };
+  return { source: "none", ...(pacUrl && { pacUrl }), ...(unsupported && { unsupported }) };
 }
 
 /** 并行检查 GitHub 相关地址的连通性，全部检查完毕后统一返回结果 */
@@ -170,10 +189,15 @@ export async function checkGitHub(sys: Sys, options: GitHubCheckOptions = {}): P
   };
 }
 
-function describeProxySource(proxy: ProxyInfo): string {
-  if (proxy.source === "env" && proxy.envVar) return `来自环境变量 ${proxy.envVar}`;
-  if (proxy.source === "windows-registry") return "来自 Windows 系统代理";
+function describeProxySource(p: { source: ProxySource; envVar?: string }): string {
+  if (p.source === "env" && p.envVar) return `来自环境变量 ${p.envVar}`;
+  if (p.source === "windows-registry") return "来自 Windows 系统代理";
   return "";
+}
+
+/** HTTPS_PROXY 是 socks 时 Bun 会直接用它，无法改为直连 */
+function unsupportedBlocksDirect(proxy: ProxyInfo): boolean {
+  return proxy.unsupported?.source === "env" && /^https_proxy$/i.test(proxy.unsupported.envVar ?? "");
 }
 
 function describeFailure(ep: EndpointCheckResult, timeoutMs: number): string {
@@ -193,10 +217,14 @@ export function formatGitHubCheckResult(result: GitHubCheckResult, retryCommand?
     } else {
       lines.push("✓ GitHub 连接正常");
     }
-    if (result.proxy.pacUrl) {
+    if (result.proxy.unsupported && !result.proxy.url) {
+      const u = result.proxy.unsupported;
+      lines.push(`  提示：检测到 socks 代理（${u.url}，${describeProxySource(u)}），kitport 暂不支持，已按直连检查。`);
+    }
+    if (result.proxy.pacUrl && !result.proxy.url) {
       lines.push(`  提示：检测到系统自动代理脚本（PAC：${result.proxy.pacUrl}），kitport 无法直接读取，已按直连检查。`);
     }
-    return lines.join("\n");
+    return maskProxyCredentials(lines.join("\n"));
   }
 
   const failed = result.endpoints.filter((e) => !e.ok);
@@ -215,17 +243,22 @@ export function formatGitHubCheckResult(result: GitHubCheckResult, retryCommand?
   }
 
   lines.push("");
-  lines.push("kitport 的清单保存、软件下载都依赖 GitHub，现在继续很可能中途失败。");
+  lines.push("kitport 的清单保存在 GitHub，kitport 本身和运行环境也从 GitHub 下载，现在继续很可能中途失败。");
   lines.push("本机没有做任何改动。");
 
   const hints: string[] = [];
-  if (result.proxy.pacUrl) {
+  const u = result.proxy.unsupported;
+  if (u && unsupportedBlocksDirect(result.proxy)) {
+    hints.push(`环境变量 ${u.envVar} 设置的是 socks 代理（${u.url}），kitport 暂不支持。请改成 HTTP 代理地址，或取消这个环境变量后重试。`);
+  } else if (u && !result.proxy.url) {
+    hints.push(`检测到 socks 代理（${u.url}，${describeProxySource(u)}），kitport 暂不支持，已按直连检查。如需代理，请把 HTTPS_PROXY 环境变量设为 HTTP 代理地址后重试。`);
+  } else if (result.proxy.pacUrl) {
     hints.push(`检测到系统使用了自动代理配置（PAC：${result.proxy.pacUrl}），kitport 无法直接读取，请手动设置 HTTPS_PROXY 环境变量。`);
   } else if (!result.proxy.url && failed.some((e) => e.errorKind === "timeout" || e.errorKind === "network")) {
     hints.push("如使用代理，请设置 HTTPS_PROXY 环境变量后重试。");
   }
   if (failed.some((e) => e.errorKind === "tls")) {
-    hints.push("检测到证书校验失败（常见于公司网络使用自签名证书），请确认系统证书库已信任该证书，或设置 NODE_EXTRA_CA_CERTS。");
+    hints.push("检测到证书校验失败（常见于公司网络会替换 HTTPS 证书）。请向 IT 部门索取公司根证书，并设置 NODE_EXTRA_CA_CERTS 指向该证书文件后重试。");
   }
 
   if (hints.length > 0) {
@@ -238,5 +271,5 @@ export function formatGitHubCheckResult(result: GitHubCheckResult, retryCommand?
     lines.push(`请确认网络可以访问 GitHub 后，重新运行  ${retryCommand}`);
   }
 
-  return lines.join("\n");
+  return maskProxyCredentials(lines.join("\n"));
 }

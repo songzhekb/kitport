@@ -17,6 +17,7 @@ export {
   DEFAULT_CHECK_TIMEOUT_MS,
   detectProxy,
   formatGitHubCheckResult,
+  maskProxyCredentials,
   GHCR_ENDPOINT,
   GITHUB_ENDPOINTS,
   parseWindowsProxyServer,

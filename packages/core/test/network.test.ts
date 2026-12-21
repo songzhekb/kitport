@@ -4,6 +4,7 @@ import {
   createFakeSys,
   detectProxy,
   formatGitHubCheckResult,
+  maskProxyCredentials,
   parseWindowsProxyServer,
   WINDOWS_INTERNET_SETTINGS_KEY,
 } from "../src/index.ts";
@@ -72,6 +73,36 @@ describe("detectProxy", () => {
     expect(await detectProxy(sys)).toEqual({
       source: "none",
       pacUrl: "http://proxy.corp.local/proxy.pac",
+    });
+  });
+
+  test("系统代理只有 socks 时记为 unsupported，按直连", async () => {
+    const sys = createFakeSys({
+      platform: "windows",
+      registry: {
+        [`${WINDOWS_INTERNET_SETTINGS_KEY}\\ProxyEnable`]: 1,
+        [`${WINDOWS_INTERNET_SETTINGS_KEY}\\ProxyServer`]: "socks=127.0.0.1:1080",
+      },
+    });
+    expect(await detectProxy(sys)).toEqual({
+      source: "none",
+      unsupported: { url: "socks5://127.0.0.1:1080", source: "windows-registry" },
+    });
+  });
+
+  test("ALL_PROXY 是 socks 时跳过，继续使用系统 HTTP 代理", async () => {
+    const sys = createFakeSys({
+      platform: "windows",
+      env: { ALL_PROXY: "socks5://127.0.0.1:1080" },
+      registry: {
+        [`${WINDOWS_INTERNET_SETTINGS_KEY}\\ProxyEnable`]: 1,
+        [`${WINDOWS_INTERNET_SETTINGS_KEY}\\ProxyServer`]: "127.0.0.1:7890",
+      },
+    });
+    expect(await detectProxy(sys)).toEqual({
+      url: "http://127.0.0.1:7890",
+      source: "windows-registry",
+      unsupported: { url: "socks5://127.0.0.1:1080", source: "env", envVar: "ALL_PROXY" },
     });
   });
 
@@ -248,5 +279,63 @@ describe("formatGitHubCheckResult", () => {
     expect(text).toContain("TLS 证书不受信任");
     expect(text).toContain("PAC：http://proxy.corp.local/proxy.pac");
     expect(text).toContain("NODE_EXTRA_CA_CERTS");
+  });
+
+  test("代理地址里的密码不显示", () => {
+    const proxy = { url: "http://alice:S3cret@proxy.corp:8080", source: "env" as const, envVar: "HTTPS_PROXY" };
+    const ok = formatGitHubCheckResult({ ok: true, proxy, endpoints: [], timeoutMs: 5000 });
+    const fail = formatGitHubCheckResult({
+      ok: false,
+      proxy,
+      timeoutMs: 5000,
+      endpoints: [
+        {
+          host: "github.com",
+          url: "https://github.com",
+          ok: false,
+          durationMs: 10,
+          error: "Unable to connect via http://alice:S3cret@proxy.corp:8080",
+          errorKind: "network",
+        },
+      ],
+    });
+    for (const text of [ok, fail]) {
+      expect(text).not.toContain("S3cret");
+      expect(text).toContain("http://alice:***@proxy.corp:8080");
+    }
+  });
+
+  test("HTTPS_PROXY 是 socks 时提示改成 HTTP 代理", () => {
+    const text = formatGitHubCheckResult({
+      ok: false,
+      proxy: { source: "none", unsupported: { url: "socks5://127.0.0.1:1080", source: "env", envVar: "HTTPS_PROXY" } },
+      timeoutMs: 5000,
+      endpoints: [
+        { host: "github.com", url: "https://github.com", ok: false, durationMs: 1, error: "UnsupportedProxyProtocol", errorKind: "network" },
+      ],
+    });
+    expect(text).toContain("环境变量 HTTPS_PROXY 设置的是 socks 代理（socks5://127.0.0.1:1080），kitport 暂不支持");
+    expect(text).not.toContain("如使用代理，请设置 HTTPS_PROXY");
+  });
+
+  test("系统代理是 socks 且直连成功时提示已按直连检查", () => {
+    const text = formatGitHubCheckResult({
+      ok: true,
+      proxy: { source: "none", unsupported: { url: "socks5://127.0.0.1:1080", source: "windows-registry" } },
+      endpoints: [],
+      timeoutMs: 5000,
+    });
+    expect(text).toBe(
+      "✓ GitHub 连接正常\n  提示：检测到 socks 代理（socks5://127.0.0.1:1080，来自 Windows 系统代理），kitport 暂不支持，已按直连检查。",
+    );
+  });
+});
+
+describe("maskProxyCredentials", () => {
+  test("只遮住密码，保留用户名和地址", () => {
+    expect(maskProxyCredentials("http://alice:S3cret@proxy:8080")).toBe("http://alice:***@proxy:8080");
+    expect(maskProxyCredentials("via socks5://u:p%40ss@h:1080 failed")).toBe("via socks5://u:***@h:1080 failed");
+    expect(maskProxyCredentials("http://proxy:8080")).toBe("http://proxy:8080");
+    expect(maskProxyCredentials("http://alice@proxy:8080")).toBe("http://alice@proxy:8080");
   });
 });
