@@ -23,6 +23,24 @@ export interface MachineState {
   miseInstalled: boolean;
   /** mise 已安装的运行环境与工具，键为 mise 名称（如 node、java、npm:@salesforce/cli） */
   miseTools: Record<string, InstalledMiseEntry[]>;
+  /** 扫描中出错、结果可能不准确的说明（为空表示扫描正常） */
+  warnings: string[];
+}
+
+function isJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 取命令出错信息的第一行，用于警告文字 */
+function firstLine(res: { stderr: string; stdout: string; exitCode: number; timedOut?: boolean }): string {
+  if (res.timedOut) return "超时";
+  const line = (res.stderr.trim() || res.stdout.trim()).split(/\r?\n/)[0]?.trim();
+  return line ? `退出码 ${res.exitCode}：${line.slice(0, 120)}` : `退出码 ${res.exitCode}`;
 }
 
 /** 解析 `winget export` 生成的 JSON，提取所有 PackageIdentifier（统一小写） */
@@ -114,33 +132,49 @@ export function parseMiseList(jsonText: string): Record<string, InstalledMiseEnt
   return result;
 }
 
-async function scanWinget(sys: Sys): Promise<{ available: boolean; ids: Set<string> }> {
+async function scanWinget(sys: Sys): Promise<{ available: boolean; ids: Set<string>; warning?: string }> {
   const tempFile = join(sys.tempDir, `kitport-winget-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`);
   try {
     const res = await sys.exec("winget", ["export", "-o", tempFile, "--accept-source-agreements"], {
       timeoutMs: 30000,
     });
     if (res.notFound) return { available: false, ids: new Set() };
-    if (!(await sys.exists(tempFile))) return { available: res.exitCode === 0, ids: new Set() };
+    // 有软件无法导出时 winget 也可能返回非 0，所以以导出文件为准
+    if (!(await sys.exists(tempFile))) {
+      return { available: true, ids: new Set(), warning: `无法读取已安装的软件（winget export 失败，${firstLine(res)}）` };
+    }
     const text = await sys.readFile(tempFile);
+    if (!isJson(text)) {
+      return { available: true, ids: new Set(), warning: "无法读取已安装的软件（winget export 的结果不是有效的 JSON）" };
+    }
     return { available: true, ids: parseWingetExport(text) };
   } finally {
     await sys.removeFile(tempFile);
   }
 }
 
-async function scanBrew(sys: Sys): Promise<{ available: boolean; formulas: Set<string>; casks: Set<string> }> {
+async function scanBrew(
+  sys: Sys,
+): Promise<{ available: boolean; formulas: Set<string>; casks: Set<string>; warning?: string }> {
   const res = await sys.exec("brew", ["info", "--json=v2", "--installed"], { timeoutMs: 30000 });
   if (res.notFound) return { available: false, formulas: new Set(), casks: new Set() };
-  if (res.exitCode !== 0) return { available: true, formulas: new Set(), casks: new Set() };
+  if (res.exitCode !== 0 || !isJson(res.stdout)) {
+    const why = res.exitCode !== 0 ? firstLine(res) : "结果不是有效的 JSON";
+    return { available: true, formulas: new Set(), casks: new Set(), warning: `无法读取已安装的软件（brew info 失败，${why}）` };
+  }
   const parsed = parseBrewInstalled(res.stdout);
   return { available: true, ...parsed };
 }
 
-async function scanMise(sys: Sys): Promise<{ installed: boolean; tools: Record<string, InstalledMiseEntry[]> }> {
+async function scanMise(
+  sys: Sys,
+): Promise<{ installed: boolean; tools: Record<string, InstalledMiseEntry[]>; warning?: string }> {
   const res = await sys.exec("mise", ["ls", "--json"], { timeoutMs: 15000 });
   if (res.notFound) return { installed: false, tools: {} };
-  if (res.exitCode !== 0) return { installed: true, tools: {} };
+  if (res.exitCode !== 0 || !isJson(res.stdout)) {
+    const why = res.exitCode !== 0 ? firstLine(res) : "结果不是有效的 JSON";
+    return { installed: true, tools: {}, warning: `无法读取已安装的运行环境和工具（mise ls 失败，${why}）` };
+  }
   return { installed: true, tools: parseMiseList(res.stdout) };
 }
 
@@ -149,6 +183,7 @@ export async function scanMachine(sys: Sys): Promise<MachineState> {
   const [pkgState, miseState] = await Promise.all([
     sys.platform === "windows"
       ? scanWinget(sys).then((w) => ({
+          warning: w.warning,
           wingetAvailable: w.available,
           wingetIds: w.ids,
           brewAvailable: false,
@@ -157,6 +192,7 @@ export async function scanMachine(sys: Sys): Promise<MachineState> {
         }))
       : sys.platform === "macos"
         ? scanBrew(sys).then((b) => ({
+            warning: b.warning,
             wingetAvailable: false,
             wingetIds: new Set<string>(),
             brewAvailable: b.available,
@@ -164,6 +200,7 @@ export async function scanMachine(sys: Sys): Promise<MachineState> {
             brewCasks: b.casks,
           }))
         : Promise.resolve({
+            warning: undefined as string | undefined,
             wingetAvailable: false,
             wingetIds: new Set<string>(),
             brewAvailable: false,
@@ -173,10 +210,12 @@ export async function scanMachine(sys: Sys): Promise<MachineState> {
     scanMise(sys),
   ]);
 
+  const { warning: pkgWarning, ...pkgRest } = pkgState;
   return {
     platform: sys.platform,
-    ...pkgState,
+    ...pkgRest,
     miseInstalled: miseState.installed,
     miseTools: miseState.tools,
+    warnings: [pkgWarning, miseState.warning].filter((w): w is string => w !== undefined),
   };
 }

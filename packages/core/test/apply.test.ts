@@ -28,6 +28,26 @@ describe("parseGitHubRef", () => {
     expect(parseGitHubRef("github:acme/team-env/../secret")).toBeUndefined();
     expect(parseGitHubRef("./team.kit.yaml")).toBeUndefined();
   });
+
+  test("拒绝会改变 API 请求的字符", () => {
+    expect(parseGitHubRef("github:acme/team-env/kit.yaml?ref=other-branch")).toBeUndefined();
+    expect(parseGitHubRef("github:acme/team-env/kit.yaml#x")).toBeUndefined();
+    expect(parseGitHubRef("github:acme/team-env/a%2F..%2Fb.yaml")).toBeUndefined();
+    expect(parseGitHubRef("github:acme/team env")).toBeUndefined();
+    expect(parseGitHubRef("github:ac.me/team-env")).toBeUndefined();
+  });
+});
+
+describe("createManifestReader 的 GitHub 路径", () => {
+  test("路径中的特殊字符会编码后再传给 gh api", async () => {
+    const sys = createFakeSys({
+      commands: () => ({ exitCode: 0, stdout: "schema_version: 1\n", stderr: "" }),
+    });
+    await createManifestReader(sys)("github:acme/team-env/配置/team kit.yaml".replace(" ", "_"));
+    expect(sys.execCalls[0]?.args.at(-1)).toBe(
+      `repos/acme/team-env/contents/${encodeURIComponent("配置")}/team_kit.yaml`,
+    );
+  });
 });
 
 describe("createManifestReader", () => {

@@ -44,6 +44,8 @@ export interface ApplyPlan {
   packages: PackagePlanItem[];
   runtimes: RuntimePlanItem[];
   tools: ToolPlanItem[];
+  /** 扫描本机时出的错；不为空时计划可能不准确 */
+  warnings: string[];
 }
 
 /**
@@ -176,6 +178,7 @@ export function planApply(manifest: ResolvedManifest, state: MachineState): Appl
     packages,
     runtimes,
     tools,
+    warnings: state.warnings ?? [],
   };
 }
 
@@ -198,6 +201,12 @@ export function formatApplyPlan(plan: ApplyPlan, options: { dryRun?: boolean } =
   lines.push(dryRun ? "安装计划（预览模式 --dry-run，不会改动本机）" : "安装计划");
   lines.push(`  系统：${platformLabel(plan.platform)}`);
   lines.push(`  清单：${plan.sources.map(shortSource).join(" → ")}`);
+
+  if (plan.warnings.length > 0) {
+    lines.push("");
+    for (const w of plan.warnings) lines.push(`⚠ ${w}`);
+    lines.push("  以下结果可能不准确：已经装好的也可能显示为「要安装」。");
+  }
 
   const prep: string[] = [];
   if (plan.needWinget) prep.push("本机未检测到 winget，请先从 Microsoft Store 安装「应用安装程序」");

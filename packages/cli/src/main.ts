@@ -10,6 +10,8 @@ import {
   loadManifest,
   planApply,
   scanMachine,
+  type GitHubCheckResult,
+  type ManifestReader,
   type Sys,
   VERSION,
 } from "@kitport/core";
@@ -65,26 +67,36 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
     return 1;
   }
 
-  let proxyUrl: string | undefined;
-  if (isGitHubRef(target)) {
-    const net = await checkGitHub(sys, { includeGhcr: sys.platform === "macos" });
-    if (!net.ok) {
-      io.err(formatGitHubCheckResult(net, `kp apply ${target} --dry-run`));
-      return 1;
-    }
-    proxyUrl = net.proxy.url;
-  } else {
-    const proxy = await detectProxy(sys);
-    proxyUrl = proxy.url;
-  }
+  const retryCommand = `kp apply ${target} --dry-run`;
+  const proxy = await detectProxy(sys);
+  const baseReader = createManifestReader(sys, { proxyUrl: proxy.url });
 
-  const reader = createManifestReader(sys, { proxyUrl });
+  // 第一次要读 GitHub 上的清单时（入口清单，或本地清单 extends 的 GitHub 清单）先检查连通性，不通即停
+  let netFailure: GitHubCheckResult | undefined;
+  let netChecked = false;
+  const reader: ManifestReader = async (ref, from) => {
+    const needsGitHub = isGitHubRef(ref) || (from !== undefined && isGitHubRef(from));
+    if (needsGitHub && !netChecked) {
+      netChecked = true;
+      const net = await checkGitHub(sys);
+      if (!net.ok) netFailure = net;
+    }
+    if (needsGitHub && netFailure) throw new Error("无法访问 GitHub");
+    return baseReader(ref, from);
+  };
+
   const loaded = await loadManifest(target, reader);
+  if (netFailure) {
+    io.err(formatGitHubCheckResult(netFailure, retryCommand));
+    return 1;
+  }
   if (!loaded.resolved) {
     for (const e of loaded.errors) io.err(formatError(e));
     return 1;
   }
 
+  // 第一次运行 winget 时可能要十几秒（更新软件源），先告诉用户在做什么
+  io.err("正在扫描本机已安装的软件和运行环境…");
   const state = await scanMachine(sys);
   const plan = planApply(loaded.resolved, state);
   io.out(formatApplyPlan(plan, { dryRun: true }));

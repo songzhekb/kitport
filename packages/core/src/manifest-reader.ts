@@ -24,10 +24,13 @@ export function isGitHubRef(ref: string): boolean {
 export function parseGitHubRef(ref: string): GitHubManifestRef | undefined {
   if (!isGitHubRef(ref)) return undefined;
   const rest = ref.slice("github:".length);
+  // ? # % 和空白会改变 GitHub API 的请求（如 ?ref= 读到别的分支），一律拒绝
+  if (/[?#%\s\\]/.test(rest)) return undefined;
   const parts = rest.split("/");
   if (parts.length < 2) return undefined;
   const [owner, repo, ...pathParts] = parts;
   if (!owner || !repo) return undefined;
+  if (!/^[A-Za-z0-9-]+$/.test(owner) || !/^[A-Za-z0-9._-]+$/.test(repo)) return undefined;
   const rawPath = pathParts.join("/").replace(/^\/+|\/+$/g, "");
   const normalizedPath = rawPath ? posix.normalize(rawPath) : DEFAULT_GITHUB_MANIFEST_PATH;
   if (normalizedPath === "." || normalizedPath === ".." || normalizedPath.startsWith("../")) return undefined;
@@ -52,7 +55,8 @@ export function createManifestReader(sys: Sys, options: CreateManifestReaderOpti
     : undefined;
 
   const readGitHub = async (parsed: GitHubManifestRef): Promise<{ text: string; source: string }> => {
-    const apiPath = `repos/${parsed.owner}/${parsed.repo}/contents/${parsed.path}`;
+    const encodedPath = parsed.path.split("/").map(encodeURIComponent).join("/");
+    const apiPath = `repos/${parsed.owner}/${parsed.repo}/contents/${encodedPath}`;
     const res = await sys.exec("gh", ["api", "-H", "Accept: application/vnd.github.raw+json", apiPath], {
       env: proxyEnv,
       timeoutMs: 15000,
