@@ -1,0 +1,44 @@
+{
+  "resolved": {
+    "sources": [
+      "input.yaml"
+    ],
+    "packages": {
+      "git": {
+        "winget": "Git.Git",
+        "brew": "git",
+        "from": "input.yaml"
+      },
+      "zed": {
+        "winget": "ZedIndustries.Zed",
+        "cask": "zed",
+        "from": "input.yaml"
+      },
+      "powertoys": {
+        "winget": "Microsoft.PowerToys",
+        "from": "input.yaml"
+      }
+    },
+    "runtimes": {
+      "node": {
+        "versions": [
+          "22.11.0"
+        ],
+        "from": "input.yaml"
+      },
+      "java": {
+        "versions": [
+          "zulu-17",
+          "zulu-21"
+        ],
+        "from": "input.yaml"
+      }
+    },
+    "tools": {
+      "npm:@salesforce/cli": {
+        "version": "2",
+        "from": "input.yaml"
+      }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "errors": [
+    {
+      "source": "input.yaml",
+      "line": 1,
+      "column": 17,
+      "path": "schema_version",
+      "message": "schema_version 目前只能是 1"
+    }
+  ]
+}

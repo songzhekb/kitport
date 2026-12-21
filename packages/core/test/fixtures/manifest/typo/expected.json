@@ -1,0 +1,18 @@
+{
+  "errors": [
+    {
+      "source": "input.yaml",
+      "line": 2,
+      "column": 1,
+      "path": "package",
+      "message": "不认识的字段「package」（是不是「packages」？）"
+    },
+    {
+      "source": "input.yaml",
+      "line": 5,
+      "column": 10,
+      "path": "packages.zed.wingt",
+      "message": "不认识的字段「wingt」（是不是「winget」？）"
+    }
+  ]
+}

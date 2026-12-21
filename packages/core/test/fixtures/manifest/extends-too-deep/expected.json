@@ -1,0 +1,11 @@
+{
+  "errors": [
+    {
+      "source": "e.yaml",
+      "line": 2,
+      "column": 10,
+      "path": "extends",
+      "message": "继承层数超过 5 层"
+    }
+  ]
+}

@@ -1,0 +1,3 @@
+schema_version: 1
+packages:
+  zed: { brew: zed, cask: zed }

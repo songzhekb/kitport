@@ -1,0 +1,10 @@
+schema_version: 1
+packages:
+  git:       { winget: Git.Git, brew: git }
+  zed:       { winget: ZedIndustries.Zed, cask: zed }
+  powertoys: { winget: Microsoft.PowerToys }
+runtimes:
+  node: "22.11.0"
+  java: [zulu-17, zulu-21]
+tools:
+  "npm:@salesforce/cli": "2"

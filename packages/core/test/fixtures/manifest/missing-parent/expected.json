@@ -1,0 +1,11 @@
+{
+  "errors": [
+    {
+      "source": "input.yaml",
+      "line": 2,
+      "column": 10,
+      "path": "extends",
+      "message": "读取「./nope.yaml」失败：文件不存在"
+    }
+  ]
+}
