@@ -64,8 +64,25 @@ describe("classifyHttpError", () => {
     timeoutErr.name = "TimeoutError";
     expect(classifyHttpError(timeoutErr).kind).toBe("timeout");
 
+    const etimedout = Object.assign(new Error("connect failed"), { code: "ETIMEDOUT" });
+    expect(classifyHttpError(etimedout).kind).toBe("timeout");
+
+    // 实测 Bun 1.5.0 遇到自签名证书时抛出 TypeError + code=DEPTH_ZERO_SELF_SIGNED_CERT
+    const bunTlsErr = Object.assign(new TypeError("self signed certificate"), {
+      code: "DEPTH_ZERO_SELF_SIGNED_CERT",
+    });
+    expect(classifyHttpError(bunTlsErr)).toEqual({
+      kind: "tls",
+      message: "self signed certificate (DEPTH_ZERO_SELF_SIGNED_CERT)",
+    });
+
+    const nestedTlsErr = new Error("fetch failed");
+    (nestedTlsErr as Error & { cause?: unknown }).cause = Object.assign(new Error("bad cert"), {
+      code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+    });
+    expect(classifyHttpError(nestedTlsErr).kind).toBe("tls");
+
     expect(classifyHttpError(new Error("unable to verify the first certificate")).kind).toBe("tls");
-    expect(classifyHttpError(new Error("SELF_SIGNED_CERT_IN_CHAIN")).kind).toBe("tls");
     expect(classifyHttpError(new Error("Failed to connect to github.com")).kind).toBe("network");
   });
 });

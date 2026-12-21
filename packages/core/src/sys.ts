@@ -100,14 +100,31 @@ export function parseRegQueryOutput(stdout: string, valueName: string): Registry
 /** 判断 fetch 抛出的错误属于超时、TLS 证书问题还是普通网络错误 */
 export function classifyHttpError(err: unknown): { kind: HttpErrorKind; message: string } {
   if (err instanceof Error) {
+    const withCode = err as Error & { code?: unknown; cause?: unknown };
+    const cause = withCode.cause as (Error & { code?: unknown }) | undefined;
+    const code = typeof withCode.code === "string"
+      ? withCode.code
+      : typeof cause?.code === "string"
+        ? cause.code
+        : "";
     const msg = err.message || err.name;
-    if (err.name === "TimeoutError" || err.name === "AbortError" || /timed?\s*out/i.test(msg)) {
+
+    if (
+      err.name === "TimeoutError" ||
+      err.name === "AbortError" ||
+      code === "ETIMEDOUT" ||
+      code === "ABORT_ERR" ||
+      /timed?\s*out/i.test(msg)
+    ) {
       return { kind: "timeout", message: msg };
     }
-    if (/cert|tls|ssl|self[- ]signed|unable to verify|untrusted/i.test(msg)) {
-      return { kind: "tls", message: msg };
+    if (
+      /CERT|TLS|SSL|SELF_SIGNED|UNABLE_TO_VERIFY|HOSTNAME_MISMATCH/i.test(code) ||
+      /cert|tls|ssl|self[- ]signed|unable to verify|untrusted/i.test(msg)
+    ) {
+      return { kind: "tls", message: code ? `${msg} (${code})` : msg };
     }
-    return { kind: "network", message: msg };
+    return { kind: "network", message: code ? `${msg} (${code})` : msg };
   }
   return { kind: "network", message: String(err) };
 }
