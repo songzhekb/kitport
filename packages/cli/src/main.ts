@@ -7,13 +7,16 @@ import {
   detectDepsState,
   detectProxy,
   executeDepsPlan,
+  executeInstallPlan,
   formatApplyPlan,
   formatCheckReport,
   formatDepsExecutionResult,
   formatDepsPlan,
   formatError,
   formatGitHubCheckResult,
+  formatInstallSummary,
   isGitHubRef,
+  listInstallSteps,
   loadManifest,
   planApply,
   planDeps,
@@ -235,29 +238,65 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
     return 0;
   }
 
-  // 非 --dry-run：先准备底层依赖（gh、mise、macOS Homebrew 及启用 PATH）
-  io.err("正在检查所需依赖…");
-  const depsState = await detectDepsState(sys);
+  // 非 --dry-run：依赖准备 + 按清单安装，合成一份计划，只确认一次
+  io.err("正在扫描本机已安装的软件和运行环境…");
+  const [depsState, machine] = await Promise.all([detectDepsState(sys), scanMachine(sys)]);
   const needMise = Object.keys(resolved.runtimes).length > 0 || Object.keys(resolved.tools).length > 0;
   const needBrew = sys.platform === "macos" && (Object.keys(resolved.packages).length > 0 || needMise);
   const depsPlan = planDeps(depsState, { needMise, needGh: true, needBrew }, sys.homeDir);
+  const plan = planApply(resolved, machine);
+  const steps = listInstallSteps(plan);
 
-  const needsNetworkInstall = depsPlan.actions.some(
-    (a) => a.kind === "install-brew" || a.kind === "install-gh" || a.kind === "install-mise",
-  );
-  if (needsNetworkInstall) {
-    if (!(await ensureGitHubReachable(sys, memo, sys.platform === "macos"))) {
-      io.err(formatGitHubCheckResult(memo.failure!, retryCommand));
+  if (depsPlan.blocker) {
+    io.err(formatDepsPlan(depsPlan));
+    return 1;
+  }
+  if (depsPlan.actions.length === 0 && steps.length === 0) {
+    io.out(formatApplyPlan(plan, { hidePrep: true }));
+    io.out(`\n✓ 本机已经和清单一致，不需要安装任何东西。可以运行 kp check ${target} 确认实际用到的版本。`);
+    return 0;
+  }
+
+  // 只有需要从网上下载东西时才检查 GitHub 连通性（纯修改本地 PATH 不需要联网）
+  const needsNetwork = steps.length > 0 || depsPlan.actions.some((a) => a.kind !== "enable-mise-shims");
+  if (needsNetwork && !(await ensureGitHubReachable(sys, memo, sys.platform === "macos"))) {
+    io.err(formatGitHubCheckResult(memo.failure!, retryCommand));
+    return 1;
+  }
+
+  if (depsPlan.actions.length > 0) io.out(formatDepsPlan(depsPlan) + "\n");
+  io.out(formatApplyPlan(plan, { hidePrep: true }));
+  if (!yes) {
+    // 脚本或 CI 里没法提问：明确报错，不要静默取消后返回 0（调用方会以为已经准备好了）
+    if (io.isInteractive && !io.isInteractive()) {
+      io.err(`当前不是交互终端，无法确认上面的改动。确认无误后请加 --yes 重新运行：\n  kp apply ${target} --yes`);
       return 1;
+    }
+    const confirmFn = io.confirm ?? defaultConfirm;
+    const prompt =
+      steps.length === 0
+        ? "\n将准备上述依赖，继续？[Y/n] "
+        : `\n将安装 ${steps.length} 项${depsPlan.actions.length > 0 ? "（先准备依赖）" : ""}，继续？[Y/n] `;
+    if (!(await confirmFn(prompt))) {
+      io.out("已取消，本机没有做任何改动。");
+      return 0;
     }
   }
 
-  const outcome = await runDepsPlanWithConfirm(depsPlan, target, yes, proxyUrl, sys, io);
-  if (outcome === "cancelled") return 0;
-  if (outcome === "failed") return 1;
+  let depsOk = true;
+  if (depsPlan.actions.length > 0) {
+    const depsResult = await executeDepsPlan(depsPlan, sys, { proxyUrl, onProgress: (msg) => io.err(msg) });
+    io.out(formatDepsExecutionResult(depsResult, { newTerminalHint: steps.length === 0 }));
+    depsOk = depsResult.ok;
+    // 刚装的 mise、gh 在当前进程里还找不到：刷新 PATH，接下来的安装才能用上
+    if (depsResult.needNewTerminal) await sys.refreshPath();
+  }
 
-  io.out(`\n依赖准备已完成。安装清单中软件与运行环境的功能将在下一步接入；现在可运行 kp apply ${target} --dry-run 预览计划。`);
-  return 0;
+  if (steps.length === 0) return depsOk ? 0 : 1;
+
+  const installResult = await executeInstallPlan(plan, sys, { proxyUrl, onProgress: (line) => io.err(line) });
+  io.out("\n" + formatInstallSummary(installResult, plan, { manifestRef: target }));
+  return depsOk && installResult.ok ? 0 : 1;
 }
 
 async function handleCheck(args: string[], sys: Sys, io: CliIO): Promise<number> {
