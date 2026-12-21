@@ -250,5 +250,20 @@ describe("executeDepsPlan", () => {
       ["enable-mise-shims", "skipped"],
     ]);
     expect(sys.userEnvWrites).toEqual([]);
+
+    // 输出要说明 PATH 没改，不能显示成「已存在，跳过」
+    const text = formatDepsExecutionResult(execResult);
+    expect(text).toContain("没有执行（mise 没装成功，没有修改 PATH）");
+    expect(text).not.toContain("已存在，跳过");
+  });
+
+  test("newTerminalHint: false 时不显示「打开新终端」提示", () => {
+    const result = {
+      ok: true,
+      needNewTerminal: true,
+      results: [{ action: { kind: "install-gh" as const, label: "安装 GitHub CLI (gh)", detail: "" }, status: "done" as const }],
+    };
+    expect(formatDepsExecutionResult(result)).toContain("请打开一个新的终端窗口");
+    expect(formatDepsExecutionResult(result, { newTerminalHint: false })).not.toContain("新的终端窗口");
   });
 });

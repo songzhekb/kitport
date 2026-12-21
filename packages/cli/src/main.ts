@@ -124,6 +124,8 @@ async function runDepsPlanWithConfirm(
   proxyUrl: string | undefined,
   sys: Sys,
   io: CliIO,
+  /** 调用方会自己给出「打开新终端」的下一步时传 false，避免重复提示 */
+  newTerminalHint = true,
 ): Promise<"done" | "cancelled" | "failed"> {
   if (depsPlan.blocker) {
     io.err(formatDepsPlan(depsPlan));
@@ -153,7 +155,7 @@ async function runDepsPlanWithConfirm(
     proxyUrl,
     onProgress: (msg) => io.err(msg),
   });
-  io.out(formatDepsExecutionResult(execResult));
+  io.out(formatDepsExecutionResult(execResult, { newTerminalHint }));
   return execResult.ok ? "done" : "failed";
 }
 
@@ -202,9 +204,22 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
         { needMise: false, needGh: true, needBrew: sys.platform === "macos" },
         sys.homeDir,
       );
-      const preOutcome = await runDepsPlanWithConfirm(ghPlan, target, yes, memo.proxyUrl, sys, io);
+      const preOutcome = await runDepsPlanWithConfirm(ghPlan, target, yes, memo.proxyUrl, sys, io, false);
       if (preOutcome === "cancelled") return 0;
       if (preOutcome === "failed") return 1;
+      // 刚装好的 gh 在当前进程里还找不到（PATH 不会自动刷新），而且还没登录，读不了私有仓库。
+      // 先停在这里告诉用户下一步；第二次运行读到清单后，再一次性确认 mise 等其余改动
+      io.out(
+        [
+          "",
+          "还差一步才能读取 GitHub 上的清单：",
+          "  1. 打开一个新终端（刚装的 gh 在新终端里才能用）",
+          "  2. 运行 gh auth login 登录 GitHub",
+          `  3. 重新运行 kp apply ${target}`,
+        ].join("\n"),
+      );
+      // 还没按清单准备完，返回 1，脚本不会误以为已经完成
+      return 1;
     }
   }
 

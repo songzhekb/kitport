@@ -117,7 +117,8 @@ describe("CLI kp apply", () => {
     expect(text).toContain("依赖准备已完成");
   });
 
-  test("新电脑运行 kp apply github:... --yes 且未装 gh 时，先装 gh 再读远程清单", async () => {
+  test("新电脑运行 kp apply github:... 且未装 gh 时：装好 gh 后停下，提示打开新终端并登录", async () => {
+    // 真实情况：winget 装好 gh 后，当前进程的 PATH 不会变，gh 在这次运行里仍然找不到
     let ghInstalled = false;
     const sys = createFakeSys({
       platform: "windows",
@@ -133,26 +134,27 @@ describe("CLI kp apply", () => {
         if (cmd === "winget" && args[0] === "install" && args.includes("jdx.mise")) {
           return { exitCode: 0, stdout: "", stderr: "" };
         }
-        if (cmd === "gh" && args[0] === "--version") {
-          return ghInstalled
-            ? { exitCode: 0, stdout: "gh 2.60.0\n", stderr: "" }
-            : { exitCode: -1, stdout: "", stderr: "not found", notFound: true };
-        }
-        if (cmd === "gh" && args[0] === "api") {
-          return ghInstalled
-            ? { exitCode: 0, stdout: 'schema_version: 1\nruntimes:\n  node: "22.11.0"\n', stderr: "" }
-            : { exitCode: -1, stdout: "", stderr: "not found", notFound: true };
-        }
         return { exitCode: -1, stdout: "", stderr: "", notFound: true };
       },
     });
 
-    const { out, err, io } = captureIO(false);
-    const code = await runCli(["apply", "github:acme/team-env", "--yes"], sys, io);
-    expect(code).toBe(0);
+    const { out, err, prompts, io } = captureIO(true);
+    const code = await runCli(["apply", "github:acme/team-env"], sys, io);
+    // 还没按清单准备完，返回 1
+    expect(code).toBe(1);
+    expect(ghInstalled).toBe(true);
+    // 只问了一次（只确认装 gh），没有去读清单，也没有装 mise
+    expect(prompts).toHaveLength(1);
+    expect(sys.execCalls.some((c) => c.command === "gh" && c.args[0] === "api")).toBe(false);
+    expect(sys.execCalls.some((c) => c.args.includes("jdx.mise"))).toBe(false);
+    const text = out.join("\n");
+    expect(text).toContain("✓ 安装 GitHub CLI (gh)");
+    expect(text).toContain("  2. 运行 gh auth login 登录 GitHub");
+    expect(text).toContain("  3. 重新运行 kp apply github:acme/team-env");
+    // 不重复显示通用的「打开新终端」提示，也不误报「未安装 gh」
+    expect(text).not.toContain("请打开一个新的终端窗口");
     expect(err.join("\n")).not.toContain("未安装 GitHub CLI");
-    expect(out.join("\n")).toContain("依赖准备已完成");
-    // 确认 GitHub 连通性只检查了一次（3 个 endpoint），不重复查
+    // GitHub 连通性只检查了一次（3 个地址）
     expect(sys.httpCalls).toHaveLength(3);
   });
 

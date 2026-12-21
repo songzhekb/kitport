@@ -328,7 +328,7 @@ export async function executeDepsPlan(
 
     if (action.kind === "enable-mise-shims") {
       if (miseInstallFailed) {
-        results.push({ action, status: "skipped", error: "由于 mise 安装失败，跳过修改 PATH" });
+        results.push({ action, status: "skipped", error: "mise 没装成功，没有修改 PATH" });
         continue;
       }
       const shimsDir = action.shimsDir ?? resolveMiseShimsDir(sys);
@@ -434,21 +434,25 @@ export function formatDepsPlan(plan: DepsPlan): string {
 }
 
 /** 格式化依赖准备的执行结果 */
-export function formatDepsExecutionResult(execResult: DepsExecutionResult): string {
+export function formatDepsExecutionResult(
+  execResult: DepsExecutionResult,
+  options: { newTerminalHint?: boolean } = {},
+): string {
   const lines: string[] = [];
   for (const r of execResult.results) {
     if (r.status === "done") {
       lines.push(`  ✓ ${r.action.label}`);
       if (r.backupPath) lines.push(`      原配置已备份到：${r.backupPath}`);
     } else if (r.status === "skipped") {
-      lines.push(`  — ${r.action.label}（已存在，跳过）`);
+      // 有 error 表示是因为前一步失败才跳过的，不是「已经设好了」
+      lines.push(r.error ? `  — ${r.action.label}：没有执行（${r.error}）` : `  — ${r.action.label}（已存在，跳过）`);
     } else {
       lines.push(`  ✗ ${r.action.label}：${r.error ?? "失败"}`);
       if (r.backupPath) lines.push(`      原配置已备份到：${r.backupPath}`);
     }
   }
 
-  if (execResult.needNewTerminal) {
+  if (execResult.needNewTerminal && options.newTerminalHint !== false) {
     lines.push("");
     lines.push("⚠ 已更新安装或环境路径，请打开一个新的终端窗口使新命令生效。");
   }
