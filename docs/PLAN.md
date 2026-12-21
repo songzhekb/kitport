@@ -84,7 +84,8 @@
 |---|---|
 | 用户 | **所有开发者**（个人 + 团队）。Windows / macOS 混用；团队场景下有管理员权限 |
 | 差异化 | 现有工具各管一块：mise 管版本、chezmoi 管设置文件、UniGetUI 管 Windows 软件同步、Mackup 管设置文件位置（只支持 macOS / Linux）。kitport：**Windows 和 macOS 都能用，软件、版本、设置一起管，新用户不需要分别学这些工具** |
-| 形态 | CLI，命令 `kp`（全名 `kitport`）。Bun + TypeScript，`bun build --compile` 打包成单文件，可在 Windows 上交叉编译出 macOS 版 |
+| 形态 | CLI，命令 `kp`（全名 `kitport`）。**先用 Bun + TypeScript 开发，以「有官方签名的运行时 + kp.js」的脚本方式发给用户**（不用 `--compile` 打包成单文件：M0 实测会被公司电脑拦截）。**以后**用户多了、需求稳定了，再换成 Go 并做代码签名，同时保留脚本方式作为备用（2026-12-21 决定，见 M0 结果 1、6） |
+| 运行时 | 给用户带 Bun 运行时（Windows x64 77.9MB / macOS arm64 64.7MB）还是 Node 运行时（34.1MB / 47.7MB）**待定**；Node 尚未在公司电脑上实测 |
 | 清单 | `team.kit.yaml`：团队基线，只管工具和版本，放私有仓库。`my.kit.yaml`：个人清单，`extends` 团队基线，加上个人软件、字体；设置交给 chezmoi |
 | 命令 | **个人用户只需要 `kp init`（建清单和仓库）和 `kp sync`（新电脑第一次运行 = 按清单装好；之后 = 保持一致）**。团队场景另有 `kp apply <地址> [--dry-run]`、`kp check`、`kp snapshot` |
 | 设置文件位置库 | kitport 自带常见软件（Zed、VS Code、Obsidian 等）在 Windows / macOS 上的设置文件位置，以及它依赖的字体。底层用 chezmoi 存储和还原，由 kp 自动安装和调用，用户不直接接触 |
@@ -101,7 +102,7 @@
 | 多版本 | 不同项目用不同版本：项目仓库里放 `.mise.toml`；需要并存的多个版本：在团队清单里写成 `java: [17, 21]`；`kp check` 在项目目录里运行时，同时检查该项目的 `.mise.toml` |
 | 版本决定权 | **全部由团队管理员决定**。各项目 `.mise.toml` 通过 CODEOWNERS 指定由管理员审批 |
 | 脱敏 | 靠清单分层保证：团队清单只有工具名和版本号；个人设置只放在个人私有仓库。不开发扫描功能 |
-| 安装 kp | 一行命令：Windows `irm kitport.kelvoid.com/install.ps1 | iex`，macOS `curl -fsSL kitport.kelvoid.com/install.sh | sh`。安装脚本放在本仓库，通过 GitHub Pages 发布到子域名 `kitport.kelvoid.com`（CNAME 指向 `songzhekb.github.io`，强制 HTTPS，并在 GitHub 验证 kelvoid.com）；保留 `.ps1` / `.sh` 后缀，确保返回的文件类型正确。脚本从 GitHub Releases 下载，校验 SHA256，装到 `~/.kitport/bin`，不需要管理员权限；加进 PATH（Windows 用户环境变量；macOS 改 zsh 和 fish 配置）；升级用 `kp self-update`。安装结束不提问，只显示下一步命令（第一次用 `kp init`，用过的 `kp sync`），并更新当前终端的 PATH |
+| 安装 kp | 一行命令：Windows `irm kitport.kelvoid.com/install.ps1 | iex`，macOS `curl -fsSL kitport.kelvoid.com/install.sh | sh`。安装脚本放在本仓库，通过 GitHub Pages 发布到子域名 `kitport.kelvoid.com`（CNAME 指向 `songzhekb.github.io`，强制 HTTPS，并在 GitHub 验证 kelvoid.com）；保留 `.ps1` / `.sh` 后缀，确保返回的文件类型正确。脚本下载有官方签名的运行时到 `~/.kitport/runtime`（不加进 PATH，不和用户自己的 Bun / Node 冲突），从 GitHub Releases 下载 `kp.js`，校验 SHA256，在 `~/.kitport/bin` 放启动脚本（Windows `kp.cmd`、macOS `kp`，内容只是「运行时 kp.js 参数」），**不放我们自己编译的 exe**；不需要管理员权限；加进 PATH（Windows 用户环境变量；macOS 改 zsh 和 fish 配置）；升级用 `kp self-update`。安装结束不提问，只显示下一步命令（第一次用 `kp init`，用过的 `kp sync`），并更新当前终端的 PATH |
 | 代码仓库 | `songzhekb/kitport` **改为公开**（MIT）。团队清单仍放在私有仓库 |
 | 依赖 | macOS 上没有 Homebrew 时由 kp 自动安装（提示输入管理员密码）；mise 作为内置依赖，缺少时自动安装，不写进清单 |
 | 原则 | 不替用户做决定：`apply` 先显示计划，确认后执行；永远不卸载。只用官方软件源 |
@@ -187,7 +188,8 @@
 | 上架 winget 官方源 | 需要微软审核，每次发版都要提交 | 团队外的人也开始用时 |
 | 其他存储后端（Gitee、GitLab、任意 Git 地址、本地文件夹） | 只支持 GitHub，复杂度最低 | 有一定数量的用户无法使用 GitHub 时 |
 | 国内镜像（Homebrew、npm、Node、pip 等） | 镜像要长期维护，测试翻倍；做得不完整反而影响「结果可靠」 | 决定正式支持国内用户时，作为单独一个阶段，在国内网络下完整测试 |
-| 代码签名 | 要花钱，流程也复杂；用命令行下载的文件一般不会被系统拦截 | 公司策略拦截未签名程序时 |
+| 代码签名 | 成本高；新证书一开始同样没有信誉，公司电脑照样可能拦；第一版用脚本方式就能运行（M0 实测） | 换成 Go 单文件时一起做 |
+| 换成 Go | 现在需求还在变，用 TypeScript 改得快；Go 的 exe 同样会被公司电脑拦（M0 实测），换了也要保留脚本方式 | 用户多了、需求稳定了 |
 | Ctrl ↔ Cmd 快捷键自动转换 | 容易误转、冲突（如终端的 Ctrl+C）；VS Code 设置同步默认也是按系统分开保存快捷键 | 很多用户反馈「到 Mac 上要重新配快捷键」时 |
 
 ## 五、待定事项
@@ -258,11 +260,31 @@
 - `bun test` 16 项全部通过，`tsc` 类型检查通过。
 - 在 Windows 上能交叉打包出 macOS 版本；macOS 上实际运行未验证（没有 Mac）。
 
+**结果 6：换语言、换启动方式的补充实测**（2026-12-21，旁支会话在临时目录测试，未改仓库）
+
+| 测试 | 结果 |
+|---|---|
+| Go 编译的最小 hello.exe（1.58MB，`-s -w`），放在临时目录和 `~/.kitport` | **同样被拦**，等 60 秒后仍然拒绝 → 被拦和体积、语言无关，只要是自己编译、没有信誉的 exe 都会被拦 |
+| 本机 PowerShell 执行策略 | LocalMachine = RemoteSigned；本机创建的 `kp.ps1` 能运行（带「来自网络」标记的测试受 Process=Bypass 影响，结果不能作数，M1 再测） |
+| 这台电脑的拦截设置 | Defender 云端阻止级别 = 2（高），智能应用控制 = 关闭 |
+| 个人电脑 | 默认级别下，用 irm / curl 下载的新 exe 一般能运行；但全新安装、开着「智能应用控制」的 Windows 11 同样会拦。Mac 用 curl 下载的文件不会被 Gatekeeper 拦 |
+| 官方运行时下载包大小 | Bun 最新版：Windows x64 77.9MB、macOS arm64 64.7MB；Node 22（v22.24.0）：Windows x64 34.1MB、macOS arm64 47.7MB |
+| go.exe（winget 安装，未签名） | 能运行（有信誉） |
+
+### 为以后换成 Go，现在就要做到
+
+1. **数据和代码分开**：过滤名单、软件分类、设置文件位置库都放在 YAML 里（如 `catalog/filters.yaml`），Go 版本直接复用。
+2. **清单格式不依赖语言**：`team.kit.yaml` / `my.kit.yaml` 只用 YAML 的通用写法。
+3. **用「输入 → 输出」的样例测试**：样例写成 YAML / JSON 文件，Go 版本拿同一批样例验证行为一致。
+4. **核心逻辑少用 Bun 特有的接口**（如 `Bun.file`、`Bun.spawn`），需要时集中包在一层里。
+5. **`kp self-update` 将来要支持从脚本方式换成 Go exe**：在会拦截的电脑上先试运行，失败就继续用脚本方式。
+
 ### M0 待决定事项
 
 | # | 问题 | 选项 | 建议 |
 |---|---|---|---|
-| A | kp 怎么分发，才能在公司电脑上运行 | ① **脚本方式**：安装脚本下载有官方签名的 bun 运行时到 `~/.kitport/runtime`，kp 本身是一个 JS 文件，用 `kp.cmd` / `kp` 启动脚本调用；② **代码签名**：保留单文件 exe，购买代码签名证书（每年费用，个人开发者可选的服务有地区限制，需确认）；③ 先 ① 后 ② | ①：已实测可运行，不花钱；kp 本体很小，以后升级只下载几 KB；bun 运行时只下载一次。对用户来说命令完全一样 |
+| A | ~~kp 怎么分发~~ → **已决定**（2026-12-21）：先用 Bun 开发、脚本方式发给用户；以后换 Go + 代码签名，保留脚本方式备用 | — | — |
+| A2 | 给用户带哪个运行时 | ① Bun（开发和运行一致，78MB / 65MB）；② Node（开发用 Bun，发给用户用 Node，34MB / 48MB，更小） | 未定；选 ② 需要先在公司电脑上实测 Node 运行 kp.js，并确认核心逻辑不用 Bun 特有接口（与「为以后换成 Go」第 4 条一致） |
 | B | 从 Microsoft Store 装的软件怎么扫描 | ① 用微软官方的 `Microsoft.WinGet.Client` PowerShell 模块（输出结构化数据）；② 解析 `winget list` 的文字表格；③ 第一版不支持 Store 软件，在扫描结果里说明 | ①：结构化、不受语言影响；但要在用户电脑上安装这个模块，需要在 M1 实测 |
 
 ## 七、开发阶段
