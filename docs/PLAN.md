@@ -1,6 +1,6 @@
 # kitport 方案
 
-> 状态：方案阶段，尚未开发。最后更新：2026-12-21。
+> 状态：M0 已完成（项目骨架已建好），M1 未开始。最后更新：2026-12-21。
 > 本文记录已定的决定和待定事项。改决定时先改这里，再动代码。
 
 ## 一、开工三行（2026-12-18 定稿）
@@ -201,10 +201,68 @@
 | 9 | 设置文件位置库由谁维护、是否接受社区贡献（第一批已定：Git、Zed、VS Code、PowerShell、zsh、fish、Obsidian） | M3 开发前 |
 ## 六、需要验证
 
-- [ ] 公司电脑（由 Intune 管理）会不会拦截未签名的 kp 单文件（AppLocker / WDAC 策略）。
-- [ ] mise 在 Windows 上管理 Node、Java 和 npm 全局工具（如 `@salesforce/cli`）是否稳定。
-- [ ] 扫描输入：`winget export` 会漏掉很多软件（这台电脑上 42 个被导出、103 个已安装项被跳过，其中包括 Snipaste、Keeper、NVM）。方案已定为 `winget export` + 读注册表（见「扫描与安装方案」），需验证注册表能补上这些被漏掉的软件，并能为它们找到可安装来源。
-- [ ] macOS 扫描和安装耗时：在真机上实测，替换「扫描与安装方案」里的估计值。
+- [x] 公司电脑（由 Intune 管理）会不会拦截未签名的 kp 单文件 → **会**（M0 结果 1）。
+- [x] mise 在 Windows 上管理 Node、Java 和 npm 全局工具（如 `@salesforce/cli`）是否稳定 → **稳定**（M0 结果 2）。
+- [x] 扫描输入：注册表能否补上 `winget export` 漏掉的软件 → **只补上一部分**，从 Microsoft Store 装的软件补不上（M0 结果 3）。
+- [ ] macOS 扫描和安装耗时：在真机上实测，替换「扫描与安装方案」里的估计值。（M0 没有 Mac，移到 M1）
+
+### M0 验证结果（2026-12-21，Windows 11 日文版，Intune 管理的公司电脑）
+
+**结果 1：未签名的 kp 单文件被拦截，必须改分发方式**
+
+| 测试 | 结果 |
+|---|---|
+| `bun build --compile` 打包的 kp.exe（放在项目目录、`~/.kitport/bin`、`%LOCALAPPDATA%` 下多个目录） | **被拒绝运行**，文件本身也读不了（「アクセスが拒否されました」）；等待 60 秒后仍然拒绝 |
+| 换成只有一行 `console.log` 的程序，同样方式打包 | 第一次碰巧能运行，之后重测全部被拒绝 |
+| 有数字签名的 bun.exe（Oven 签名），复制到 `~/.kitport` 运行 | **能运行** |
+| 没有签名、但很多人在用的 mise.exe（winget 安装） | **能运行** |
+| **有签名的 bun.exe 运行 kp 的脚本**（`bun.exe kp.js`，用 `kp.cmd` 包一层） | **能运行**，30 秒后重测仍然正常；kp.js 只有 2KB |
+
+- 推测是 Defender（云端阻止级别「高」）对新出现、没有信誉的可执行文件「首次见到即拦截」；没有管理员权限，读不到 Defender 的检测记录，无法 100% 确认原因。
+- 原「不做清单」里「代码签名：如果公司策略拦截未签名程序时再考虑」的条件**已经成立**。
+- 另外：`--compile` 打包出的单文件有 **133～155MB**（内含整个 Bun 运行时），每次安装、升级都要下载这么大。
+- **待决定**：kp 的分发方式（见下方「M0 待决定事项」A）。
+
+**结果 2：mise 在 Windows 上稳定**
+
+| 操作 | 耗时 | 结果 |
+|---|---|---|
+| `mise install node@22.11.0` | 12.1 秒 | ✓ `node -v` = v22.11.0 |
+| `mise install java@zulu-21` | 22.2 秒 | ✓ openjdk 21.0.13.1 |
+| 用 mise 装 `npm:@salesforce/cli` 并运行 `sf --version`（只查版本，不连接任何组织） | 首次 73.3 秒，之后 3.0 秒 | ✓ @salesforce/cli 2.162.7 |
+| 不激活 mise 时，是否影响原有的 nvm | — | 不影响，终端里的 node 仍是 nvm 的 v24.22.1 |
+
+- 三个运行环境共占用约 658MB（`%LOCALAPPDATA%\mise`）。
+- mise 在 shell 里激活（体验要求 3）尚未验证，放到 M1。
+
+**结果 3：注册表补不上从 Microsoft Store 装的软件**
+
+| 软件 | 注册表 | 来源 |
+|---|---|---|
+| NVM for Windows | ✓ 有 | 是运行环境管理器，按过滤名单交给 mise |
+| Snipaste | ✗ 没有 | Microsoft Store（msstore ID `9P1WXPKB68KX`） |
+| Keeper Password Manager | ✗ 没有 | Microsoft Store（msstore ID `9N040SRQ0S8C`） |
+
+- 只有 `winget list` 能把 Store 软件对应到 msstore ID；`winget export`（包括 `-s msstore`）导不出来。
+- `winget list` 没有 JSON 输出，不能直接用（问题 5）。
+- **待决定**：Store 软件怎么扫描（见下方 B）。
+
+**结果 4：过滤名单第一版完成**（`catalog/filters.yaml`）
+
+在这台电脑上：`winget export` 的 42 项中隐藏 13 项、移到运行环境 3 项、显示 26 项；注册表 54 项中隐藏 29 项、移到运行环境 4 项、显示 21 项。显示出来的都是真正的软件，没有运行库或驱动混进来。
+
+**结果 5：项目骨架完成**
+
+- Bun workspaces：`packages/core`（过滤逻辑）、`packages/cli`（`kp` 命令入口）、`scripts/build.ts`（三个平台的打包）。
+- `bun test` 16 项全部通过，`tsc` 类型检查通过。
+- 在 Windows 上能交叉打包出 macOS 版本；macOS 上实际运行未验证（没有 Mac）。
+
+### M0 待决定事项
+
+| # | 问题 | 选项 | 建议 |
+|---|---|---|---|
+| A | kp 怎么分发，才能在公司电脑上运行 | ① **脚本方式**：安装脚本下载有官方签名的 bun 运行时到 `~/.kitport/runtime`，kp 本身是一个 JS 文件，用 `kp.cmd` / `kp` 启动脚本调用；② **代码签名**：保留单文件 exe，购买代码签名证书（每年费用，个人开发者可选的服务有地区限制，需确认）；③ 先 ① 后 ② | ①：已实测可运行，不花钱；kp 本体很小，以后升级只下载几 KB；bun 运行时只下载一次。对用户来说命令完全一样 |
+| B | 从 Microsoft Store 装的软件怎么扫描 | ① 用微软官方的 `Microsoft.WinGet.Client` PowerShell 模块（输出结构化数据）；② 解析 `winget list` 的文字表格；③ 第一版不支持 Store 软件，在扫描结果里说明 | ①：结构化、不受语言影响；但要在用户电脑上安装这个模块，需要在 M1 实测 |
 
 ## 七、开发阶段
 
@@ -212,7 +270,7 @@
 
 | 阶段 | 做什么 | 覆盖场景 | 完成标准 |
 |---|---|---|---|
-| **M0 验证与准备** | 「六、需要验证」中的各项；装 Bun，搭项目骨架；整理第一版过滤名单 | — | 各项验证都有结论并记入本文；骨架能在两个系统上打包运行 |
+| **M0 验证与准备**（2026-12-21 完成，macOS 部分移到 M1） | 「六、需要验证」中的各项；装 Bun，搭项目骨架；整理第一版过滤名单 | — | 各项验证都有结论并记入本文；骨架能在两个系统上打包运行 |
 | **M1 引擎** | 清单格式（含 `extends`）；`kp apply [--dry-run]`、`kp check`；自动安装 Homebrew、mise 并激活；体验要求 1～4；安装脚本 + GitHub Releases + GitHub Pages 子域名 `kitport.kelvoid.com`（此时把仓库改为公开） | B、C | 手写一份团队清单，在 Windows 和 macOS 上从零各装一次，`kp check` 全部 ✓；中途失败后重跑能补齐 |
 | **M2 新用户上手** | `kp init`：扫描、过滤、交互勾选、建私有仓库；第一次 `kp sync`（自动找到清单，复用 M1 的安装引擎）；`kp snapshot`（与 init 共用扫描）；体验要求 6 | E（前半）、A | 一位没用过 kitport 的开发者，不看说明，10 分钟内完成 `kp init` 并在第二台电脑第一次 `kp sync` 装好 |
 | **M3 设置与字体** | 设置文件位置库第一批（待定 9）；调用 chezmoi 存储和还原；字体；体验要求 5 | D | 换一台电脑后，Zed、Obsidian 的界面、字号、主题与旧电脑一致 |

@@ -1,0 +1,78 @@
+# kitport 过滤名单（第一版，2026-12-21，基于一台 Windows 11 实机数据整理）
+#
+# 作用：扫描结果中命中的项目不出现在「选择要同步的软件」列表里，
+#       归入「已隐藏」（用户可按 h 查看）。
+# 规则按顺序判断，命中任意一条即处理。
+# - hide:    隐藏（系统组件、运行库、驱动、管理工具）
+# - runtime: 不在软件列表出现，移到「运行环境」一步，由 mise 接管（new-user.md 问题 9）
+
+schema_version: 1
+
+windows:
+  # 注册表 SystemComponent=1 的条目，是安装程序声明的内部组件
+  registry_system_component: hide
+
+  # 没有安装来源、无法重装的条目（winget 的 MSIX\… / ARP\… 本地 ID）
+  local_only_ids: hide
+
+  winget_id:
+    hide:
+      - "Microsoft.VCRedist.*"
+      - "Microsoft.VCLibs.*"
+      - "Microsoft.UI.Xaml.*"
+      - "Microsoft.WindowsAppRuntime.*"
+      - "Microsoft.DotNet.*"
+      - "Microsoft.AppInstaller"
+      - "Microsoft.EdgeWebView2Runtime"
+    runtime:
+      - "Azul.Zulu.*"
+      - "EclipseAdoptium.*"
+      - "Oracle.JDK.*"
+      - "Microsoft.OpenJDK.*"
+      - "Python.Python.*"
+      - "Python.Launcher"
+      - "OpenJS.NodeJS*"
+      - "CoreyButler.NVMforWindows"
+      - "AuthorSoftware.NVMWindows"
+      - "Schniz.fnm"
+      - "Volta.Volta"
+      - "GoLang.Go*"
+      - "Rustlang.Rust*"
+
+  # 注册表 DisplayName（不区分大小写的正则）
+  display_name:
+    hide:
+      - "^Microsoft Visual C\\+\\+ .*(Runtime|Redistributable)"
+      - "^Microsoft \\.NET "
+      - "^Microsoft Windows Desktop Runtime"
+      - "^Microsoft Edge WebView2"
+      - "^Windows App Runtime"
+      - "^Microsoft Windows Application Compatibility"
+      - "^Microsoft Intune Management Extension"
+      - "^Microsoft Device Inventory Agent"
+      - "^Microsoft Teams Meeting Add-in"
+      - "^Office \\d+ Click-to-Run"
+      - "^(Lenovo|Intel|Realtek|Dolby|ELAN|Synaptics|NVIDIA|AMD) "
+      - "^TrackPoint"
+      - "Video Extension|画像拡張機能|ビデオ拡張機能|Image Extension"
+    runtime:
+      - "^Azul Zulu JDK"
+      - "^Python [0-9.]+ "
+      - "^Python Launcher"
+      - "^NVM for Windows"
+      - "^Node\\.js"
+
+macos:
+  # macOS 规则在 M1 用真机数据整理
+  cask:
+    hide: []
+    runtime:
+      - "temurin*"
+      - "zulu*"
+  formula:
+    runtime:
+      - "node*"
+      - "python@*"
+      - "openjdk*"
+      - "nvm"
+      - "pyenv"

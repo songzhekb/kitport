@@ -1,0 +1,1 @@
+{ "name": "@kitport/cli", "private": true, "type": "module", "dependencies": { "@kitport/core": "workspace:*" } }
