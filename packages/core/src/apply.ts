@@ -110,9 +110,13 @@ export function planApply(manifest: ResolvedManifest, state: MachineState): Appl
       : [];
     const installedVersions = installedEntries.map((e) => e.version);
     const missing = entry.versions.filter((w) => !installedEntries.some((e) => versionMatches(w, e)));
+    const defaultWanted = entry.versions[0]!;
+    const anotherVersionActive =
+      installedEntries.some((e) => e.active) &&
+      !installedEntries.some((e) => e.active && versionMatches(defaultWanted, e));
 
     let status: VersionPlanStatus;
-    if (missing.length === 0) {
+    if (missing.length === 0 && !anotherVersionActive) {
       status = "installed";
     } else if (installedVersions.length > 0) {
       status = "mismatch";
@@ -137,9 +141,12 @@ export function planApply(manifest: ResolvedManifest, state: MachineState): Appl
       : [];
     const installedVersions = installedEntries.map((e) => e.version);
     const matched = installedEntries.some((e) => versionMatches(entry.version, e));
+    const anotherVersionActive =
+      installedEntries.some((e) => e.active) &&
+      !installedEntries.some((e) => e.active && versionMatches(entry.version, e));
 
     let status: VersionPlanStatus;
-    if (matched) {
+    if (matched && !anotherVersionActive) {
       status = "installed";
     } else if (installedVersions.length > 0) {
       status = "mismatch";
@@ -225,7 +232,11 @@ export function formatApplyPlan(
       if (rt.status === "installed") {
         lines.push(`  ✓ ${rt.name} ${wantedStr}  已安装（本机：${rt.installed.join(", ")}） ${src}`);
       } else if (rt.status === "mismatch") {
-        lines.push(`  ↑ ${rt.name} ${wantedStr}  版本不同（本机：${rt.installed.join(", ")}，缺少：${rt.missing.join(", ")}） ${src}`);
+        const detail =
+          rt.missing.length > 0
+            ? `本机：${rt.installed.join(", ")}，缺少：${rt.missing.join(", ")}`
+            : `本机：${rt.installed.join(", ")}，需切换默认版本`;
+        lines.push(`  ↑ ${rt.name} ${wantedStr}  版本不同（${detail}） ${src}`);
       } else {
         lines.push(`  + ${rt.name} ${wantedStr}  要安装 ${src}`);
       }

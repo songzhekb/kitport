@@ -284,6 +284,67 @@ describe("CLI kp apply", () => {
     expect(text).toContain("处理好后重新运行 kp apply ./team.kit.yaml 即可，已经装好的会自动跳过");
   });
 
+  test("清单内容已全装好、仅需把 mise shims 加入 PATH 时：不联网、提示准备依赖并保留新终端提示", async () => {
+    const filePath = resolve(process.cwd(), "team.kit.yaml");
+    const sys = createFakeSys({
+      platform: "windows",
+      homeDir: "C:\\Users\\alice",
+      env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
+      registry: { "HKCU\\Environment\\Path": "C:\\Users\\alice\\bin" },
+      files: { [filePath]: 'schema_version: 1\nruntimes:\n  node: "22.11.0"\n' },
+      commands: {
+        "winget --version": { exitCode: 0, stdout: "v1.9.0\n" },
+        "gh --version": { exitCode: 0, stdout: "gh 2.60.0\n" },
+        "mise --version": { exitCode: 0, stdout: "2026.12.0\n" },
+        "mise ls --json": { exitCode: 0, stdout: JSON.stringify({ node: [{ version: "22.11.0", installed: true, active: true }] }) },
+      },
+    });
+
+    const { out, prompts, io } = captureIO(true);
+    const code = await runCli(["apply", "./team.kit.yaml"], sys, io);
+    expect(code).toBe(0);
+    expect(sys.httpCalls).toEqual([]);
+    expect(prompts).toEqual(["\n将准备上述依赖，继续？[Y/n] "]);
+    const text = out.join("\n");
+    expect(text).toContain("请打开一个新的终端窗口");
+    expect(text).not.toContain("不需要安装任何东西");
+  });
+
+  test("mise 已装清单版本但当前生效的是其他版本时，kp apply 会执行切换默认版本", async () => {
+    const filePath = resolve(process.cwd(), "team.kit.yaml");
+    const sys = createFakeSys({
+      platform: "windows",
+      homeDir: "C:\\Users\\alice",
+      env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
+      http: GITHUB_OK_HTTP,
+      registry: { "HKCU\\Environment\\Path": "C:\\Users\\alice\\AppData\\Local\\mise\\shims" },
+      files: { [filePath]: 'schema_version: 1\nruntimes:\n  node: "22.11.0"\n' },
+      commands: (cmd, args) => {
+        if (cmd === "mise" && args[0] === "ls") {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              node: [
+                { version: "20.10.0", installed: true, active: true },
+                { version: "22.11.0", installed: true, active: false },
+              ],
+            }),
+            stderr: "",
+          };
+        }
+        if (cmd === "winget" || cmd === "gh" || cmd === "mise") return { exitCode: 0, stdout: "", stderr: "" };
+        return { exitCode: -1, stdout: "", stderr: "", notFound: true };
+      },
+    });
+
+    const { out, io } = captureIO(true);
+    const code = await runCli(["apply", "./team.kit.yaml", "--yes"], sys, io);
+    expect(code).toBe(0);
+    const text = out.join("\n");
+    expect(text).toContain("需切换默认版本");
+    expect(sys.execCalls.some((c) => c.command === "mise" && c.args.join(" ") === "use --global node@22.11.0")).toBe(true);
+  });
+
   test("本地清单 --dry-run 输出安装计划并返回 0", async () => {
     const filePath = resolve(process.cwd(), "team.kit.yaml");
     const sys = createFakeSys({

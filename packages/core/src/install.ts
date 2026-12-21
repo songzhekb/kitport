@@ -60,21 +60,24 @@ function stamp(now: Date): string {
   return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
 }
 
-/** 命令失败时取最有用的一行（winget、mise 都把原因写在最后几行），并遮住代理密码 */
+/** 命令失败时取最有用的一行（winget、mise 都把原因写在最后几行），并去掉进度条/ANSI 控制码、遮住代理密码 */
 function failureReason(res: ExecResult, timeoutMs: number): string {
   if (res.timedOut) return `超过 ${Math.round(timeoutMs / 60000)} 分钟没有完成`;
   const lines = `${res.stderr}\n${res.stdout}`
+    .replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "")
     .split(/\r?\n/)
     .map((l) => l.trim())
-    .filter((l) => l !== "" && !/^[-\\|/ ]+$/.test(l)); // 去掉 winget 的进度条字符
+    .filter((l) => l !== "" && !/^[-\\|/█░▒▓ ]+$/.test(l)); // 去掉 winget 的进度条与旋转字符
   const last = lines.at(-1);
   return maskProxyCredentials(last ? `${last.slice(0, 200)}（退出码 ${res.exitCode}）` : `退出码 ${res.exitCode}`);
 }
 
-/** mise 全局配置文件位置（和 mise 的规则一致：MISE_GLOBAL_CONFIG_FILE 优先） */
+/** mise 全局配置文件位置（MISE_GLOBAL_CONFIG_FILE → MISE_CONFIG_DIR → XDG_CONFIG_HOME → ~/.config） */
 export function miseGlobalConfigPath(sys: Sys): string {
   const custom = sys.env("MISE_GLOBAL_CONFIG_FILE");
   if (custom && custom.trim() !== "") return custom.trim();
+  const configDir = sys.env("MISE_CONFIG_DIR")?.trim();
+  if (configDir) return joinFor(sys.platform, configDir, "config.toml");
   const base = sys.env("XDG_CONFIG_HOME")?.trim() || joinFor(sys.platform, sys.homeDir, ".config");
   return joinFor(sys.platform, base, "mise", "config.toml");
 }

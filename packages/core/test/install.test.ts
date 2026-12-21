@@ -31,10 +31,16 @@ describe("mergePathEntries", () => {
 });
 
 describe("miseGlobalConfigPath", () => {
-  test("默认 ~/.config/mise/config.toml，MISE_GLOBAL_CONFIG_FILE 优先", () => {
+  test("默认 ~/.config/mise/config.toml，优先级：MISE_GLOBAL_CONFIG_FILE > MISE_CONFIG_DIR > XDG_CONFIG_HOME", () => {
     const sys = createFakeSys({ platform: "windows", homeDir: "C:\\Users\\a" });
     expect(miseGlobalConfigPath(sys)).toBe("C:\\Users\\a\\.config\\mise\\config.toml");
-    const custom = createFakeSys({ platform: "macos", homeDir: "/Users/a", env: { MISE_GLOBAL_CONFIG_FILE: "/etc/m.toml" } });
+    const byDir = createFakeSys({ platform: "windows", homeDir: "C:\\Users\\a", env: { MISE_CONFIG_DIR: "D:\\mise-cfg" } });
+    expect(miseGlobalConfigPath(byDir)).toBe("D:\\mise-cfg\\config.toml");
+    const custom = createFakeSys({
+      platform: "macos",
+      homeDir: "/Users/a",
+      env: { MISE_GLOBAL_CONFIG_FILE: "/etc/m.toml", MISE_CONFIG_DIR: "/ignored" },
+    });
     expect(miseGlobalConfigPath(custom)).toBe("/etc/m.toml");
   });
 });
@@ -81,7 +87,7 @@ describe("executeInstallPlan", () => {
       platform: "windows",
       commands: (cmd, args) => {
         if (cmd === "mise" && args[0] === "install") {
-          return { exitCode: 1, stdout: "", stderr: "fetching via http://u:secret@proxy:8080\n  -\\|/  \n" };
+          return { exitCode: 1, stdout: "", stderr: "\x1b[31mfetching via http://u:secret@proxy:8080\x1b[0m\n  -\\|/  \n  █████▒▒▒  \n" };
         }
         return { exitCode: 0, stdout: "", stderr: "" };
       },

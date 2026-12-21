@@ -257,8 +257,9 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
     return 0;
   }
 
-  // 要从网上下载东西：先确认 GitHub 能连上（mise、gh、运行环境都从 GitHub 下载）
-  if (!(await ensureGitHubReachable(sys, memo, sys.platform === "macos"))) {
+  // 只有需要从网上下载东西时才检查 GitHub 连通性（纯修改本地 PATH 不需要联网）
+  const needsNetwork = steps.length > 0 || depsPlan.actions.some((a) => a.kind !== "enable-mise-shims");
+  if (needsNetwork && !(await ensureGitHubReachable(sys, memo, sys.platform === "macos"))) {
     io.err(formatGitHubCheckResult(memo.failure!, retryCommand));
     return 1;
   }
@@ -272,7 +273,11 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
       return 1;
     }
     const confirmFn = io.confirm ?? defaultConfirm;
-    if (!(await confirmFn(`\n将安装 ${steps.length} 项${depsPlan.actions.length > 0 ? "（先准备依赖）" : ""}，继续？[Y/n] `))) {
+    const prompt =
+      steps.length === 0
+        ? "\n将准备上述依赖，继续？[Y/n] "
+        : `\n将安装 ${steps.length} 项${depsPlan.actions.length > 0 ? "（先准备依赖）" : ""}，继续？[Y/n] `;
+    if (!(await confirmFn(prompt))) {
       io.out("已取消，本机没有做任何改动。");
       return 0;
     }
@@ -281,11 +286,13 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
   let depsOk = true;
   if (depsPlan.actions.length > 0) {
     const depsResult = await executeDepsPlan(depsPlan, sys, { proxyUrl, onProgress: (msg) => io.err(msg) });
-    io.out(formatDepsExecutionResult(depsResult, { newTerminalHint: false }));
+    io.out(formatDepsExecutionResult(depsResult, { newTerminalHint: steps.length === 0 }));
     depsOk = depsResult.ok;
     // 刚装的 mise、gh 在当前进程里还找不到：刷新 PATH，接下来的安装才能用上
     if (depsResult.needNewTerminal) await sys.refreshPath();
   }
+
+  if (steps.length === 0) return depsOk ? 0 : 1;
 
   const installResult = await executeInstallPlan(plan, sys, { proxyUrl, onProgress: (line) => io.err(line) });
   io.out("\n" + formatInstallSummary(installResult, plan, { manifestRef: target }));
