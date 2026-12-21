@@ -1,8 +1,8 @@
 // M1 第 6 项：准备底层依赖（mise、gh、macOS Homebrew）并启用 mise（将 shims 目录加入用户 PATH）。
 // 改动前先备份原 PATH / 配置文件，所有系统操作均通过 Sys 接口完成。
 import { posix, win32 } from "node:path";
-import { detectConflictingManagers } from "./common.ts";
-import type { Platform, Sys, UserEnvKind } from "./sys.ts";
+import { detectConflictingManagers, failureReason } from "./common.ts";
+import type { ExecResult, Platform, Sys, UserEnvKind } from "./sys.ts";
 
 function joinFor(platform: Platform, ...parts: string[]): string {
   return platform === "windows" ? win32.join(...parts) : posix.join(...parts);
@@ -71,7 +71,13 @@ export interface DepsExecutionResult {
 }
 
 function normalizePathEntry(p: string): string {
-  return p.trim().replace(/[\\/]+$/, "").toLowerCase();
+  // PATH 条目可能带引号，如 "C:\Program Files\x"
+  return p.trim().replace(/^"(.*)"$/, "$1").trim().replace(/[\\/]+$/, "").toLowerCase();
+}
+
+/** --version 正常返回，或超时（命令存在但慢）都算已安装 */
+function commandPresent(res: ExecResult): boolean {
+  return !res.notFound && (res.exitCode === 0 || res.timedOut === true);
 }
 
 /** 展开 %变量%（找不到的变量原样保留） */
@@ -131,10 +137,11 @@ export function resolveMiseShimsDir(sys: Sys): string {
 export async function detectDepsState(sys: Sys): Promise<DepsState> {
   const miseShimsDir = resolveMiseShimsDir(sys);
   const [wingetRes, brewRes, miseRes, ghRes, userPathEnv] = await Promise.all([
-    sys.platform === "windows" ? sys.exec("winget", ["--version"], { timeoutMs: 5000 }) : Promise.resolve(undefined),
-    sys.platform === "macos" ? sys.exec("brew", ["--version"], { timeoutMs: 5000 }) : Promise.resolve(undefined),
-    sys.exec("mise", ["--version"], { timeoutMs: 5000 }),
-    sys.exec("gh", ["--version"], { timeoutMs: 5000 }),
+    // 第一次运行或杀毒软件扫描时可能很慢：留 15 秒；超时也算已安装（命令是存在的），避免重复安装
+    sys.platform === "windows" ? sys.exec("winget", ["--version"], { timeoutMs: 15000 }) : Promise.resolve(undefined),
+    sys.platform === "macos" ? sys.exec("brew", ["--version"], { timeoutMs: 15000 }) : Promise.resolve(undefined),
+    sys.exec("mise", ["--version"], { cwd: sys.homeDir, timeoutMs: 15000 }),
+    sys.exec("gh", ["--version"], { timeoutMs: 15000 }),
     sys.platform === "windows" ? sys.readUserEnv("Path") : Promise.resolve(undefined),
   ]);
 
@@ -156,10 +163,10 @@ export async function detectDepsState(sys: Sys): Promise<DepsState> {
 
   return {
     platform: sys.platform,
-    wingetInstalled: wingetRes !== undefined && !wingetRes.notFound && wingetRes.exitCode === 0,
-    brewInstalled: brewRes !== undefined && !brewRes.notFound && brewRes.exitCode === 0,
-    miseInstalled: !miseRes.notFound && miseRes.exitCode === 0,
-    ghInstalled: !ghRes.notFound && ghRes.exitCode === 0,
+    wingetInstalled: wingetRes !== undefined && commandPresent(wingetRes),
+    brewInstalled: brewRes !== undefined && commandPresent(brewRes),
+    miseInstalled: commandPresent(miseRes),
+    ghInstalled: commandPresent(ghRes),
     miseShimsDir,
     userPath,
     userPathKind: userPathEnv?.kind,
@@ -278,15 +285,18 @@ export async function executeDepsPlan(
       // 设 NONINTERACTIVE=1 让它在需要交互时直接失败，而不是一直卡住。第 8 项再改成在终端里交互运行
       const res = await sys.exec(
         "/bin/bash",
-        ["-c", '$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)'],
+        // 先下载到变量再交给 bash 执行（没有外层 shell，不能直接写 $(curl …) 当命令）
+        ["-c", 'script="$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" && /bin/bash -c "$script"'],
         { env: { ...proxyEnv, NONINTERACTIVE: "1" }, timeoutMs: 25 * 60 * 1000 },
       );
       if (res.exitCode !== 0) {
-        results.push({ action, status: "failed", error: res.stderr.trim() || `退出码 ${res.exitCode}` });
+        results.push({ action, status: "failed", error: failureReason(res, 25 * 60 * 1000) });
         // Homebrew 失败时，后续依赖 brew 的步骤也无法继续
         break;
       }
       results.push({ action, status: "done" });
+      // Apple 芯片上 /opt/homebrew/bin 不在当前进程的 PATH 里，刷新后接下来的 brew install 才能找到 brew
+      await sys.refreshPath();
       continue;
     }
 
@@ -318,7 +328,7 @@ export async function executeDepsPlan(
         results.push({
           action,
           status: "failed",
-          error: res.timedOut ? "安装超时" : res.stderr.trim() || res.stdout.trim() || `退出码 ${res.exitCode}`,
+          error: failureReason(res, 5 * 60 * 1000),
         });
       } else {
         results.push({ action, status: "done" });

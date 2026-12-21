@@ -98,9 +98,10 @@ describe("executeInstallPlan", () => {
     expect(err).not.toContain("secret");
     expect(err).toContain("fetching via");
     expect(err).toContain("退出码 1");
-    // 代理传给了 mise
+    // 代理传给了 mise；mise 固定在主目录运行（不受项目目录的 .mise.toml 影响）
     const call = sys.execCalls.find((c) => c.command === "mise" && c.args[0] === "install")!;
     expect(call.options?.env?.HTTPS_PROXY).toBe("http://u:secret@proxy:8080");
+    expect(call.options?.cwd).toBe(sys.homeDir);
   });
 
   test("没有 mise 全局配置时不生成备份；install 成功但 use 失败时说明已安装", async () => {

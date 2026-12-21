@@ -327,9 +327,9 @@ describe("formatCheckReport 分组与合并修复步骤", () => {
         ...EMPTY_STATE,
         miseInstalled: true,
         miseTools: {
-          node: [{ version: "22.11.0", installed: true, active: false }],
-          python: [{ version: "3.12.7", installed: true, active: false }],
-          go: [{ version: "1.23.4", installed: true, active: false }],
+          node: [{ version: "22.11.0", installed: true, active: true }],
+          python: [{ version: "3.12.7", installed: true, active: true }],
+          go: [{ version: "1.23.4", installed: true, active: true }],
         },
       },
     );
@@ -362,6 +362,44 @@ describe("formatCheckReport 分组与合并修复步骤", () => {
       ].join("\n"),
     );
     expect(text.toLowerCase()).not.toContain("mise");
+  });
+
+  test("kitport 已装好但没设为默认版本（没有全局配置）：提示 kp apply 设为默认，不说「打开新终端」", async () => {
+    const out: Record<string, [string, string]> = {
+      node: ["v24.22.1\n", "C:\\nvm4w\\nodejs\\node.exe"],
+    };
+    const sys = createFakeSys({
+      platform: "windows",
+      commands: (cmd, args) => {
+        if (cmd === "where" && out[args[0]!]) return { exitCode: 0, stdout: `${out[args[0]!]![1]}\r\n`, stderr: "" };
+        if (out[cmd]) return { exitCode: 0, stdout: out[cmd]![0], stderr: "" };
+        return { exitCode: -1, stdout: "", stderr: "", notFound: true };
+      },
+    });
+    const report = await checkMachine(
+      {
+        sources: ["team.kit.yaml"],
+        packages: {},
+        runtimes: {
+          node: { versions: ["22.11.0"], from: "team.kit.yaml" },
+          go: { versions: ["1.23"], from: "team.kit.yaml" },
+        },
+        tools: {},
+      },
+      sys,
+      {
+        ...EMPTY_STATE,
+        miseInstalled: true,
+        miseTools: {
+          node: [{ version: "22.11.0", installed: true, active: false }],
+          go: [{ version: "1.23.4", installed: true, active: false }],
+        },
+      },
+    );
+    const text = formatCheckReport(report, { manifestRef: "team.kit.yaml" });
+    expect(text).toContain("  1. PATH 里 nvm 排在 kitport 前面，影响 node。");
+    expect(text).toContain("  2. 运行 kp apply team.kit.yaml 把 node 22.11.0、go 1.23 设为默认版本（kitport 已装好，但还没设为默认）。");
+    expect(text).not.toContain("当前终端找不到。请打开新终端");
   });
 
   test("kitport 已装清单版本但当前生效的是 kitport 的另一个版本时，提示运行 kp apply 切换", async () => {

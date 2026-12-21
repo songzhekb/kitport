@@ -6,9 +6,8 @@
 // 暂未做（要先在真机上实测 winget 的行为）：Windows 只授权一次、先并行下载再逐个安装。
 import { posix, win32 } from "node:path";
 import type { ApplyPlan } from "./apply.ts";
-import { platformLabel, shortSource } from "./common.ts";
-import { maskProxyCredentials } from "./network.ts";
-import type { ExecResult, Platform, Sys } from "./sys.ts";
+import { failureReason, platformLabel, shortSource } from "./common.ts";
+import type { Platform, Sys } from "./sys.ts";
 
 export type InstallStepKind = "package" | "runtime" | "tool";
 
@@ -45,6 +44,8 @@ export interface ExecuteInstallOptions {
   /** 备份目录，默认 ~/.kitport/backups */
   backupDir?: string;
   now?: Date;
+  /** 前面准备依赖时 mise 没装成功：运行环境和工具直接记为失败，原因用这句话 */
+  miseUnavailable?: string;
 }
 
 const PACKAGE_TIMEOUT_MS = 20 * 60 * 1000;
@@ -58,18 +59,6 @@ function joinFor(platform: Platform, ...parts: string[]): string {
 function stamp(now: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-}
-
-/** 命令失败时取最有用的一行（winget、mise 都把原因写在最后几行），并去掉进度条/ANSI 控制码、遮住代理密码 */
-function failureReason(res: ExecResult, timeoutMs: number): string {
-  if (res.timedOut) return `超过 ${Math.round(timeoutMs / 60000)} 分钟没有完成`;
-  const lines = `${res.stderr}\n${res.stdout}`
-    .replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "")
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l !== "" && !/^[-\\|/█░▒▓ ]+$/.test(l)); // 去掉 winget 的进度条与旋转字符
-  const last = lines.at(-1);
-  return maskProxyCredentials(last ? `${last.slice(0, 200)}（退出码 ${res.exitCode}）` : `退出码 ${res.exitCode}`);
 }
 
 /** mise 全局配置文件位置（MISE_GLOBAL_CONFIG_FILE → MISE_CONFIG_DIR → XDG_CONFIG_HOME → ~/.config） */
@@ -112,10 +101,12 @@ export async function executeInstallPlan(
   const now = options.now ?? new Date();
   const backupDir = options.backupDir ?? joinFor(sys.platform, sys.homeDir, ".kitport", "backups");
   let miseConfigBackup: string | undefined;
+  // mise 固定在主目录运行：项目目录的 .mise.toml 可能未被信任（mise 会拒绝执行），或固定了别的版本
+  const miseOpts = { cwd: sys.homeDir, env: proxyEnv, timeoutMs: MISE_TIMEOUT_MS };
 
   // 刚装好的 mise / winget 可能还不在当前进程的 PATH 里：找不到时刷新一次 PATH 再试
   const ensureCommand = async (command: string): Promise<boolean> => {
-    const probe = () => sys.exec(command, ["--version"], { timeoutMs: 15000 });
+    const probe = () => sys.exec(command, ["--version"], { cwd: sys.homeDir, timeoutMs: 15000 });
     if (!(await probe()).notFound) return true;
     await sys.refreshPath();
     return !(await probe()).notFound;
@@ -173,6 +164,10 @@ export async function executeInstallPlan(
     }
 
     // 运行环境、命令行工具都交给 mise
+    if (options.miseUnavailable) {
+      finish("failed", options.miseUnavailable);
+      continue;
+    }
     if (!(await has("mise"))) {
       finish("failed", "找不到 mise（如果刚装好，请打开新终端后重新运行）");
       continue;
@@ -182,23 +177,20 @@ export async function executeInstallPlan(
     if (step.kind === "runtime") {
       const rt = plan.runtimes.find((r) => r.name === step.name)!;
       const specs = rt.wanted.map((v) => `${rt.name}@${v}`);
-      const install = await sys.exec("mise", ["install", ...specs], { env: proxyEnv, timeoutMs: MISE_TIMEOUT_MS });
+      const install = await sys.exec("mise", ["install", ...specs], miseOpts);
       if (install.exitCode !== 0) {
         finish("failed", failureReason(install, MISE_TIMEOUT_MS));
         continue;
       }
       // 第一个版本是默认版本：写进 mise 全局配置
-      const use = await sys.exec("mise", ["use", "--global", specs[0]!], { env: proxyEnv, timeoutMs: MISE_TIMEOUT_MS });
+      const use = await sys.exec("mise", ["use", "--global", specs[0]!], miseOpts);
       if (use.exitCode === 0) finish("done");
       else finish("failed", `已安装，但设为默认版本失败：${failureReason(use, MISE_TIMEOUT_MS)}`);
       continue;
     }
 
     const tool = plan.tools.find((t) => t.name === step.name)!;
-    const res = await sys.exec("mise", ["use", "--global", `${tool.name}@${tool.wanted}`], {
-      env: proxyEnv,
-      timeoutMs: MISE_TIMEOUT_MS,
-    });
+    const res = await sys.exec("mise", ["use", "--global", `${tool.name}@${tool.wanted}`], miseOpts);
     if (res.exitCode === 0) finish("done");
     else finish("failed", failureReason(res, MISE_TIMEOUT_MS));
   }

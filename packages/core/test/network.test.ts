@@ -360,4 +360,10 @@ describe("maskProxyCredentials", () => {
     expect(maskProxyCredentials("http://proxy:8080")).toBe("http://proxy:8080");
     expect(maskProxyCredentials("http://alice@proxy:8080")).toBe("http://alice@proxy:8080");
   });
+
+  test("密码里有 @ 或 / 也整段遮住", () => {
+    expect(maskProxyCredentials("http://alice:p@ss@proxy:8080")).toBe("http://alice:***@proxy:8080");
+    expect(maskProxyCredentials("err http://alice:a/b@proxy:8080 x")).toBe("err http://alice:***@proxy:8080 x");
+    expect(maskProxyCredentials("a http://u:p@h:1 and http://v:q@k:2")).toBe("a http://u:***@h:1 and http://v:***@k:2");
+  });
 });

@@ -2,6 +2,7 @@
 // 核心逻辑只通过 Sys 接口访问系统：
 //   - 运行时用 createRealSys()（Bun / Node 专有 API 只出现在本文件，方便以后换成 Go）
 //   - 测试时用 createFakeSys()，无需真实软件或网络即可测试
+import { existsSync } from "node:fs";
 import { access, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname } from "node:path";
@@ -354,6 +355,13 @@ export function createRealSys(): Sys {
       if (res.exitCode !== 0) throw new Error(res.stderr.trim() || `写入用户环境变量失败（退出码 ${res.exitCode}）`);
     },
     refreshPath: async () => {
+      if (platform === "macos") {
+        // Homebrew 装完不会改当前进程的 PATH：把存在的 brew 目录补到前面
+        const current = (process.env.PATH ?? "").split(":");
+        const brewDirs = ["/opt/homebrew/bin", "/usr/local/bin"].filter((d) => existsSync(d));
+        process.env.PATH = mergePathEntries(brewDirs, current, ":");
+        return;
+      }
       if (platform !== "windows") return;
       const res = await exec("powershell", ["-NoProfile", "-NonInteractive", "-Command", READ_FULL_PATH_PS], {
         timeoutMs: 15000,

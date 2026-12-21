@@ -177,13 +177,13 @@ export function parseManifest(text: string, source: string): ParseResult {
           if (isSeq(r.value)) {
             const versions: string[] = [];
             r.value.items.forEach((item, i) => {
-              const v = stringValue(item, `${path}[${i}]`, "版本");
+              const v = versionValue(item, `${path}[${i}]`);
               if (v !== undefined) versions.push(v);
             });
             if (r.value.items.length === 0) fail(r, path, "版本列表不能为空");
             else if (versions.length === r.value.items.length) manifest.runtimes[name] = versions;
           } else {
-            const v = stringValue(r.value, path, "版本");
+            const v = versionValue(r.value, path);
             if (v !== undefined) manifest.runtimes[name] = [v];
           }
         }
@@ -198,7 +198,7 @@ export function parseManifest(text: string, source: string): ParseResult {
             fail(t, path, "命令行工具要写成「后端:名称」，如 npm:pnpm");
             continue;
           }
-          const v = stringValue(t.value, path, "版本");
+          const v = versionValue(t.value, path);
           if (v !== undefined) manifest.tools[name] = v;
         }
         break;
@@ -206,6 +206,15 @@ export function parseManifest(text: string, source: string): ParseResult {
       default:
         fail(pair, key, `不认识的字段「${key}」${suggest(key, TOP_KEYS)}`);
     }
+  }
+
+  /** 版本只能是具体版本号或前缀（22、22.11.0、zulu-21），或 latest；lts、stable 这类别名会随时间指向不同版本，团队之间无法保证一致 */
+  function versionValue(node: unknown, path: string): string | undefined {
+    const v = stringValue(node as Node, path, "版本");
+    if (v === undefined) return undefined;
+    if (v === "latest" || /^([a-z][a-z0-9]*-)?\d[0-9a-z.+-]*$/i.test(v)) return v;
+    fail(node as Node, path, `版本「${v}」不是具体的版本号。请写版本号或前缀，如 "22"、"22.11.0"、"zulu-21"（lts、stable 这类别名会随时间变化，各台电脑装到的版本可能不同）`);
+    return undefined;
   }
 
   if (!sawVersion) errors.push({ source, line: 1, column: 1, path: "schema_version", message: "缺少 schema_version（目前写 1）" });

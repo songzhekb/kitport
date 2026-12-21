@@ -115,3 +115,20 @@ describe("packages 非法值不触发二次报错", () => {
     expect(res2.errors[0]?.path).toBe("packages.zed.winget");
   });
 });
+
+describe("版本不能用别名", () => {
+  test("lts、stable、prefix: 报错；具体版本号、前缀、发行版前缀和 latest 可以", () => {
+    for (const bad of ["lts", "stable", "prefix:22", "lts/iron"]) {
+      const res = parseManifest(`schema_version: 1\nruntimes:\n  node: "${bad}"\n`, "input.yaml");
+      expect(res.errors.length).toBe(1);
+      expect(res.errors[0]!.message).toContain(`版本「${bad}」不是具体的版本号`);
+    }
+    const tool = parseManifest('schema_version: 1\ntools:\n  "npm:pnpm": "lts"\n', "input.yaml");
+    expect(tool.errors.length).toBe(1);
+    const ok = parseManifest(
+      'schema_version: 1\nruntimes:\n  node: "22"\n  java: ["zulu-21", "temurin-17.0.5"]\n  python: "3.12.7"\n  go: "latest"\ntools:\n  "npm:pnpm": "9.15.0"\n',
+      "input.yaml",
+    );
+    expect(ok.errors).toEqual([]);
+  });
+});
