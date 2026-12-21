@@ -173,7 +173,11 @@ export function planApply(manifest: ResolvedManifest, state: MachineState): Appl
 }
 
 /** 把安装计划整理成面向用户的中文输出 */
-export function formatApplyPlan(plan: ApplyPlan, options: { dryRun?: boolean } = {}): string {
+export function formatApplyPlan(
+  plan: ApplyPlan,
+  /** hidePrep：依赖准备另外展示时（kp apply 真正安装），不重复列「需要准备」 */
+  options: { dryRun?: boolean; hidePrep?: boolean } = {},
+): string {
   const lines: string[] = [];
   const dryRun = options.dryRun === true;
 
@@ -191,7 +195,7 @@ export function formatApplyPlan(plan: ApplyPlan, options: { dryRun?: boolean } =
   if (plan.needWinget) prep.push("本机未检测到 winget，请先从 Microsoft Store 安装「应用安装程序」");
   if (plan.needBrew) prep.push("需要先安装 Homebrew（macOS 软件包管理器）");
   if (plan.needMise) prep.push("需要先安装 mise（运行环境管理工具）");
-  if (prep.length > 0) {
+  if (prep.length > 0 && !options.hidePrep) {
     lines.push("");
     lines.push("需要准备：");
     for (const item of prep) lines.push(`  · ${item}`);

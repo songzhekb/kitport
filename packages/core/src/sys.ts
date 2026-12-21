@@ -68,6 +68,26 @@ export const READ_USER_ENV_PS = [
   "} else { @{ value = ''; kind = $null } | ConvertTo-Json -Compress }",
 ].join("; ").replace("{;", "{").replace("; }", " }");
 
+// 读取系统级 + 用户级 PATH（已展开 %变量%），用于刷新当前进程的 PATH
+export const READ_FULL_PATH_PS = [
+  "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
+  "@{ machine = [Environment]::GetEnvironmentVariable('Path', 'Machine'); user = [Environment]::GetEnvironmentVariable('Path', 'User') } | ConvertTo-Json -Compress",
+].join("; ");
+
+/** 合并 PATH：新读到的条目在前，原来进程里有、但新 PATH 里没有的条目（如启动终端时临时加的）保留在后面 */
+export function mergePathEntries(fresh: string[], current: string[], sep: string): string {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const p of [...fresh, ...current]) {
+    const t = p.trim();
+    const key = t.replace(/[\\/]+$/, "").toLowerCase();
+    if (!t || seen.has(key)) continue;
+    seen.add(key);
+    out.push(t);
+  }
+  return out.join(sep);
+}
+
 export const WRITE_USER_ENV_PS = [
   "$ErrorActionPreference = 'Stop'",
   "$kind = [Microsoft.Win32.RegistryValueKind]::$env:KITPORT_ENV_KIND",
@@ -101,6 +121,11 @@ export interface Sys {
   readUserEnv(name: string): Promise<UserEnvValue>;
   /** 写入 Windows 用户环境变量并保留指定类型，写完通知系统；失败时抛异常 */
   writeUserEnv(name: string, value: string, kind: UserEnvKind): Promise<void>;
+  /**
+   * 重新读取系统和用户的 PATH，更新到当前进程（之后 exec 的命令能找到刚装好的程序）。
+   * winget 装完软件会改注册表里的 PATH，但正在运行的进程不会自动更新。非 Windows 上不做任何事
+   */
+  refreshPath(): Promise<void>;
   /** 发送 HTTP/HTTPS 请求；超时或网络错误不会抛异常，而是返回 ok: false */
   httpRequest(url: string, options?: HttpOptions): Promise<HttpResponse>;
 }
@@ -327,6 +352,21 @@ export function createRealSys(): Sys {
         timeoutMs: 15000,
       });
       if (res.exitCode !== 0) throw new Error(res.stderr.trim() || `写入用户环境变量失败（退出码 ${res.exitCode}）`);
+    },
+    refreshPath: async () => {
+      if (platform !== "windows") return;
+      const res = await exec("powershell", ["-NoProfile", "-NonInteractive", "-Command", READ_FULL_PATH_PS], {
+        timeoutMs: 15000,
+      });
+      if (res.exitCode !== 0) return; // 刷新失败不影响后续步骤，最坏情况是提示用户打开新终端
+      try {
+        const data = JSON.parse(res.stdout.trim().replace(/^\uFEFF/, "")) as { machine?: string | null; user?: string | null };
+        const fresh = [...(data.machine ?? "").split(";"), ...(data.user ?? "").split(";")];
+        const key = Object.keys(process.env).find((k) => k.toLowerCase() === "path") ?? "Path";
+        process.env[key] = mergePathEntries(fresh, (process.env[key] ?? "").split(";"), ";");
+      } catch {
+        // 输出不是 JSON：保持原样
+      }
     },
     httpRequest,
   };

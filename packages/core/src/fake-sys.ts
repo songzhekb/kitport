@@ -25,6 +25,8 @@ export interface FakeSysOptions {
   registry?: Record<string, RegistryValue>;
   /** HKCU\Environment 下各变量的注册表类型（值放在 registry 里），未指定时为 ExpandString */
   userEnvKinds?: Record<string, UserEnvKind>;
+  /** refreshPath 被调用时执行（测试用：模拟刷新后刚装的命令能找到了） */
+  onRefreshPath?: () => void;
   /**
    * 预设命令响应：
    * - 传对象时，按 `${command} ${args.join(" ")}`.trim() 精确匹配
@@ -54,6 +56,8 @@ export interface FakeSys extends Sys {
   readonly files: Map<string, string>;
   /** writeUserEnv 的调用记录 */
   readonly userEnvWrites: { name: string; value: string; kind: UserEnvKind }[];
+  /** refreshPath 被调用的次数 */
+  readonly pathRefreshes: number;
   readonly execCalls: ExecCall[];
   readonly httpCalls: HttpCall[];
 }
@@ -162,6 +166,7 @@ export function createFakeSys(options: FakeSysOptions = {}): FakeSys {
     Object.entries(options.userEnvKinds ?? {}).map(([k, v]) => [k.toLowerCase(), v]),
   );
   const userEnvWrites: { name: string; value: string; kind: UserEnvKind }[] = [];
+  let pathRefreshes = 0;
 
   const readUserEnv = async (name: string): Promise<UserEnvValue> => {
     if (platform !== "windows") return { value: "" };
@@ -212,6 +217,13 @@ export function createFakeSys(options: FakeSysOptions = {}): FakeSys {
     readUserEnv,
     writeUserEnv,
     userEnvWrites,
+    get pathRefreshes() {
+      return pathRefreshes;
+    },
+    refreshPath: async () => {
+      pathRefreshes++;
+      options.onRefreshPath?.();
+    },
     httpRequest,
   };
 }

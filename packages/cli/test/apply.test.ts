@@ -93,16 +93,22 @@ describe("CLI kp apply", () => {
     expect(sys.execCalls.some((c) => c.args[0] === "install")).toBe(false);
   });
 
-  test("不加 --dry-run 且带 --yes 时自动执行依赖准备并跳过确认", async () => {
+  test("新电脑 --yes：装好 mise、刷新 PATH 后接着装运行环境，不提问", async () => {
     const filePath = resolve(process.cwd(), "team.kit.yaml");
+    // 真实情况：winget 装好 mise 后，要刷新当前进程的 PATH 才能找到它
+    let miseOnPath = false;
     const sys = createFakeSys({
       platform: "windows",
       homeDir: "C:\\Users\\alice",
       env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
       http: GITHUB_OK_HTTP,
       files: { [filePath]: 'schema_version: 1\nruntimes:\n  node: "22.11.0"\n' },
+      onRefreshPath: () => {
+        miseOnPath = true;
+      },
       commands: (cmd) => {
-        if (cmd === "winget" || cmd === "powershell") return { exitCode: 0, stdout: "", stderr: "" };
+        if (cmd === "winget") return { exitCode: 0, stdout: "", stderr: "" };
+        if (cmd === "mise" && miseOnPath) return { exitCode: 0, stdout: "", stderr: "" };
         return { exitCode: -1, stdout: "", stderr: "", notFound: true };
       },
     });
@@ -111,10 +117,14 @@ describe("CLI kp apply", () => {
     const code = await runCli(["apply", "./team.kit.yaml", "--yes"], sys, io);
     expect(code).toBe(0);
     expect(prompts).toHaveLength(0);
+    expect(sys.pathRefreshes).toBeGreaterThanOrEqual(1);
+    const miseCalls = sys.execCalls.filter((c) => c.command === "mise" && ["install", "use"].includes(c.args[0]!)).map((c) => c.args.join(" "));
+    expect(miseCalls).toEqual(["install node@22.11.0", "use --global node@22.11.0"]);
     const text = out.join("\n");
     expect(text).toContain("原配置已备份到");
+    expect(text).toContain("✓ 完成：1 项全部装好");
     expect(text).toContain("请打开一个新的终端窗口");
-    expect(text).toContain("依赖准备已完成");
+    expect(text).toContain("然后运行 kp check ./team.kit.yaml");
   });
 
   test("新电脑运行 kp apply github:... 且未装 gh 时：装好 gh 后停下，提示打开新终端并登录", async () => {
@@ -170,6 +180,7 @@ describe("CLI kp apply", () => {
       commands: {
         "winget --version": { exitCode: 0, stdout: "v1.9.0\n" },
         "mise --version": { exitCode: 0, stdout: "2026.12.0\n" },
+        "mise ls --json": { exitCode: 0, stdout: JSON.stringify({ node: [{ version: "22.11.0", installed: true }] }) },
         "gh --version": { exitCode: 0, stdout: "gh 2.60.0\n" },
       },
     });
@@ -178,7 +189,99 @@ describe("CLI kp apply", () => {
     const code = await runCli(["apply", "./team.kit.yaml"], sys, io);
     expect(code).toBe(0);
     expect(prompts).toHaveLength(0);
-    expect(out.join("\n")).toContain("✓ 依赖已就绪");
+    expect(out.join("\n")).toContain("✓ 本机已经和清单一致");
+    // 不需要下载任何东西：不检查网络，也不执行任何安装
+    expect(sys.httpCalls).toEqual([]);
+    expect(sys.execCalls.some((c) => c.args[0] === "install" || c.args[0] === "use")).toBe(false);
+  });
+
+  test("依赖已就绪时：一次确认后按 软件 → 运行环境 → 工具 的顺序安装，并备份 mise 全局配置", async () => {
+    const filePath = resolve(process.cwd(), "team.kit.yaml");
+    const miseConfig = "C:\\Users\\alice\\.config\\mise\\config.toml";
+    const sys = createFakeSys({
+      platform: "windows",
+      homeDir: "C:\\Users\\alice",
+      env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
+      http: GITHUB_OK_HTTP,
+      registry: { "HKCU\\Environment\\Path": "C:\\Users\\alice\\AppData\\Local\\mise\\shims" },
+      files: {
+        [miseConfig]: '[tools]\nnode = "20"\n',
+        [filePath]: [
+          "schema_version: 1",
+          "packages:",
+          "  git: { winget: Git.Git }",
+          "  zed: { winget: ZedIndustries.Zed }",
+          "  mac-only: { cask: rectangle }",
+          "runtimes:",
+          '  java: ["zulu-21", "zulu-17"]',
+          "tools:",
+          '  "npm:pnpm": "9"',
+          "",
+        ].join("\n"),
+      },
+      commands: async (cmd, args) => {
+        if (cmd === "winget" && args[0] === "export") {
+          await sys.writeFile(args[2]!, JSON.stringify({ Sources: [{ Packages: [{ PackageIdentifier: "Git.Git" }] }] }));
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (cmd === "mise" && args[0] === "ls") return { exitCode: 0, stdout: "{}", stderr: "" };
+        if (cmd === "winget" || cmd === "mise" || cmd === "gh") return { exitCode: 0, stdout: "", stderr: "" };
+        return { exitCode: -1, stdout: "", stderr: "", notFound: true };
+      },
+    });
+
+    const { out, err, prompts, io } = captureIO(true);
+    const code = await runCli(["apply", "./team.kit.yaml"], sys, io);
+    expect(code).toBe(0);
+    expect(prompts).toEqual(["\n将安装 3 项，继续？[Y/n] "]);
+    const installs = sys.execCalls
+      .filter((c) => ["install", "use"].includes(c.args[0]!))
+      .map((c) => `${c.command} ${c.args.slice(0, 3).join(" ")}`);
+    expect(installs).toEqual([
+      "winget install --id ZedIndustries.Zed",
+      "mise install java@zulu-21 java@zulu-17",
+      "mise use --global java@zulu-21",
+      "mise use --global npm:pnpm@9",
+    ]);
+    const backups = [...sys.files.keys()].filter((k) => k.includes("mise-config-"));
+    expect(backups).toHaveLength(1);
+    expect(await sys.readFile(backups[0]!)).toBe('[tools]\nnode = "20"\n');
+    const text = out.join("\n");
+    expect(text).toContain("✓ 完成：3 项全部装好（另有 1 项本来就装好了，1 项不适用于 Windows）");
+    expect(text).toContain("已备份运行环境的全局配置");
+    expect(err.join("\n")).toContain("[1/3] 正在安装 zed（winget: ZedIndustries.Zed）…");
+  });
+
+  test("一项失败不影响其他项；完成页列出原因并提示重新运行，退出码 1", async () => {
+    const filePath = resolve(process.cwd(), "team.kit.yaml");
+    const sys = createFakeSys({
+      platform: "windows",
+      env: { LOCALAPPDATA: "C:\\Users\\test\\AppData\\Local" },
+      http: GITHUB_OK_HTTP,
+      registry: { "HKCU\\Environment\\Path": "C:\\Users\\test\\AppData\\Local\\mise\\shims" },
+      files: { [filePath]: "schema_version: 1\npackages:\n  zed: { winget: ZedIndustries.Zed }\n  git: { winget: Git.Git }\n" },
+      commands: async (cmd, args) => {
+        if (cmd === "winget" && args[0] === "export") {
+          await sys.writeFile(args[2]!, JSON.stringify({ Sources: [] }));
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (cmd === "winget" && args[0] === "install" && args.includes("ZedIndustries.Zed")) {
+          return { exitCode: 1, stdout: "下载中\n  ████████\n安装程序哈希不匹配\n", stderr: "" };
+        }
+        if (cmd === "winget" || cmd === "gh" || cmd === "mise") return { exitCode: 0, stdout: "", stderr: "" };
+        return { exitCode: -1, stdout: "", stderr: "", notFound: true };
+      },
+    });
+
+    const { out, io } = captureIO(true);
+    const code = await runCli(["apply", "./team.kit.yaml"], sys, io);
+    expect(code).toBe(1);
+    // zed 失败后 git 照样安装
+    expect(sys.execCalls.some((c) => c.args[0] === "install" && c.args.includes("Git.Git"))).toBe(true);
+    const text = out.join("\n");
+    expect(text).toContain("完成：1 项成功，1 项失败");
+    expect(text).toContain("✗ zed：安装程序哈希不匹配（退出码 1）");
+    expect(text).toContain("处理好后重新运行 kp apply ./team.kit.yaml 即可，已经装好的会自动跳过");
   });
 
   test("本地清单 --dry-run 输出安装计划并返回 0", async () => {

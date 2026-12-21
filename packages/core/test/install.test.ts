@@ -1,0 +1,120 @@
+import { describe, expect, test } from "bun:test";
+import type { ApplyPlan } from "../src/apply.ts";
+import { createFakeSys } from "../src/fake-sys.ts";
+import { executeInstallPlan, formatInstallSummary, listInstallSteps, miseGlobalConfigPath } from "../src/install.ts";
+import { mergePathEntries } from "../src/sys.ts";
+
+function makePlan(partial: Partial<ApplyPlan>): ApplyPlan {
+  return {
+    platform: "windows",
+    sources: ["team.kit.yaml"],
+    packages: [],
+    runtimes: [],
+    tools: [],
+    needMise: false,
+    needWinget: false,
+    needBrew: false,
+    warnings: [],
+    ...partial,
+  } as ApplyPlan;
+}
+
+describe("mergePathEntries", () => {
+  test("新读到的条目在前；原进程独有的保留；忽略大小写和末尾斜杠去重", () => {
+    const merged = mergePathEntries(
+      ["C:\\Windows", "C:\\Users\\a\\AppData\\Local\\mise\\shims", ""],
+      ["c:\\windows\\", "C:\\tmp\\session-only", "C:\\Windows"],
+      ";",
+    );
+    expect(merged).toBe("C:\\Windows;C:\\Users\\a\\AppData\\Local\\mise\\shims;C:\\tmp\\session-only");
+  });
+});
+
+describe("miseGlobalConfigPath", () => {
+  test("默认 ~/.config/mise/config.toml，MISE_GLOBAL_CONFIG_FILE 优先", () => {
+    const sys = createFakeSys({ platform: "windows", homeDir: "C:\\Users\\a" });
+    expect(miseGlobalConfigPath(sys)).toBe("C:\\Users\\a\\.config\\mise\\config.toml");
+    const custom = createFakeSys({ platform: "macos", homeDir: "/Users/a", env: { MISE_GLOBAL_CONFIG_FILE: "/etc/m.toml" } });
+    expect(miseGlobalConfigPath(custom)).toBe("/etc/m.toml");
+  });
+});
+
+describe("executeInstallPlan", () => {
+  test("只列出要装的项；已装和不适用的不执行", () => {
+    const plan = makePlan({
+      packages: [
+        { id: "git", status: "installed", installer: { kind: "winget", name: "Git.Git" } },
+        { id: "zed", status: "install", installer: { kind: "winget", name: "ZedIndustries.Zed" } },
+        { id: "rect", status: "unsupported" },
+      ] as ApplyPlan["packages"],
+      runtimes: [{ name: "node", wanted: ["22"], status: "mismatch" }] as ApplyPlan["runtimes"],
+    });
+    expect(listInstallSteps(plan).map((s) => s.name)).toEqual(["zed", "node"]);
+  });
+
+  test("mise 找不到时先刷新 PATH 再试；仍找不到就记为失败，不影响软件安装", async () => {
+    const sys = createFakeSys({
+      platform: "windows",
+      homeDir: "C:\\Users\\a",
+      commands: (cmd) => (cmd === "winget" ? { exitCode: 0, stdout: "", stderr: "" } : { exitCode: -1, stdout: "", stderr: "", notFound: true }),
+    });
+    const plan = makePlan({
+      packages: [{ id: "zed", status: "install", installer: { kind: "winget", name: "ZedIndustries.Zed" } }] as ApplyPlan["packages"],
+      runtimes: [
+        { name: "node", wanted: ["22"], status: "install" },
+        { name: "java", wanted: ["zulu-21"], status: "install" },
+      ] as ApplyPlan["runtimes"],
+    });
+    const result = await executeInstallPlan(plan, sys);
+    expect(sys.pathRefreshes).toBe(1); // 只刷新一次，结果缓存
+    expect(result.ok).toBe(false);
+    expect(result.results.map((r) => [r.step.name, r.status])).toEqual([
+      ["zed", "done"],
+      ["node", "failed"],
+      ["java", "failed"],
+    ]);
+    expect(result.results[1]!.error).toContain("找不到 mise");
+  });
+
+  test("失败原因取最后一行有用的输出，去掉进度条并遮住代理密码", async () => {
+    const sys = createFakeSys({
+      platform: "windows",
+      commands: (cmd, args) => {
+        if (cmd === "mise" && args[0] === "install") {
+          return { exitCode: 1, stdout: "", stderr: "fetching via http://u:secret@proxy:8080\n  -\\|/  \n" };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+    const plan = makePlan({ runtimes: [{ name: "node", wanted: ["22"], status: "install" }] as ApplyPlan["runtimes"] });
+    const result = await executeInstallPlan(plan, sys, { proxyUrl: "http://u:secret@proxy:8080" });
+    const err = result.results[0]!.error!;
+    expect(err).not.toContain("secret");
+    expect(err).toContain("fetching via");
+    expect(err).toContain("退出码 1");
+    // 代理传给了 mise
+    const call = sys.execCalls.find((c) => c.command === "mise" && c.args[0] === "install")!;
+    expect(call.options?.env?.HTTPS_PROXY).toBe("http://u:secret@proxy:8080");
+  });
+
+  test("没有 mise 全局配置时不生成备份；install 成功但 use 失败时说明已安装", async () => {
+    const sys = createFakeSys({
+      platform: "windows",
+      commands: (cmd, args) =>
+        cmd === "mise" && args[0] === "use" ? { exitCode: 1, stdout: "", stderr: "permission denied" } : { exitCode: 0, stdout: "", stderr: "" },
+    });
+    const plan = makePlan({ runtimes: [{ name: "node", wanted: ["22"], status: "install" }] as ApplyPlan["runtimes"] });
+    const result = await executeInstallPlan(plan, sys);
+    expect(result.miseConfigBackup).toBeUndefined();
+    expect(result.results[0]!.error).toBe("已安装，但设为默认版本失败：permission denied（退出码 1）");
+  });
+});
+
+describe("formatInstallSummary", () => {
+  test("没有要装的东西时只显示一行，不提示打开新终端", () => {
+    const plan = makePlan({});
+    const text = formatInstallSummary({ ok: true, results: [], alreadyInstalled: 3, unsupported: [] }, plan);
+    expect(text).toContain("✓ 不需要安装任何东西（另有 3 项本来就装好了）");
+    expect(text).not.toContain("新的终端窗口");
+  });
+});
