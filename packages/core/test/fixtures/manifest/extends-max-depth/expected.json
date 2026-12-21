@@ -1,0 +1,34 @@
+{
+  "resolved": {
+    "sources": [
+      "e.yaml",
+      "d.yaml",
+      "c.yaml",
+      "b.yaml",
+      "a.yaml",
+      "input.yaml"
+    ],
+    "packages": {},
+    "runtimes": {
+      "node": {
+        "versions": [
+          "22.12.0"
+        ],
+        "from": "input.yaml"
+      },
+      "python": {
+        "versions": [
+          "3.12"
+        ],
+        "from": "b.yaml"
+      },
+      "go": {
+        "versions": [
+          "1.23"
+        ],
+        "from": "e.yaml"
+      }
+    },
+    "tools": {}
+  }
+}

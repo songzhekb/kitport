@@ -1,0 +1,18 @@
+{
+  "errors": [
+    {
+      "source": "input.yaml",
+      "line": 3,
+      "column": 3,
+      "path": "packages.zed",
+      "message": "至少要写一种安装方式：winget、brew 或 cask"
+    },
+    {
+      "source": "input.yaml",
+      "line": 4,
+      "column": 3,
+      "path": "packages.Bad_ID",
+      "message": "软件 ID 只能用小写字母、数字和 -，并以字母或数字开头"
+    }
+  ]
+}

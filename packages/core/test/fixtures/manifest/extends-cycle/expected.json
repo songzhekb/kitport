@@ -1,0 +1,11 @@
+{
+  "errors": [
+    {
+      "source": "b.yaml",
+      "line": 2,
+      "column": 10,
+      "path": "extends",
+      "message": "出现循环继承：input.yaml → b.yaml → input.yaml"
+    }
+  ]
+}

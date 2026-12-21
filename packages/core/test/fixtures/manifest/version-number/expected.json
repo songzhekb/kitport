@@ -1,0 +1,11 @@
+{
+  "errors": [
+    {
+      "source": "input.yaml",
+      "line": 3,
+      "column": 11,
+      "path": "runtimes.python",
+      "message": "版本要写成带引号的字符串，如 \"3.10\"（不加引号时 3.10 会被读成 3.1）"
+    }
+  ]
+}

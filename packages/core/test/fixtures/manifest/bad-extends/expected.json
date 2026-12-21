@@ -1,0 +1,11 @@
+{
+  "errors": [
+    {
+      "source": "input.yaml",
+      "line": 2,
+      "column": 10,
+      "path": "extends",
+      "message": "extends 的写法：相对路径（如 ./team.kit.yaml）或 github:<owner>/<repo>[/<路径>]"
+    }
+  ]
+}

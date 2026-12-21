@@ -1,0 +1,6 @@
+schema_version: 1
+runtimes:
+  java: []
+  node: [20, 22]
+tools:
+  pnpm: "9"

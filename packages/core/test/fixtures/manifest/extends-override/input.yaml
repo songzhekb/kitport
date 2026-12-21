@@ -1,0 +1,9 @@
+schema_version: 1
+extends: ./team.kit.yaml
+packages:
+  zed: { winget: ZedIndustries.Zed.Preview, cask: zed@preview }
+  obsidian: { winget: Obsidian.Obsidian, cask: obsidian }
+runtimes:
+  node: "22.12.0"
+tools:
+  "npm:pnpm": "9"

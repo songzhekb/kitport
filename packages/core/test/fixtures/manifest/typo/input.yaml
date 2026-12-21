@@ -1,0 +1,5 @@
+schema_version: 1
+package:
+  git: { winget: Git.Git }
+packages:
+  zed: { wingt: ZedIndustries.Zed }

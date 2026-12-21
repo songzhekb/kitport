@@ -1,0 +1,11 @@
+{
+  "errors": [
+    {
+      "source": "input.yaml",
+      "line": 4,
+      "column": 1,
+      "path": "",
+      "message": "字段重复出现"
+    }
+  ]
+}

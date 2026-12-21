@@ -1,0 +1,45 @@
+{
+  "resolved": {
+    "sources": [
+      "team.kit.yaml",
+      "input.yaml"
+    ],
+    "packages": {
+      "git": {
+        "winget": "Git.Git",
+        "brew": "git",
+        "from": "team.kit.yaml"
+      },
+      "zed": {
+        "winget": "ZedIndustries.Zed.Preview",
+        "cask": "zed@preview",
+        "from": "input.yaml"
+      },
+      "obsidian": {
+        "winget": "Obsidian.Obsidian",
+        "cask": "obsidian",
+        "from": "input.yaml"
+      }
+    },
+    "runtimes": {
+      "node": {
+        "versions": [
+          "22.12.0"
+        ],
+        "from": "input.yaml"
+      },
+      "python": {
+        "versions": [
+          "3.12"
+        ],
+        "from": "team.kit.yaml"
+      }
+    },
+    "tools": {
+      "npm:pnpm": {
+        "version": "9",
+        "from": "input.yaml"
+      }
+    }
+  }
+}

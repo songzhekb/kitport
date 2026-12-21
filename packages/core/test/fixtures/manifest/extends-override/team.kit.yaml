@@ -1,0 +1,7 @@
+schema_version: 1
+packages:
+  git: { winget: Git.Git, brew: git }
+  zed: { winget: ZedIndustries.Zed, cask: zed }
+runtimes:
+  node: "22.11.0"
+  python: "3.12"

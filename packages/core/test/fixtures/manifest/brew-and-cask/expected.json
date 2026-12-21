@@ -1,0 +1,11 @@
+{
+  "errors": [
+    {
+      "source": "input.yaml",
+      "line": 3,
+      "column": 3,
+      "path": "packages.zed",
+      "message": "brew 和 cask 只能写一个（命令行软件用 brew，图形界面软件用 cask）"
+    }
+  ]
+}

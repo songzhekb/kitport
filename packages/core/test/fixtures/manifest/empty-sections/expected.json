@@ -1,0 +1,10 @@
+{
+  "resolved": {
+    "sources": [
+      "input.yaml"
+    ],
+    "packages": {},
+    "runtimes": {},
+    "tools": {}
+  }
+}

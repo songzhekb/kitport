@@ -1,0 +1,5 @@
+schema_version: 1
+runtimes:
+  node: "18.0.0"
+  python: "3.11"
+  go: "1.23"
