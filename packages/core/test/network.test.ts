@@ -322,6 +322,24 @@ describe("formatGitHubCheckResult", () => {
     expect(text).not.toContain("如使用代理，请设置 HTTPS_PROXY");
   });
 
+  test("HTTPS_PROXY 是 socks 但回退到了可用 HTTP 代理且该代理连不上时，按真实失败汇报", () => {
+    const text = formatGitHubCheckResult({
+      ok: false,
+      proxy: {
+        url: "http://127.0.0.1:7890",
+        source: "windows-registry",
+        unsupported: { url: "socks5://127.0.0.1:1080", source: "env", envVar: "HTTPS_PROXY" },
+      },
+      timeoutMs: 5000,
+      endpoints: [
+        { host: "github.com", url: "https://github.com", ok: false, durationMs: 5000, error: "timed out", errorKind: "timeout" },
+      ],
+    });
+    expect(text).toContain("✗ 无法访问 GitHub（github.com：5 秒内无响应）");
+    expect(text).toContain("当前使用的代理：http://127.0.0.1:7890（来自 Windows 系统代理）");
+    expect(text).not.toContain("暂不支持环境变量 HTTPS_PROXY");
+  });
+
   test("系统代理是 socks 且直连成功时提示已按直连检查", () => {
     const text = formatGitHubCheckResult({
       ok: true,

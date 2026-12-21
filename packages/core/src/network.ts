@@ -195,9 +195,13 @@ function describeProxySource(p: { source: ProxySource; envVar?: string }): strin
   return "";
 }
 
-/** HTTPS_PROXY 是 socks 时 Bun 会直接用它，无法改为直连 */
+/** HTTPS_PROXY 是不支持的协议且没有回退 HTTP 代理时，Bun 会直接用它，无法改为直连 */
 function unsupportedBlocksDirect(proxy: ProxyInfo): boolean {
-  return proxy.unsupported?.source === "env" && /^https_proxy$/i.test(proxy.unsupported.envVar ?? "");
+  return !proxy.url && proxy.unsupported?.source === "env" && /^https_proxy$/i.test(proxy.unsupported.envVar ?? "");
+}
+
+function describeUnsupportedProtocol(url: string): string {
+  return /^socks/i.test(url) ? "socks 代理" : "不支持的代理协议";
 }
 
 function describeFailure(ep: EndpointCheckResult, timeoutMs: number): string {
@@ -219,7 +223,7 @@ export function formatGitHubCheckResult(result: GitHubCheckResult, retryCommand?
     }
     if (result.proxy.unsupported && !result.proxy.url) {
       const u = result.proxy.unsupported;
-      lines.push(`  提示：检测到 socks 代理（${u.url}，${describeProxySource(u)}），kitport 暂不支持，已按直连检查。`);
+      lines.push(`  提示：检测到 ${describeUnsupportedProtocol(u.url)}（${u.url}，${describeProxySource(u)}），kitport 暂不支持，已按直连检查。`);
     }
     if (result.proxy.pacUrl && !result.proxy.url) {
       lines.push(`  提示：检测到系统自动代理脚本（PAC：${result.proxy.pacUrl}），kitport 无法直接读取，已按直连检查。`);
@@ -229,8 +233,9 @@ export function formatGitHubCheckResult(result: GitHubCheckResult, retryCommand?
 
   const failed = result.endpoints.filter((e) => !e.ok);
   if (unsupportedBlocksDirect(result.proxy)) {
-    // 原因只有一个：Bun 用不了 HTTPS_PROXY 里的 socks 代理。不逐个列地址，也不附 Bun 的英文原始报错
-    lines.push(`✗ 无法访问 GitHub（kitport 暂不支持环境变量 ${result.proxy.unsupported!.envVar} 中的 socks 代理）`);
+    const u = result.proxy.unsupported!;
+    // 原因只有一个：Bun 用不了 HTTPS_PROXY 里的非 HTTP 代理。不逐个列地址，也不附 Bun 的英文原始报错
+    lines.push(`✗ 无法访问 GitHub（kitport 暂不支持环境变量 ${u.envVar} 中的 ${describeUnsupportedProtocol(u.url)}）`);
   } else if (failed.length === 1) {
     const only = failed[0]!;
     lines.push(`✗ 无法访问 GitHub（${only.host}：${describeFailure(only, result.timeoutMs)}）`);
@@ -252,9 +257,9 @@ export function formatGitHubCheckResult(result: GitHubCheckResult, retryCommand?
   const hints: string[] = [];
   const u = result.proxy.unsupported;
   if (u && unsupportedBlocksDirect(result.proxy)) {
-    hints.push(`环境变量 ${u.envVar} 设置的是 socks 代理（${u.url}），kitport 暂不支持。请改成 HTTP 代理地址，或取消这个环境变量后重试。`);
+    hints.push(`环境变量 ${u.envVar} 设置的是 ${describeUnsupportedProtocol(u.url)}（${u.url}），kitport 暂不支持。请改成 HTTP 代理地址，或取消这个环境变量后重试。`);
   } else if (u && !result.proxy.url) {
-    hints.push(`检测到 socks 代理（${u.url}，${describeProxySource(u)}），kitport 暂不支持，已按直连检查。如需代理，请把 HTTPS_PROXY 环境变量设为 HTTP 代理地址后重试。`);
+    hints.push(`检测到 ${describeUnsupportedProtocol(u.url)}（${u.url}，${describeProxySource(u)}），kitport 暂不支持，已按直连检查。如需代理，请把 HTTPS_PROXY 环境变量设为 HTTP 代理地址后重试。`);
   } else if (result.proxy.pacUrl) {
     hints.push(`检测到系统使用了自动代理配置（PAC：${result.proxy.pacUrl}），kitport 无法直接读取，请手动设置 HTTPS_PROXY 环境变量。`);
   } else if (!result.proxy.url && failed.some((e) => e.errorKind === "timeout" || e.errorKind === "network")) {
