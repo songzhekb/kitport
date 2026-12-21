@@ -1,10 +1,9 @@
 // kp check 核心逻辑：检查软件是否已安装，以及运行环境/命令行工具「实际执行到的版本」是否与清单一致。
 // 固定在用户主目录（sys.homeDir）下运行版本命令，避免项目目录的 .mise.toml 干扰全局检查。
-import { basename } from "node:path";
 import { planApply, versionMatches, type PackagePlanItem } from "./apply.ts";
+import { lookupMiseEntries, platformLabel, shortSource, VERSION_MANAGER_PATTERNS } from "./common.ts";
 import type { ResolvedManifest } from "./manifest.ts";
-import { isGitHubRef } from "./manifest-reader.ts";
-import { scanMachine, type InstalledMiseEntry, type MachineState } from "./scan.ts";
+import { scanMachine, type MachineState } from "./scan.ts";
 import type { Platform, Sys } from "./sys.ts";
 
 export type OriginKind = "mise" | "nvm" | "fnm" | "volta" | "pyenv" | "homebrew" | "windows-store" | "other";
@@ -166,17 +165,10 @@ export function classifyExecutableOrigin(execPath: string): ExecutableOrigin {
   if (/(^|\/)\.?mise\//.test(normalized) || normalized.includes("/mise/shims/")) {
     return { kind: "mise", label: "mise", path: execPath };
   }
-  if (normalized.includes("/nvm4w/") || normalized.includes("/.nvm/") || normalized.includes("/nvm/")) {
-    return { kind: "nvm", label: "nvm", path: execPath };
-  }
-  if (normalized.includes("/fnm/") || normalized.includes("/.fnm/")) {
-    return { kind: "fnm", label: "fnm", path: execPath };
-  }
-  if (normalized.includes("/volta/") || normalized.includes("/.volta/")) {
-    return { kind: "volta", label: "Volta", path: execPath };
-  }
-  if (normalized.includes("/pyenv/") || normalized.includes("/.pyenv/")) {
-    return { kind: "pyenv", label: "pyenv", path: execPath };
+  for (const mgr of VERSION_MANAGER_PATTERNS) {
+    if (mgr.markers.some((m) => normalized.includes(m))) {
+      return { kind: mgr.kind, label: mgr.label, path: execPath };
+    }
   }
   if (normalized.includes("/homebrew/") || normalized.includes("/cellar/")) {
     return { kind: "homebrew", label: "Homebrew", path: execPath };
@@ -206,15 +198,6 @@ export function actualVersionMatches(wanted: string, actual: string): boolean {
     if (stripped === w || stripped.startsWith(`${w}.`) || stripped.startsWith(`${w}-`)) return true;
   }
   return false;
-}
-
-function lookupMise(tools: Record<string, InstalledMiseEntry[]>, name: string): InstalledMiseEntry[] {
-  if (tools[name]) return tools[name]!;
-  const lower = name.toLowerCase();
-  for (const [k, v] of Object.entries(tools)) {
-    if (k.toLowerCase() === lower) return v;
-  }
-  return [];
 }
 
 async function locateExecutable(sys: Sys, command: string): Promise<ExecutableOrigin | undefined> {
@@ -278,7 +261,7 @@ export async function checkMachine(
       Object.entries(manifest.runtimes).map(async ([name, entry]): Promise<RuntimeCheckItem> => {
         const defaultWanted = entry.versions[0]!;
         const extraWanted = entry.versions.slice(1);
-        const miseEntries = state.miseInstalled ? lookupMise(state.miseTools, name).filter((e) => e.installed) : [];
+        const miseEntries = state.miseInstalled ? lookupMiseEntries(state.miseTools, name).filter((e) => e.installed) : [];
         const miseHasDefault = miseEntries.some((e) => versionMatches(defaultWanted, e));
         const missingExtraVersions = extraWanted.filter((w) => !miseEntries.some((e) => versionMatches(w, e)));
 
@@ -390,7 +373,7 @@ export async function checkMachine(
 
     Promise.all(
       Object.entries(manifest.tools).map(async ([name, entry]): Promise<ToolCheckItem> => {
-        const miseEntries = state.miseInstalled ? lookupMise(state.miseTools, name).filter((e) => e.installed) : [];
+        const miseEntries = state.miseInstalled ? lookupMiseEntries(state.miseTools, name).filter((e) => e.installed) : [];
         const miseHasWanted = miseEntries.some((e) => versionMatches(entry.version, e));
         const spec = TOOL_PROBES[name.toLowerCase()];
 
@@ -491,17 +474,6 @@ export async function checkMachine(
     runtimes,
     tools,
   };
-}
-
-function shortSource(source: string): string {
-  if (isGitHubRef(source)) return source;
-  return basename(source);
-}
-
-function platformLabel(platform: Platform): string {
-  if (platform === "windows") return "Windows";
-  if (platform === "macos") return "macOS";
-  return "Linux";
 }
 
 /** 来源的简称，如「nvm 装的」「单独安装」；界面上不出现 mise，统一说 kitport */

@@ -224,4 +224,31 @@ describe("executeDepsPlan", () => {
     const updated = await sys.readFile("/Users/alice/.zshrc");
     expect(updated).toContain('export PATH="/Users/alice/.local/share/mise/shims:$PATH" # added by kitport');
   });
+
+  test("install-mise 失败时跳过 enable-mise-shims，不修改用户 PATH 也不生成备份", async () => {
+    const sys = createFakeSys({
+      platform: "windows",
+      homeDir: "C:\\Users\\alice",
+      env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
+      registry: { [`${WINDOWS_USER_ENV_KEY}\\Path`]: "C:\\Users\\alice\\bin" },
+      userEnvKinds: { Path: "ExpandString" },
+      commands: (cmd, args) => {
+        if (cmd === "winget" && args[0] === "--version") return { exitCode: 0, stdout: "v1.9.0\n", stderr: "" };
+        if (cmd === "winget" && args[0] === "install" && args.includes("jdx.mise")) {
+          return { exitCode: 1, stdout: "", stderr: "network error" };
+        }
+        return { exitCode: -1, stdout: "", stderr: "", notFound: true };
+      },
+    });
+
+    const state = await detectDepsState(sys);
+    const plan = planDeps(state, { needMise: true, needGh: false }, sys.homeDir);
+    const execResult = await executeDepsPlan(plan, sys);
+    expect(execResult.ok).toBe(false);
+    expect(execResult.results.map((r) => [r.action.kind, r.status])).toEqual([
+      ["install-mise", "failed"],
+      ["enable-mise-shims", "skipped"],
+    ]);
+    expect(sys.userEnvWrites).toEqual([]);
+  });
 });

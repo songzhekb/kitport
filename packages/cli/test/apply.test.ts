@@ -24,6 +24,12 @@ function captureIO(confirmResult = true) {
   };
 }
 
+const GITHUB_OK_HTTP = {
+  "https://github.com": { ok: true, status: 200, body: "" },
+  "https://api.github.com": { ok: true, status: 200, body: "" },
+  "https://objects.githubusercontent.com": { ok: true, status: 200, body: "" },
+};
+
 describe("CLI kp apply", () => {
   test("不加 --dry-run 时先展示依赖计划，用户取消则不改动电脑", async () => {
     const filePath = resolve(process.cwd(), "team.kit.yaml");
@@ -31,6 +37,7 @@ describe("CLI kp apply", () => {
       platform: "windows",
       homeDir: "C:\\Users\\alice",
       env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
+      http: GITHUB_OK_HTTP,
       files: { [filePath]: 'schema_version: 1\nruntimes:\n  node: "22.11.0"\n' },
       commands: { "winget --version": { exitCode: 0, stdout: "v1.9.0\n" } },
     });
@@ -49,6 +56,7 @@ describe("CLI kp apply", () => {
     const sys = createFakeSys({
       platform: "windows",
       env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
+      http: GITHUB_OK_HTTP,
       files: { [filePath]: 'schema_version: 1\nruntimes:\n  node: "22.11.0"\n' },
       commands: { "winget --version": { exitCode: 0, stdout: "v1.9.0\n" } },
     });
@@ -62,12 +70,36 @@ describe("CLI kp apply", () => {
     expect(sys.userEnvWrites).toEqual([]);
   });
 
+  test("本地清单需要安装依赖但 GitHub 不通时立即停止，不改动电脑", async () => {
+    const filePath = resolve(process.cwd(), "team.kit.yaml");
+    const sys = createFakeSys({
+      platform: "windows",
+      homeDir: "C:\\Users\\alice",
+      env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
+      http: {
+        "https://github.com": { ok: false, error: "timed out", errorKind: "timeout" },
+        "https://api.github.com": { ok: true, status: 200, body: "" },
+        "https://objects.githubusercontent.com": { ok: true, status: 200, body: "" },
+      },
+      files: { [filePath]: 'schema_version: 1\nruntimes:\n  node: "22.11.0"\n' },
+      commands: { "winget --version": { exitCode: 0, stdout: "v1.9.0\n" } },
+    });
+
+    const { err, prompts, io } = captureIO(true);
+    const code = await runCli(["apply", "./team.kit.yaml", "--yes"], sys, io);
+    expect(code).toBe(1);
+    expect(prompts).toHaveLength(0);
+    expect(err.join("\n")).toContain("无法访问 GitHub");
+    expect(sys.execCalls.some((c) => c.args[0] === "install")).toBe(false);
+  });
+
   test("不加 --dry-run 且带 --yes 时自动执行依赖准备并跳过确认", async () => {
     const filePath = resolve(process.cwd(), "team.kit.yaml");
     const sys = createFakeSys({
       platform: "windows",
       homeDir: "C:\\Users\\alice",
       env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
+      http: GITHUB_OK_HTTP,
       files: { [filePath]: 'schema_version: 1\nruntimes:\n  node: "22.11.0"\n' },
       commands: (cmd) => {
         if (cmd === "winget" || cmd === "powershell") return { exitCode: 0, stdout: "", stderr: "" };
@@ -83,6 +115,45 @@ describe("CLI kp apply", () => {
     expect(text).toContain("原配置已备份到");
     expect(text).toContain("请打开一个新的终端窗口");
     expect(text).toContain("依赖准备已完成");
+  });
+
+  test("新电脑运行 kp apply github:... --yes 且未装 gh 时，先装 gh 再读远程清单", async () => {
+    let ghInstalled = false;
+    const sys = createFakeSys({
+      platform: "windows",
+      homeDir: "C:\\Users\\alice",
+      env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
+      http: GITHUB_OK_HTTP,
+      commands: (cmd, args) => {
+        if (cmd === "winget" && args[0] === "--version") return { exitCode: 0, stdout: "v1.9.0\n", stderr: "" };
+        if (cmd === "winget" && args[0] === "install" && args.includes("GitHub.cli")) {
+          ghInstalled = true;
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (cmd === "winget" && args[0] === "install" && args.includes("jdx.mise")) {
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (cmd === "gh" && args[0] === "--version") {
+          return ghInstalled
+            ? { exitCode: 0, stdout: "gh 2.60.0\n", stderr: "" }
+            : { exitCode: -1, stdout: "", stderr: "not found", notFound: true };
+        }
+        if (cmd === "gh" && args[0] === "api") {
+          return ghInstalled
+            ? { exitCode: 0, stdout: 'schema_version: 1\nruntimes:\n  node: "22.11.0"\n', stderr: "" }
+            : { exitCode: -1, stdout: "", stderr: "not found", notFound: true };
+        }
+        return { exitCode: -1, stdout: "", stderr: "", notFound: true };
+      },
+    });
+
+    const { out, err, io } = captureIO(false);
+    const code = await runCli(["apply", "github:acme/team-env", "--yes"], sys, io);
+    expect(code).toBe(0);
+    expect(err.join("\n")).not.toContain("未安装 GitHub CLI");
+    expect(out.join("\n")).toContain("依赖准备已完成");
+    // 确认 GitHub 连通性只检查了一次（3 个 endpoint），不重复查
+    expect(sys.httpCalls).toHaveLength(3);
   });
 
   test("所有依赖已就绪时直接跳过且不提问", async () => {

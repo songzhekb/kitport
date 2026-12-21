@@ -52,7 +52,7 @@
 
 ### D. 自己换电脑（包括从 Windows 换到 macOS）
 
-1. 平时在 `my.kit.yaml` 里写 `extends: team.kit.yaml`，再加上个人软件和字体；Zed、Obsidian 的设置交给 chezmoi 管理。
+1. 平时在 `my.kit.yaml` 里写 `extends: ./team.kit.yaml`，再加上个人软件和字体；Zed、Obsidian 的设置交给 chezmoi 管理。
 2. 新电脑：安装 kp → `kp sync`（第一次同步即完整安装，自动找到你的清单），按顺序执行：团队基线 → 个人软件 → 字体 → 调用 chezmoi 还原设置（字体必须先于设置）。
 3. 运行 `kp check`，打开 Zed、Obsidian 核对界面。
 
@@ -99,7 +99,7 @@
 | 软件分类 | 内置分类数据：开发工具、工具软件默认选中；其他软件（含分类未知的）默认不选 |
 | 过滤名单 | 内置运行库、驱动、系统组件的过滤名单（M0 验证中这类项目占导出结果的 38%），`kp init` / `kp sync` / `kp snapshot` 都会用到 |
 | 版本管理 | 运行环境和命令行工具交给 mise，严格固定版本；桌面软件（Zed、Chrome 等）只检查装没装，不检查版本 |
-| 多版本 | 不同项目用不同版本：项目仓库里放 `.mise.toml`；需要并存的多个版本：在团队清单里写成 `java: [17, 21]`；`kp check` 在项目目录里运行时，同时检查该项目的 `.mise.toml` |
+| 多版本 | 不同项目用不同版本：项目仓库里放 `.mise.toml`；需要并存的多个版本：在团队清单里写成 `java: ["zulu-17", "zulu-21"]`；`kp check` 在项目目录里运行时，同时检查该项目的 `.mise.toml` |
 | 版本决定权 | **全部由团队管理员决定**。各项目 `.mise.toml` 通过 CODEOWNERS 指定由管理员审批 |
 | 脱敏 | 靠清单分层保证：团队清单只有工具名和版本号；个人设置只放在个人私有仓库。不开发扫描功能 |
 | 安装 kp | 一行命令：Windows `irm kitport.kelvoid.com/install.ps1 | iex`，macOS `curl -fsSL kitport.kelvoid.com/install.sh | sh`。安装脚本放在本仓库，通过 GitHub Pages 发布到子域名 `kitport.kelvoid.com`（CNAME 指向 `songzhekb.github.io`，强制 HTTPS，并在 GitHub 验证 kelvoid.com）；保留 `.ps1` / `.sh` 后缀，确保返回的文件类型正确。脚本下载有官方签名的运行时到 `~/.kitport/runtime`（不加进 PATH，不和用户自己的 Bun / Node 冲突），从 GitHub Releases 下载 `kp.js`，校验 SHA256，在 `~/.kitport/bin` 放启动脚本（Windows `kp.cmd`、macOS `kp`，内容只是「运行时 kp.js 参数」），**不放我们自己编译的 exe**；不需要管理员权限；加进 PATH（Windows 用户环境变量；macOS 改 zsh 和 fish 配置）；升级用 `kp self-update`。安装结束不提问，只显示下一步命令（第一次用 `kp init`，用过的 `kp sync`），并更新当前终端的 PATH |
