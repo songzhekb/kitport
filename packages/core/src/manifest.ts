@@ -212,7 +212,7 @@ export function parseManifest(text: string, source: string): ParseResult {
   function versionValue(node: unknown, path: string): string | undefined {
     const v = stringValue(node as Node, path, "版本");
     if (v === undefined) return undefined;
-    if (v === "latest" || /^([a-z][a-z0-9]*-)?\d[0-9a-z.+-]*$/i.test(v)) return v;
+    if (v === "latest" || /^([a-z][a-z0-9-]*-)?\d[0-9a-z.+-]*$/i.test(v)) return v;
     fail(node as Node, path, `版本「${v}」不是具体的版本号。请写版本号或前缀，如 "22"、"22.11.0"、"zulu-21"（lts、stable 这类别名会随时间变化，各台电脑装到的版本可能不同）`);
     return undefined;
   }

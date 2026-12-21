@@ -126,7 +126,7 @@ describe("版本不能用别名", () => {
     const tool = parseManifest('schema_version: 1\ntools:\n  "npm:pnpm": "lts"\n', "input.yaml");
     expect(tool.errors.length).toBe(1);
     const ok = parseManifest(
-      'schema_version: 1\nruntimes:\n  node: "22"\n  java: ["zulu-21", "temurin-17.0.5"]\n  python: "3.12.7"\n  go: "latest"\ntools:\n  "npm:pnpm": "9.15.0"\n',
+      'schema_version: 1\nruntimes:\n  node: "22"\n  java: ["zulu-21", "temurin-17.0.5", "graalvm-community-21"]\n  python: "3.12.7"\n  go: "latest"\ntools:\n  "npm:pnpm": "9.15.0"\n',
       "input.yaml",
     );
     expect(ok.errors).toEqual([]);
