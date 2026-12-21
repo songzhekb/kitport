@@ -228,7 +228,10 @@ export function formatGitHubCheckResult(result: GitHubCheckResult, retryCommand?
   }
 
   const failed = result.endpoints.filter((e) => !e.ok);
-  if (failed.length === 1) {
+  if (unsupportedBlocksDirect(result.proxy)) {
+    // 原因只有一个：Bun 用不了 HTTPS_PROXY 里的 socks 代理。不逐个列地址，也不附 Bun 的英文原始报错
+    lines.push(`✗ 无法访问 GitHub（kitport 暂不支持环境变量 ${result.proxy.unsupported!.envVar} 中的 socks 代理）`);
+  } else if (failed.length === 1) {
     const only = failed[0]!;
     lines.push(`✗ 无法访问 GitHub（${only.host}：${describeFailure(only, result.timeoutMs)}）`);
   } else {

@@ -311,10 +311,14 @@ describe("formatGitHubCheckResult", () => {
       proxy: { source: "none", unsupported: { url: "socks5://127.0.0.1:1080", source: "env", envVar: "HTTPS_PROXY" } },
       timeoutMs: 5000,
       endpoints: [
-        { host: "github.com", url: "https://github.com", ok: false, durationMs: 1, error: "UnsupportedProxyProtocol", errorKind: "network" },
+        { host: "github.com", url: "https://github.com", ok: false, durationMs: 1, error: "UnsupportedProxyProtocol fetching \"https://github.com/\"", errorKind: "network" },
+        { host: "api.github.com", url: "https://api.github.com", ok: false, durationMs: 1, error: "UnsupportedProxyProtocol fetching \"https://api.github.com/\"", errorKind: "network" },
       ],
     });
+    expect(text.split("\n")[0]).toBe("✗ 无法访问 GitHub（kitport 暂不支持环境变量 HTTPS_PROXY 中的 socks 代理）");
     expect(text).toContain("环境变量 HTTPS_PROXY 设置的是 socks 代理（socks5://127.0.0.1:1080），kitport 暂不支持");
+    expect(text).not.toContain("UnsupportedProxyProtocol");
+    expect(text).not.toContain("api.github.com");
     expect(text).not.toContain("如使用代理，请设置 HTTPS_PROXY");
   });
 
