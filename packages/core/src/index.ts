@@ -11,3 +11,22 @@ export type { ExecOptions, ExecResult, HttpErrorKind, HttpOptions, HttpResponse,
 
 export { createFakeSys } from "./fake-sys.ts";
 export type { CommandHandler, ExecCall, FakeSys, FakeSysOptions, HttpCall, HttpHandler } from "./fake-sys.ts";
+
+export {
+  checkGitHub,
+  DEFAULT_CHECK_TIMEOUT_MS,
+  detectProxy,
+  formatGitHubCheckResult,
+  GHCR_ENDPOINT,
+  GITHUB_ENDPOINTS,
+  parseWindowsProxyServer,
+  WINDOWS_INTERNET_SETTINGS_KEY,
+} from "./network.ts";
+export type {
+  EndpointCheckResult,
+  EndpointSpec,
+  GitHubCheckOptions,
+  GitHubCheckResult,
+  ProxyInfo,
+  ProxySource,
+} from "./network.ts";
