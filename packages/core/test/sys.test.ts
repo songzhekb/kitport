@@ -38,6 +38,24 @@ describe("parseRegQueryOutput", () => {
     const out = "    DisplayName    REG_SZ    Microsoft Visual C++ 2022 X64 Runtime\r\n";
     expect(parseRegQueryOutput(out, "DisplayName")).toBe("Microsoft Visual C++ 2022 X64 Runtime");
   });
+
+  test("值名含空格（如 Shell Folders 下的 Local AppData）", () => {
+    const out = [
+      "",
+      "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders",
+      "    Local AppData    REG_SZ    C:\\Users\\test\\AppData\\Local",
+      "    Desktop    REG_SZ    C:\\Users\\test\\Desktop",
+      "",
+    ].join("\r\n");
+    expect(parseRegQueryOutput(out, "Local AppData")).toBe("C:\\Users\\test\\AppData\\Local");
+    expect(parseRegQueryOutput(out, "local appdata")).toBe("C:\\Users\\test\\AppData\\Local");
+    expect(parseRegQueryOutput(out, "Desktop")).toBe("C:\\Users\\test\\Desktop");
+    expect(parseRegQueryOutput(out, "AppData")).toBeUndefined();
+  });
+
+  test("空值返回空字符串", () => {
+    expect(parseRegQueryOutput("    Empty    REG_SZ    \r\n", "Empty")).toBe("");
+  });
 });
 
 describe("classifyHttpError", () => {
@@ -165,5 +183,30 @@ describe("createRealSys", () => {
     const res = await sys.exec(process.execPath, ["-e", "await Bun.sleep(2000)"], { timeoutMs: 80 });
     expect(res.timedOut).toBe(true);
     expect(res.exitCode).toBe(-1);
+  });
+
+  test("超时时连同子进程一起结束，并按时返回", async () => {
+    const sys = createRealSys();
+    // shell 启动的子进程（ping / sleep）继承输出管道：只结束 shell 的话，管道要等子进程自己退出才关闭
+    const [cmd, args] =
+      process.platform === "win32"
+        ? ["cmd", ["/c", "echo started & ping -n 8 127.0.0.1 >nul"]]
+        : ["sh", ["-c", "echo started; sleep 8"]];
+    const start = performance.now();
+    const res = await sys.exec(cmd, args, { timeoutMs: 500 });
+    const elapsed = performance.now() - start;
+    expect(res.timedOut).toBe(true);
+    expect(res.stdout).toContain("started");
+    expect(elapsed).toBeLessThan(3000);
+  });
+
+  test.if(process.platform === "win32")("读取含空格的注册表值名", async () => {
+    const sys = createRealSys();
+    const value = await sys.readRegistryValue(
+      "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders",
+      "Local AppData",
+    );
+    expect(typeof value).toBe("string");
+    expect(String(value).toLowerCase()).toContain("appdata");
   });
 });

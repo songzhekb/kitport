@@ -78,13 +78,14 @@ export function detectPlatform(raw: string = process.platform): Platform {
 export function parseRegQueryOutput(stdout: string, valueName: string): RegistryValue | undefined {
   const target = valueName.toLowerCase();
   for (const rawLine of stdout.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    const match = line.match(/^(\S+)\s+(REG_[A-Z_]+)\s*(.*)$/);
-    if (!match) continue;
-    const [, name, type, rawValue = ""] = match;
-    if (name!.toLowerCase() !== target) continue;
-    const value = rawValue.trim();
+    // reg 的输出固定用 4 个空格分隔列；值名本身可以含空格（如 "Local AppData"），所以不能按任意空白拆分
+    const cols = rawLine.replace(/^ {4}/, "").split("    ");
+    if (cols.length < 2) continue;
+    const name = cols[0]!;
+    const type = cols[1]!;
+    if (!/^REG_[A-Z_]+$/.test(type)) continue;
+    if (name.toLowerCase() !== target) continue;
+    const value = cols.slice(2).join("    ").trim();
     if (type === "REG_DWORD" || type === "REG_QWORD") {
       const parsed = value.startsWith("0x") || value.startsWith("0X")
         ? Number.parseInt(value.slice(2), 16)
@@ -135,6 +136,8 @@ export function createRealSys(): Sys {
         stdin: options.stdin !== undefined ? new TextEncoder().encode(options.stdin) : "ignore",
         stdout: "pipe",
         stderr: "pipe",
+        // POSIX：让子进程自成一个进程组，超时时能连同它启动的子进程一起结束（Windows 用 taskkill /T，不需要）
+        detached: platform !== "windows",
       });
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
@@ -145,31 +148,52 @@ export function createRealSys(): Sys {
       return { exitCode: -1, stdout: "", stderr: message };
     }
 
-    let timedOut = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    if (options.timeoutMs !== undefined && options.timeoutMs > 0) {
-      timer = setTimeout(() => {
-        timedOut = true;
-        try {
-          proc.kill();
-        } catch {
-          // 进程可能已退出
-        }
-      }, options.timeoutMs);
+    // 边读边存：超时时直接返回已读到的部分，不等管道关闭
+    // （子进程启动的孙进程可能还占着管道，比如 .cmd shim 启动的 node、winget 启动的安装程序）
+    const collect = (stream: unknown, sink: { text: string }): Promise<void> => {
+      if (!stream) return Promise.resolve();
+      return (async () => {
+        const decoder = new TextDecoder();
+        for await (const chunk of stream as AsyncIterable<Uint8Array>) sink.text += decoder.decode(chunk, { stream: true });
+        sink.text += decoder.decode();
+      })().catch(() => {});
+    };
+    const out = { text: "" };
+    const err = { text: "" };
+    const finished = Promise.all([collect(proc.stdout, out), collect(proc.stderr, err), proc.exited]).then(
+      ([, , exitCode]) => exitCode,
+    );
+
+    if (options.timeoutMs === undefined || options.timeoutMs <= 0) {
+      const exitCode = await finished;
+      return { exitCode, stdout: out.text, stderr: err.text };
     }
 
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<"timeout">((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), options.timeoutMs);
+    });
     try {
-      const [stdout, stderr, exitCode] = await Promise.all([
-        proc.stdout ? new Response(proc.stdout as ReadableStream).text() : Promise.resolve(""),
-        proc.stderr ? new Response(proc.stderr as ReadableStream).text() : Promise.resolve(""),
-        proc.exited,
-      ]);
-      if (timedOut) {
-        return { exitCode: -1, stdout, stderr, timedOut: true };
-      }
-      return { exitCode, stdout, stderr };
+      const result = await Promise.race([finished, timeout]);
+      if (result !== "timeout") return { exitCode: result, stdout: out.text, stderr: err.text };
+      await killTree(proc.pid);
+      return { exitCode: -1, stdout: out.text, stderr: err.text, timedOut: true };
     } finally {
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
+    }
+  };
+
+  /** 结束进程及其启动的所有子进程；Windows 上 proc.kill() 只结束直接启动的那一个 */
+  const killTree = async (pid: number): Promise<void> => {
+    try {
+      if (platform === "windows") {
+        const killer = Bun.spawn(["taskkill", "/T", "/F", "/PID", String(pid)], { stdout: "ignore", stderr: "ignore" });
+        await Promise.race([killer.exited, Bun.sleep(3000)]);
+      } else {
+        process.kill(-pid, "SIGKILL"); // 负数 pid：结束整个进程组
+      }
+    } catch {
+      // 进程可能已经退出
     }
   };
 
