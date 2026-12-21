@@ -16,6 +16,7 @@
 | `kp apply <地址> --dry-run` | 读清单、扫描本机，列出要装什么 | 不会 |
 | `kp apply <地址>` | 准备依赖（gh、mise、PATH）并按清单安装；只确认一次（`--yes` 跳过确认） | 会，确认后才改 |
 | `kp check <地址>` | 检查本机**实际用到的**版本是否和清单一致，并给出修复步骤 | 不会 |
+| `kp self-update` | 升级到最新发布的 kp（新版本要换运行时时提示重新运行安装命令） | 只替换 `~/.kitport/lib/kp.js` |
 | `kp init` / `kp sync` | 显示「还在开发中」，指向上面两个命令（退出码 1） | 不会 |
 
 `<地址>` 是本地清单路径，或 `github:<owner>/<repo>[/<路径>]`。清单格式见 [manifest.md](../manifest.md)：`extends` 多层继承、`packages`（winget / brew / cask）、`runtimes`（可写多个并存版本）、`tools`（`npm:pnpm` 这类全局命令行工具）。
@@ -36,7 +37,7 @@
 
 | 步骤 | 状态 | 现在的实现 / 差距 |
 |---|---|---|
-| ① 安装 kp（`irm … \| iex`、`curl … \| sh`） | ⬜ | M1 第 8 项。现在只能从源码运行 `bun packages/cli/src/main.ts` 或 `bun dist/kp.js`（打包后约 180 KB） |
+| ① 安装 kp（`irm … \| iex`、`curl … \| sh`） | 🟡🔍 | 脚本和 `kp self-update` 已写好并用本地模拟的发布文件实测（见 [install.md](../install.md)）：装到 `~/.kitport`，下载官方签名的 Bun 和 kp.js 并校验 SHA256，加进用户 PATH，Windows 上当前终端立即可用。**还差**：发布流程和 `kitport.kelvoid.com`（第 9 项）；结束页现在显示 `kp apply` / `kp check`，等 M2 做好再改成 `kp init` / `kp sync` |
 | 2-0 检查 GitHub | ✅ | 见设计规矩 5。另外：读取环境变量 `HTTPS_PROXY` / `ALL_PROXY` 和 Windows 系统代理（注册表），PAC 只提示；socks 代理不支持时给出一行说明 |
 | 2-1 开场说明 | ⬜ | M2 |
 | 2-2 登录 GitHub | 🟡 | 新电脑运行 `kp apply github:…` 时：确认后用 winget / brew 装好 gh，然后**停下**，提示打开新终端、运行 `gh auth login`、再重新运行。kp 自己不调用 `gh auth login`，也还没有用途说明 |
@@ -82,9 +83,9 @@
 
 | # | 问题 | 状态 | 说明 |
 |---|---|---|---|
-| 1 | 安装脚本改了 PATH 当前终端不生效 | ⬜ | 第 8 项。（`kp apply` 自己装完 mise 后已能刷新**它自己**的 PATH） |
+| 1 | 安装脚本改了 PATH 当前终端不生效 | 🟡 | Windows：`irm \| iex` 在当前会话运行，脚本同时更新当前终端的 PATH ✅。macOS：`curl \| sh` 改不了当前终端，结束时提示开新终端或用完整路径 |
 | 2 | 公司代理：Bun 不读系统代理 | ✅ | 读注册表系统代理，并通过 `HTTPS_PROXY` 传给 mise、brew 等子进程（winget 自己用系统代理） |
-| 3 | 公司自签名证书 | ⬜🔍 | 计划用 `bun --use-system-ca`，第 8 项验证；这台电脑没有证书替换，测不了 |
+| 3 | 公司自签名证书 | 🟡🔍 | 启动脚本已带 `bun --use-system-ca`（使用系统证书库）；这台电脑没有证书替换，还没实测 |
 | 4 | 登录交给 gh | 🟡 | 见 2-2 |
 | 5 | `winget list` 解析脆弱 | ✅ | 不解析 `winget list`，改用 `winget export` 的 JSON |
 | 6 | `MSIX\…`、`ARP\…` 条目 | 🟡 | 过滤规则已写好（`catalog/filters.yaml`），还没接到命令上 |

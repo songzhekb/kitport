@@ -15,12 +15,14 @@ import {
   formatError,
   formatGitHubCheckResult,
   formatInstallSummary,
+  formatSelfUpdateResult,
   isGitHubRef,
   listInstallSteps,
   loadManifest,
   planApply,
   planDeps,
   scanMachine,
+  selfUpdate,
   type DepsPlan,
   type GitHubCheckResult,
   type ManifestReader,
@@ -34,6 +36,7 @@ const HELP = `kitport ${VERSION}
 用法：
   kp apply <地址> [--dry-run] [--yes]   按清单准备依赖并安装（加 --dry-run 仅预览）
   kp check <地址>                       检查本机是否与清单一致
+  kp self-update                        升级 kp 到最新版本
 
   <地址> 是本地清单路径，或 github:<owner>/<repo>[/<路径>]
 
@@ -346,6 +349,29 @@ async function handleCheck(args: string[], sys: Sys, io: CliIO): Promise<number>
   return report.ok ? 0 : 1;
 }
 
+async function handleSelfUpdate(args: string[], sys: Sys, io: CliIO): Promise<number> {
+  if (args.length > 0) {
+    io.err(`kp self-update 不需要参数：${args.join(" ")}`);
+    return 1;
+  }
+  const proxy = await detectProxy(sys);
+  const result = await selfUpdate(sys, {
+    currentVersion: VERSION,
+    runtimeVersion: typeof Bun !== "undefined" ? Bun.version : "",
+    scriptPath: process.argv[1] ?? "",
+    downloadBase: sys.env("KITPORT_DOWNLOAD_BASE") || undefined,
+    proxyUrl: proxy.url,
+    onProgress: (line) => io.err(line),
+  });
+  const text = formatSelfUpdateResult(result, sys.platform);
+  if (result.kind === "updated" || result.kind === "up-to-date") {
+    io.out(text);
+    return 0;
+  }
+  io.err(text);
+  return 1;
+}
+
 export async function runCli(argv: string[], sys: Sys = createRealSys(), io: CliIO = defaultIO): Promise<number> {
   const [cmd, ...rest] = argv;
   switch (cmd) {
@@ -363,6 +389,8 @@ export async function runCli(argv: string[], sys: Sys = createRealSys(), io: Cli
       return handleApply(rest, sys, io);
     case "check":
       return handleCheck(rest, sys, io);
+    case "self-update":
+      return handleSelfUpdate(rest, sys, io);
     case "init":
     case "sync":
       io.err(NOT_YET(cmd));

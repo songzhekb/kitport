@@ -1,0 +1,94 @@
+# 安装与升级（M1 第 8 项）
+
+> 对应 [PLAN.md](PLAN.md)「安装 kp」一行和 [new-user.md](flows/new-user.md) 第 ① 步。发布流程（第 9 项）按本文的「发布文件约定」上传文件。
+
+## 用户看到的
+
+```powershell
+# Windows
+irm kitport.kelvoid.com/install.ps1 | iex
+```
+```bash
+# macOS
+curl -fsSL kitport.kelvoid.com/install.sh | sh
+```
+
+- 不需要管理员权限，全部装在用户目录。
+- **不在电脑上放我们自己编译的 exe**：只放有官方签名的 Bun 运行时、kp 的 JS 文件和一个启动脚本（M0 实测：自己编译的 exe 会被公司电脑拦截）。
+- Bun 运行时**不加进 PATH**，不会和用户自己装的 Bun / Node 冲突。
+- 结束时不提问，只显示下一步命令。
+- 升级：`kp self-update`。
+
+## 装在哪里
+
+```
+~/.kitport/                     （Windows：%USERPROFILE%\.kitport）
+  runtime/bun(.exe)             Bun 运行时（官方签名），版本由发布文件决定
+  lib/kp.js                     kp 本体
+  bin/kp.cmd 或 bin/kp          启动脚本：bun --use-system-ca kp.js 参数…
+  backups/                      改用户 PATH / shell 配置前的备份（永不自动删除）
+```
+
+- 启动脚本带 `--use-system-ca`：使用系统证书库，公司网络用自签名证书解密 HTTPS 时，只要证书装进了系统，kp 就能正常访问 GitHub（问题 3）。
+- 只把 `~/.kitport/bin` 加进 PATH：
+  - Windows：加到**用户** PATH 末尾。保留注册表类型（`REG_EXPAND_SZ`）和 `%变量%`，改之前把原值备份到 `backups/`，改完通知系统，并更新当前终端的 PATH（`irm | iex` 在当前会话里运行，所以能做到）。
+  - macOS：在 `~/.zshrc` 末尾追加一行（带 `# added by kitport` 标记，重复运行不会重复追加）；装了 fish 时写 `~/.config/fish/conf.d/kitport.fish`。`curl | sh` 在子进程里运行，**改不了当前终端的 PATH**，结束时提示打开新终端，或直接用完整路径运行。
+
+## 发布文件约定（第 9 项按这个上传）
+
+每个 GitHub Release 上传 3 个文件；安装脚本和 `kp self-update` 默认从 `https://github.com/songzhekb/kitport/releases/latest/download/` 下载：
+
+| 文件 | 内容 |
+|---|---|
+| `release.json` | `{"version": "0.1.0", "bun": "1.5.0"}`：kp 版本（和 `kp --version` 一致），以及这一版要用的 Bun 版本 |
+| `kp.js` | `bun run build` 的产物，所有平台共用 |
+| `SHASUMS256.txt` | 每行 `<sha256>  <文件名>`，至少包含 `kp.js` |
+
+Bun 运行时从 Bun 官方发布下载（`https://github.com/oven-sh/bun/releases/download/bun-v<版本>/<文件>.zip`），用官方同目录下的 `SHASUMS256.txt` 校验。下载的文件：
+
+| 系统 | 文件 |
+|---|---|
+| Windows x64（ARM64 也用它，系统自带 x64 模拟） | `bun-windows-x64-baseline.zip` |
+| macOS Apple 芯片 | `bun-darwin-aarch64.zip` |
+| macOS Intel | `bun-darwin-x64-baseline.zip` |
+
+用 `baseline` 版：不要求 CPU 支持 AVX2，老电脑和虚拟机上也能运行；kp 是命令行工具，对性能不敏感。
+
+**所有下载都校验 SHA256**，对不上就停止，不会写入任何文件。
+
+## 安装脚本做什么
+
+1. 读 `release.json`，确定 kp 和 Bun 的版本。
+2. Bun：`runtime/` 里已经是这个版本就跳过；否则下载、校验、解压，替换 `runtime/bun`。
+3. kp：下载 `kp.js`、校验，先写临时文件再替换 `lib/kp.js`（中途失败不会留下半个文件）。
+4. 写启动脚本。
+5. 把 `bin/` 加进 PATH（已经在 PATH 里就跳过）。
+6. 显示「✓ kitport X 已安装」和下一步命令。
+
+重复运行就是升级或修复：已经对的步骤自动跳过。
+
+## `kp self-update`
+
+1. 确认当前的 kp 是安装脚本装的（`lib/kp.js` 在 `~/.kitport` 这种结构里）；从源码运行时说明不能自升级。
+2. 读最新的 `release.json`；已经是最新版本就说明后结束。
+3. 新版本要换 Bun 版本时：**不在运行中替换运行时**（Windows 上正在运行的 `bun.exe` 不能被覆盖），提示重新运行安装命令。
+4. 否则下载 `kp.js`、校验 SHA256，先写临时文件再替换 `lib/kp.js`。
+
+## 测试用的环境变量
+
+只用于开发测试（在临时目录里装一遍，不改动真实的 PATH）：
+
+| 变量 | 作用 |
+|---|---|
+| `KITPORT_HOME` | 安装位置，默认 `~/.kitport` |
+| `KITPORT_DOWNLOAD_BASE` | kp 发布文件的下载地址 |
+| `KITPORT_BUN_BASE` | Bun 发布文件的下载地址，默认 `https://github.com/oven-sh/bun/releases/download` |
+| `KITPORT_NO_MODIFY_PATH=1` | 不修改 PATH 和 shell 配置 |
+| `KITPORT_ENV_KEY` | （Windows）改写哪个注册表键里的 Path，默认 `HKCU:\Environment`；测试时指向临时键 |
+| `KITPORT_OS` / `KITPORT_ARCH` | （install.sh）覆盖系统和 CPU 识别 |
+
+## 待验证（真机）
+
+- `.cmd` 启动脚本按 Ctrl+C 时，是否出现「终止批处理操作吗(Y/N)?」。
+- 公司网络下 `--use-system-ca` 是否有效。
+- GitHub Pages 返回 `.ps1` 的文件类型；为防止 `irm` 按错误编码解码中文，发布的 `install.ps1` 只含 ASCII，中文提示在运行时从 UTF-8 解码（见 `scripts/build-installer.ts`）。
