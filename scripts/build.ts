@@ -1,30 +1,26 @@
-// 打包 kp 单文件可执行程序：在任意系统上交叉编译出全部平台。
-// 用法：bun run build            （全部平台）
-//       bun run build windows-x64（只打一个）
+// 打包 kp.js：发给用户的是「有官方签名的 Bun 运行时 + kp.js」（脚本方式），
+// 不用 --compile 打包成单文件 exe（M0 实测：自己编译的 exe 会被公司电脑拦截）。
+// kp.js 与平台无关，Windows 和 macOS 用同一份。
+// 用法：bun run build
 import { mkdir } from "node:fs/promises";
 
-const TARGETS = {
-  "windows-x64": { target: "bun-windows-x64", out: "dist/kp-windows-x64.exe" },
-  "darwin-arm64": { target: "bun-darwin-arm64", out: "dist/kp-darwin-arm64" },
-  "darwin-x64": { target: "bun-darwin-x64", out: "dist/kp-darwin-x64" },
-} as const;
-
-type Name = keyof typeof TARGETS;
-const wanted = (process.argv.slice(2) as Name[]).filter((n) => n in TARGETS);
-const names = wanted.length ? wanted : (Object.keys(TARGETS) as Name[]);
-
+const OUT = "dist/kp.js";
 await mkdir("dist", { recursive: true });
-for (const name of names) {
-  const { target, out } = TARGETS[name];
-  const started = performance.now();
-  const proc = Bun.spawnSync([
-    process.execPath, "build", "packages/cli/src/main.ts",
-    "--compile", "--minify", `--target=${target}`, `--outfile=${out}`,
-  ], { stdout: "inherit", stderr: "inherit" });
-  if (proc.exitCode !== 0) {
-    console.error(`✗ ${name} 打包失败`);
-    process.exit(1);
-  }
-  const size = Bun.file(out).size / 1024 / 1024;
-  console.log(`✓ ${name}  ${out}  ${size.toFixed(1)} MB  ${((performance.now() - started) / 1000).toFixed(1)}s`);
+
+const started = performance.now();
+const result = await Bun.build({
+  entrypoints: ["packages/cli/src/main.ts"],
+  target: "bun",
+  minify: true,
+  outdir: "dist",
+  naming: "kp.js",
+});
+
+if (!result.success) {
+  for (const log of result.logs) console.error(log);
+  console.error("✗ 打包失败");
+  process.exit(1);
 }
+
+const size = Bun.file(OUT).size / 1024;
+console.log(`✓ ${OUT}  ${size.toFixed(1)} KB  ${((performance.now() - started) / 1000).toFixed(2)}s`);

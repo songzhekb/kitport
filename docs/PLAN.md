@@ -85,7 +85,7 @@
 | 用户 | **所有开发者**（个人 + 团队）。Windows / macOS 混用；团队场景下有管理员权限 |
 | 差异化 | 现有工具各管一块：mise 管版本、chezmoi 管设置文件、UniGetUI 管 Windows 软件同步、Mackup 管设置文件位置（只支持 macOS / Linux）。kitport：**Windows 和 macOS 都能用，软件、版本、设置一起管，新用户不需要分别学这些工具** |
 | 形态 | CLI，命令 `kp`（全名 `kitport`）。**先用 Bun + TypeScript 开发，以「有官方签名的运行时 + kp.js」的脚本方式发给用户**（不用 `--compile` 打包成单文件：M0 实测会被公司电脑拦截）。**以后**用户多了、需求稳定了，再换成 Go 并做代码签名，同时保留脚本方式作为备用（2026-12-21 决定，见 M0 结果 1、6） |
-| 运行时 | 给用户带 Bun 运行时（Windows x64 77.9MB / macOS arm64 64.7MB）还是 Node 运行时（34.1MB / 47.7MB）**待定**；Node 尚未在公司电脑上实测 |
+| 运行时 | **给用户带 Bun 运行时**（2026-12-21 决定）：开发和运行用同一个，最省心；下载包 Windows x64 77.9MB / macOS arm64 64.7MB，只在安装时下载一次，固定版本，需要时才升级。不选 Node（34.1MB / 47.7MB）：体积小，但要另外实测，且开发和运行环境不一致 |
 | 清单 | `team.kit.yaml`：团队基线，只管工具和版本，放私有仓库。`my.kit.yaml`：个人清单，`extends` 团队基线，加上个人软件、字体；设置交给 chezmoi |
 | 命令 | **个人用户只需要 `kp init`（建清单和仓库）和 `kp sync`（新电脑第一次运行 = 按清单装好；之后 = 保持一致）**。团队场景另有 `kp apply <地址> [--dry-run]`、`kp check`、`kp snapshot` |
 | 设置文件位置库 | kitport 自带常见软件（Zed、VS Code、Obsidian 等）在 Windows / macOS 上的设置文件位置，以及它依赖的字体。底层用 chezmoi 存储和还原，由 kp 自动安装和调用，用户不直接接触 |
@@ -259,6 +259,7 @@
 - Bun workspaces：`packages/core`（过滤逻辑）、`packages/cli`（`kp` 命令入口）、`scripts/build.ts`（三个平台的打包）。
 - `bun test` 16 项全部通过，`tsc` 类型检查通过。
 - 在 Windows 上能交叉打包出 macOS 版本；macOS 上实际运行未验证（没有 Mac）。
+- 决定改用脚本方式后，`scripts/build.ts` 改为只打包 `dist/kp.js`（2.5KB，Windows 和 macOS 通用），用 Bun 运行 `kp.js --version` 正常。
 
 **结果 6：换语言、换启动方式的补充实测**（2026-12-21，旁支会话在临时目录测试，未改仓库）
 
@@ -284,7 +285,7 @@
 | # | 问题 | 选项 | 建议 |
 |---|---|---|---|
 | A | ~~kp 怎么分发~~ → **已决定**（2026-12-21）：先用 Bun 开发、脚本方式发给用户；以后换 Go + 代码签名，保留脚本方式备用 | — | — |
-| A2 | 给用户带哪个运行时 | ① Bun（开发和运行一致，78MB / 65MB）；② Node（开发用 Bun，发给用户用 Node，34MB / 48MB，更小） | 未定；选 ② 需要先在公司电脑上实测 Node 运行 kp.js，并确认核心逻辑不用 Bun 特有接口（与「为以后换成 Go」第 4 条一致） |
+| A2 | ~~给用户带哪个运行时~~ → **已决定**（2026-12-21）：Bun | — | — |
 | B | 从 Microsoft Store 装的软件怎么扫描 | ① 用微软官方的 `Microsoft.WinGet.Client` PowerShell 模块（输出结构化数据）；② 解析 `winget list` 的文字表格；③ 第一版不支持 Store 软件，在扫描结果里说明 | ①：结构化、不受语言影响；但要在用户电脑上安装这个模块，需要在 M1 实测 |
 
 ## 七、开发阶段
