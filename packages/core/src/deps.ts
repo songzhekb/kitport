@@ -1,6 +1,7 @@
 // M1 第 6 项：准备底层依赖（mise、gh、macOS Homebrew）并启用 mise（将 shims 目录加入用户 PATH）。
 // 改动前先备份原 PATH / 配置文件，所有系统操作均通过 Sys 接口完成。
 import { posix, win32 } from "node:path";
+import { detectConflictingManagers } from "./common.ts";
 import type { Platform, Sys, UserEnvKind } from "./sys.ts";
 
 function joinFor(platform: Platform, ...parts: string[]): string {
@@ -124,17 +125,6 @@ export function resolveMiseShimsDir(sys: Sys): string {
     return joinFor("windows", localAppData, "mise", "shims");
   }
   return joinFor(sys.platform, sys.homeDir, ".local", "share", "mise", "shims");
-}
-
-function detectConflictingManagers(pathValue: string | undefined): string[] {
-  if (!pathValue) return [];
-  const lower = pathValue.replace(/\\/g, "/").toLowerCase();
-  const found: string[] = [];
-  if (lower.includes("/nvm4w/") || lower.includes("/.nvm/") || lower.includes("/nvm/")) found.push("nvm");
-  if (lower.includes("/fnm/") || lower.includes("/.fnm/")) found.push("fnm");
-  if (lower.includes("/volta/") || lower.includes("/.volta/")) found.push("Volta");
-  if (lower.includes("/pyenv/") || lower.includes("/.pyenv/")) found.push("pyenv");
-  return found;
 }
 
 /** 检测本机依赖状态（只读，不改动电脑） */
@@ -278,6 +268,7 @@ export async function executeDepsPlan(
     ? { HTTPS_PROXY: options.proxyUrl, https_proxy: options.proxyUrl }
     : undefined;
   const stamp = makeBackupStamp(options.now);
+  let miseInstallFailed = false;
 
   for (const action of plan.actions) {
     options.onProgress?.(`正在执行：${action.label}（${action.detail}）…`);
@@ -323,6 +314,7 @@ export async function executeDepsPlan(
             });
 
       if (res.exitCode !== 0) {
+        if (!isGh) miseInstallFailed = true;
         results.push({
           action,
           status: "failed",
@@ -335,6 +327,10 @@ export async function executeDepsPlan(
     }
 
     if (action.kind === "enable-mise-shims") {
+      if (miseInstallFailed) {
+        results.push({ action, status: "skipped", error: "mise 没装成功，没有修改 PATH" });
+        continue;
+      }
       const shimsDir = action.shimsDir ?? resolveMiseShimsDir(sys);
       if (plan.platform === "windows") {
         // 写入前重新读一次（不展开 %变量%，并读出注册表类型），其他条目原样保留
@@ -438,21 +434,25 @@ export function formatDepsPlan(plan: DepsPlan): string {
 }
 
 /** 格式化依赖准备的执行结果 */
-export function formatDepsExecutionResult(execResult: DepsExecutionResult): string {
+export function formatDepsExecutionResult(
+  execResult: DepsExecutionResult,
+  options: { newTerminalHint?: boolean } = {},
+): string {
   const lines: string[] = [];
   for (const r of execResult.results) {
     if (r.status === "done") {
       lines.push(`  ✓ ${r.action.label}`);
       if (r.backupPath) lines.push(`      原配置已备份到：${r.backupPath}`);
     } else if (r.status === "skipped") {
-      lines.push(`  — ${r.action.label}（已存在，跳过）`);
+      // 有 error 表示是因为前一步失败才跳过的，不是「已经设好了」
+      lines.push(r.error ? `  — ${r.action.label}：没有执行（${r.error}）` : `  — ${r.action.label}（已存在，跳过）`);
     } else {
       lines.push(`  ✗ ${r.action.label}：${r.error ?? "失败"}`);
       if (r.backupPath) lines.push(`      原配置已备份到：${r.backupPath}`);
     }
   }
 
-  if (execResult.needNewTerminal) {
+  if (execResult.needNewTerminal && options.newTerminalHint !== false) {
     lines.push("");
     lines.push("⚠ 已更新安装或环境路径，请打开一个新的终端窗口使新命令生效。");
   }

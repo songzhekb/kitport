@@ -224,4 +224,46 @@ describe("executeDepsPlan", () => {
     const updated = await sys.readFile("/Users/alice/.zshrc");
     expect(updated).toContain('export PATH="/Users/alice/.local/share/mise/shims:$PATH" # added by kitport');
   });
+
+  test("install-mise 失败时跳过 enable-mise-shims，不修改用户 PATH 也不生成备份", async () => {
+    const sys = createFakeSys({
+      platform: "windows",
+      homeDir: "C:\\Users\\alice",
+      env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
+      registry: { [`${WINDOWS_USER_ENV_KEY}\\Path`]: "C:\\Users\\alice\\bin" },
+      userEnvKinds: { Path: "ExpandString" },
+      commands: (cmd, args) => {
+        if (cmd === "winget" && args[0] === "--version") return { exitCode: 0, stdout: "v1.9.0\n", stderr: "" };
+        if (cmd === "winget" && args[0] === "install" && args.includes("jdx.mise")) {
+          return { exitCode: 1, stdout: "", stderr: "network error" };
+        }
+        return { exitCode: -1, stdout: "", stderr: "", notFound: true };
+      },
+    });
+
+    const state = await detectDepsState(sys);
+    const plan = planDeps(state, { needMise: true, needGh: false }, sys.homeDir);
+    const execResult = await executeDepsPlan(plan, sys);
+    expect(execResult.ok).toBe(false);
+    expect(execResult.results.map((r) => [r.action.kind, r.status])).toEqual([
+      ["install-mise", "failed"],
+      ["enable-mise-shims", "skipped"],
+    ]);
+    expect(sys.userEnvWrites).toEqual([]);
+
+    // 输出要说明 PATH 没改，不能显示成「已存在，跳过」
+    const text = formatDepsExecutionResult(execResult);
+    expect(text).toContain("没有执行（mise 没装成功，没有修改 PATH）");
+    expect(text).not.toContain("已存在，跳过");
+  });
+
+  test("newTerminalHint: false 时不显示「打开新终端」提示", () => {
+    const result = {
+      ok: true,
+      needNewTerminal: true,
+      results: [{ action: { kind: "install-gh" as const, label: "安装 GitHub CLI (gh)", detail: "" }, status: "done" as const }],
+    };
+    expect(formatDepsExecutionResult(result)).toContain("请打开一个新的终端窗口");
+    expect(formatDepsExecutionResult(result, { newTerminalHint: false })).not.toContain("新的终端窗口");
+  });
 });

@@ -18,6 +18,7 @@ import {
   planApply,
   planDeps,
   scanMachine,
+  type DepsPlan,
   type GitHubCheckResult,
   type ManifestReader,
   type ResolvedManifest,
@@ -62,39 +63,100 @@ const defaultIO: CliIO = {
   isInteractive: () => process.stdin.isTTY === true,
 };
 
+interface NetCheckMemo {
+  checked: boolean;
+  failure?: GitHubCheckResult;
+  proxyUrl?: string;
+}
+
+async function ensureGitHubReachable(
+  sys: Sys,
+  memo: NetCheckMemo,
+  includeGhcr: boolean,
+): Promise<boolean> {
+  if (!memo.checked) {
+    memo.checked = true;
+    const net = await checkGitHub(sys, { includeGhcr });
+    if (net.proxy.url) memo.proxyUrl = net.proxy.url;
+    if (!net.ok) memo.failure = net;
+  }
+  return !memo.failure;
+}
+
 async function loadManifestForCli(
   target: string,
   retryCommand: string,
   sys: Sys,
   io: CliIO,
+  memo: NetCheckMemo = { checked: false },
 ): Promise<{ resolved?: ResolvedManifest; proxyUrl?: string }> {
-  const proxy = await detectProxy(sys);
-  const baseReader = createManifestReader(sys, { proxyUrl: proxy.url });
+  if (memo.proxyUrl === undefined) {
+    const proxy = await detectProxy(sys);
+    memo.proxyUrl = proxy.url;
+  }
+  const baseReader = createManifestReader(sys, { proxyUrl: memo.proxyUrl });
 
   // 第一次要读 GitHub 上的清单时（入口清单，或本地清单 extends 的 GitHub 清单）先检查连通性，不通即停
-  let netFailure: GitHubCheckResult | undefined;
-  let netChecked = false;
   const reader: ManifestReader = async (ref, from) => {
     const needsGitHub = isGitHubRef(ref) || (from !== undefined && isGitHubRef(from));
-    if (needsGitHub && !netChecked) {
-      netChecked = true;
-      const net = await checkGitHub(sys);
-      if (!net.ok) netFailure = net;
+    if (needsGitHub && !(await ensureGitHubReachable(sys, memo, false))) {
+      throw new Error("无法访问 GitHub");
     }
-    if (needsGitHub && netFailure) throw new Error("无法访问 GitHub");
     return baseReader(ref, from);
   };
 
   const loaded = await loadManifest(target, reader);
-  if (netFailure) {
-    io.err(formatGitHubCheckResult(netFailure, retryCommand));
+  if (memo.failure) {
+    io.err(formatGitHubCheckResult(memo.failure, retryCommand));
     return {};
   }
   if (!loaded.resolved) {
     for (const e of loaded.errors) io.err(formatError(e));
     return {};
   }
-  return { resolved: loaded.resolved, proxyUrl: proxy.url };
+  return { resolved: loaded.resolved, proxyUrl: memo.proxyUrl };
+}
+
+async function runDepsPlanWithConfirm(
+  depsPlan: DepsPlan,
+  target: string,
+  yes: boolean,
+  proxyUrl: string | undefined,
+  sys: Sys,
+  io: CliIO,
+  /** 调用方会自己给出「打开新终端」的下一步时传 false，避免重复提示 */
+  newTerminalHint = true,
+): Promise<"done" | "cancelled" | "failed"> {
+  if (depsPlan.blocker) {
+    io.err(formatDepsPlan(depsPlan));
+    return "failed";
+  }
+  if (depsPlan.actions.length === 0) {
+    io.out(formatDepsPlan(depsPlan));
+    return "done";
+  }
+
+  io.out(formatDepsPlan(depsPlan));
+  if (!yes) {
+    // 脚本或 CI 里没法提问：明确报错，不要静默取消后返回 0（调用方会以为已经准备好了）
+    if (io.isInteractive && !io.isInteractive()) {
+      io.err(`当前不是交互终端，无法确认上面的改动。确认无误后请加 --yes 重新运行：\n  kp apply ${target} --yes`);
+      return "failed";
+    }
+    const confirmFn = io.confirm ?? defaultConfirm;
+    const confirmed = await confirmFn("\n继续？[Y/n] ");
+    if (!confirmed) {
+      io.out("已取消，本机没有做任何改动。");
+      return "cancelled";
+    }
+  }
+
+  const execResult = await executeDepsPlan(depsPlan, sys, {
+    proxyUrl,
+    onProgress: (msg) => io.err(msg),
+  });
+  io.out(formatDepsExecutionResult(execResult, { newTerminalHint }));
+  return execResult.ok ? "done" : "failed";
 }
 
 async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number> {
@@ -127,7 +189,41 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
   }
 
   const retryCommand = dryRun ? `kp apply ${target} --dry-run` : `kp apply ${target}`;
-  const { resolved, proxyUrl } = await loadManifestForCli(target, retryCommand, sys, io);
+  const memo: NetCheckMemo = { checked: false };
+
+  // 新电脑运行 kp apply github:... 时，还没装 gh 就无法读远程清单：先检查网络并按需安装 gh
+  if (!dryRun && isGitHubRef(target)) {
+    if (!(await ensureGitHubReachable(sys, memo, sys.platform === "macos"))) {
+      io.err(formatGitHubCheckResult(memo.failure!, retryCommand));
+      return 1;
+    }
+    const preState = await detectDepsState(sys);
+    if (!preState.ghInstalled) {
+      const ghPlan = planDeps(
+        preState,
+        { needMise: false, needGh: true, needBrew: sys.platform === "macos" },
+        sys.homeDir,
+      );
+      const preOutcome = await runDepsPlanWithConfirm(ghPlan, target, yes, memo.proxyUrl, sys, io, false);
+      if (preOutcome === "cancelled") return 0;
+      if (preOutcome === "failed") return 1;
+      // 刚装好的 gh 在当前进程里还找不到（PATH 不会自动刷新），而且还没登录，读不了私有仓库。
+      // 先停在这里告诉用户下一步；第二次运行读到清单后，再一次性确认 mise 等其余改动
+      io.out(
+        [
+          "",
+          "还差一步才能读取 GitHub 上的清单：",
+          "  1. 打开一个新终端（刚装的 gh 在新终端里才能用）",
+          "  2. 运行 gh auth login 登录 GitHub",
+          `  3. 重新运行 kp apply ${target}`,
+        ].join("\n"),
+      );
+      // 还没按清单准备完，返回 1，脚本不会误以为已经完成
+      return 1;
+    }
+  }
+
+  const { resolved, proxyUrl } = await loadManifestForCli(target, retryCommand, sys, io, memo);
   if (!resolved) return 1;
 
   if (dryRun) {
@@ -146,35 +242,19 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
   const needBrew = sys.platform === "macos" && (Object.keys(resolved.packages).length > 0 || needMise);
   const depsPlan = planDeps(depsState, { needMise, needGh: true, needBrew }, sys.homeDir);
 
-  if (depsPlan.blocker) {
-    io.err(formatDepsPlan(depsPlan));
-    return 1;
+  const needsNetworkInstall = depsPlan.actions.some(
+    (a) => a.kind === "install-brew" || a.kind === "install-gh" || a.kind === "install-mise",
+  );
+  if (needsNetworkInstall) {
+    if (!(await ensureGitHubReachable(sys, memo, sys.platform === "macos"))) {
+      io.err(formatGitHubCheckResult(memo.failure!, retryCommand));
+      return 1;
+    }
   }
 
-  if (depsPlan.actions.length > 0) {
-    io.out(formatDepsPlan(depsPlan));
-    if (!yes) {
-      // 脚本或 CI 里没法提问：明确报错，不要静默取消后返回 0（调用方会以为已经准备好了）
-      if (io.isInteractive && !io.isInteractive()) {
-        io.err(`当前不是交互终端，无法确认上面的改动。确认无误后请加 --yes 重新运行：\n  kp apply ${target} --yes`);
-        return 1;
-      }
-      const confirmFn = io.confirm ?? defaultConfirm;
-      const confirmed = await confirmFn("\n继续？[Y/n] ");
-      if (!confirmed) {
-        io.out("已取消，本机没有做任何改动。");
-        return 0;
-      }
-    }
-    const execResult = await executeDepsPlan(depsPlan, sys, {
-      proxyUrl,
-      onProgress: (msg) => io.err(msg),
-    });
-    io.out(formatDepsExecutionResult(execResult));
-    if (!execResult.ok) return 1;
-  } else {
-    io.out(formatDepsPlan(depsPlan));
-  }
+  const outcome = await runDepsPlanWithConfirm(depsPlan, target, yes, proxyUrl, sys, io);
+  if (outcome === "cancelled") return 0;
+  if (outcome === "failed") return 1;
 
   io.out(`\n依赖准备已完成。安装清单中软件与运行环境的功能将在下一步接入；现在可运行 kp apply ${target} --dry-run 预览计划。`);
   return 0;

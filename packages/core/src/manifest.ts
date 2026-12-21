@@ -144,20 +144,23 @@ export function parseManifest(text: string, source: string): ParseResult {
             continue;
           }
           const spec: PackageSpec = {};
-          let unknownField = false;
+          let fieldError = false;
+          const isNullScalar = isScalar(p.value) && p.value.value === null;
           const inner = mapOf(p.value, path);
+          if (!inner && !isNullScalar) continue;
           for (const f of inner?.items ?? []) {
             const field = keyOf(f);
             if (!PACKAGE_KEYS.includes(field)) {
               fail(f, `${path}.${field}`, `不认识的字段「${field}」${suggest(field, PACKAGE_KEYS)}`);
-              unknownField = true;
+              fieldError = true;
               continue;
             }
             const v = stringValue(f.value, `${path}.${field}`, field);
             if (v !== undefined) spec[field as keyof PackageSpec] = v;
+            else fieldError = true;
           }
           if (spec.brew && spec.cask) fail(p, path, "brew 和 cask 只能写一个（命令行软件用 brew，图形界面软件用 cask）");
-          else if (!unknownField && !spec.winget && !spec.brew && !spec.cask) fail(p, path, "至少要写一种安装方式：winget、brew 或 cask");
+          else if (!fieldError && !spec.winget && !spec.brew && !spec.cask) fail(p, path, "至少要写一种安装方式：winget、brew 或 cask");
           else manifest.packages[id] = spec;
         }
         break;

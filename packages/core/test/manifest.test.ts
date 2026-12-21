@@ -6,7 +6,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join, posix } from "node:path";
-import { formatError, loadManifest, type ManifestReader } from "../src/index.ts";
+import { formatError, loadManifest, parseManifest, type ManifestReader } from "../src/index.ts";
 
 const ROOT = join(import.meta.dir, "fixtures", "manifest");
 
@@ -101,5 +101,17 @@ describe("formatError", () => {
         message: "读取「input.yaml」失败：文件不存在",
       }),
     ).toBe("input.yaml  读取「input.yaml」失败：文件不存在");
+  });
+});
+
+describe("packages 非法值不触发二次报错", () => {
+  test("packages.<id> 为标量或字段类型错误时只报一条对应错误", () => {
+    const res1 = parseManifest('schema_version: 1\npackages:\n  zed: "ZedIndustries.Zed"\n', "input.yaml");
+    expect(res1.errors).toHaveLength(1);
+    expect(res1.errors[0]?.path).toBe("packages.zed");
+
+    const res2 = parseManifest("schema_version: 1\npackages:\n  zed: { winget: 123 }\n", "input.yaml");
+    expect(res2.errors).toHaveLength(1);
+    expect(res2.errors[0]?.path).toBe("packages.zed.winget");
   });
 });

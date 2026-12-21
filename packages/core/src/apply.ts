@@ -1,7 +1,6 @@
 // 对比清单与本机状态，生成安装计划（纯逻辑，不改动电脑）。
-import { basename } from "node:path";
+import { lookupMiseEntries, platformLabel, shortSource } from "./common.ts";
 import type { ResolvedManifest } from "./manifest.ts";
-import { isGitHubRef } from "./manifest-reader.ts";
 import type { InstalledMiseEntry, MachineState } from "./scan.ts";
 import type { Platform } from "./sys.ts";
 
@@ -61,15 +60,6 @@ export function versionMatches(wanted: string, entry: InstalledMiseEntry): boole
   if (entry.requestedVersion === wanted) return true;
   if (entry.version === wanted) return true;
   return entry.version.startsWith(`${wanted}.`) || entry.version.startsWith(`${wanted}-`);
-}
-
-function lookupMiseEntries(tools: Record<string, InstalledMiseEntry[]>, name: string): InstalledMiseEntry[] {
-  if (tools[name]) return tools[name]!;
-  const lower = name.toLowerCase();
-  for (const [k, v] of Object.entries(tools)) {
-    if (k.toLowerCase() === lower) return v;
-  }
-  return [];
 }
 
 /** 对比合并后的清单与本机扫描状态，生成安装计划 */
@@ -180,17 +170,6 @@ export function planApply(manifest: ResolvedManifest, state: MachineState): Appl
     tools,
     warnings: state.warnings ?? [],
   };
-}
-
-function shortSource(source: string): string {
-  if (isGitHubRef(source)) return source;
-  return basename(source);
-}
-
-function platformLabel(platform: Platform): string {
-  if (platform === "windows") return "Windows";
-  if (platform === "macos") return "macOS";
-  return "Linux";
 }
 
 /** 把安装计划整理成面向用户的中文输出 */
