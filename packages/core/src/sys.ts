@@ -2,8 +2,8 @@
 // 核心逻辑只通过 Sys 接口访问系统：
 //   - 运行时用 createRealSys()（Bun / Node 专有 API 只出现在本文件，方便以后换成 Go）
 //   - 测试时用 createFakeSys()，无需真实软件或网络即可测试
-import { access, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { access, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { dirname } from "node:path";
 
 export type Platform = "windows" | "macos" | "linux";
@@ -48,6 +48,7 @@ export type RegistryValue = string | number;
 export interface Sys {
   readonly platform: Platform;
   readonly homeDir: string;
+  readonly tempDir: string;
   /** 读取环境变量（Windows 上不区分大小写） */
   env(name: string): string | undefined;
   /** 运行外部命令；命令不存在或超时不会抛异常，而是通过结果字段标明 */
@@ -55,6 +56,8 @@ export interface Sys {
   readFile(path: string): Promise<string>;
   /** 写入文本文件，父目录不存在时自动创建 */
   writeFile(path: string, content: string): Promise<void>;
+  /** 删除文件；文件不存在时不报错 */
+  removeFile(path: string): Promise<void>;
   exists(path: string): Promise<boolean>;
   readDir(path: string): Promise<string[]>;
   /** 读取 Windows 注册表单个键值；键/值不存在或非 Windows 时返回 undefined */
@@ -132,6 +135,7 @@ export function classifyHttpError(err: unknown): { kind: HttpErrorKind; message:
 export function createRealSys(): Sys {
   const platform = detectPlatform();
   const home = homedir();
+  const temp = tmpdir();
 
   const env = (name: string): string | undefined => {
     if (platform !== "windows") return process.env[name];
@@ -244,12 +248,16 @@ export function createRealSys(): Sys {
   return {
     platform,
     homeDir: home,
+    tempDir: temp,
     env,
     exec,
     readFile: (path) => readFile(path, "utf8"),
     writeFile: async (path, content) => {
       await mkdir(dirname(path), { recursive: true });
       await writeFile(path, content, "utf8");
+    },
+    removeFile: async (path) => {
+      await rm(path, { force: true });
     },
     exists: async (path) => {
       try {

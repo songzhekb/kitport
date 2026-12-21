@@ -1,0 +1,104 @@
+// 清单读取器：支持本地文件路径和 github:<owner>/<repo>[/<路径>]（通过 gh CLI 读取）。
+// 所有系统访问都通过 Sys 接口完成，方便单元测试。
+import { dirname, posix, resolve } from "node:path";
+import type { ManifestReader } from "./manifest.ts";
+import type { Sys } from "./sys.ts";
+
+export const DEFAULT_GITHUB_MANIFEST_PATH = "kit.yaml";
+
+export interface GitHubManifestRef {
+  owner: string;
+  repo: string;
+  path: string;
+}
+
+export function isGitHubRef(ref: string): boolean {
+  return ref.startsWith("github:");
+}
+
+/**
+ * 解析 `github:<owner>/<repo>[/<路径>]`：
+ * - `github:acme/team-env` → `{ owner: "acme", repo: "team-env", path: "kit.yaml" }`
+ * - `github:acme/team-env/team.kit.yaml` → `{ owner: "acme", repo: "team-env", path: "team.kit.yaml" }`
+ */
+export function parseGitHubRef(ref: string): GitHubManifestRef | undefined {
+  if (!isGitHubRef(ref)) return undefined;
+  const rest = ref.slice("github:".length);
+  const parts = rest.split("/");
+  if (parts.length < 2) return undefined;
+  const [owner, repo, ...pathParts] = parts;
+  if (!owner || !repo) return undefined;
+  const rawPath = pathParts.join("/").replace(/^\/+|\/+$/g, "");
+  const normalizedPath = rawPath ? posix.normalize(rawPath) : DEFAULT_GITHUB_MANIFEST_PATH;
+  if (normalizedPath === "." || normalizedPath === ".." || normalizedPath.startsWith("../")) return undefined;
+  return { owner, repo, path: normalizedPath };
+}
+
+function formatGitHubSource(parsed: GitHubManifestRef): string {
+  return `github:${parsed.owner}/${parsed.repo}/${parsed.path}`;
+}
+
+export interface CreateManifestReaderOptions {
+  /** 解析相对入口路径的基准目录（默认 process.cwd()） */
+  cwd?: string;
+  /** 传递给 gh 子进程的代理地址（如检测到 Windows 系统代理） */
+  proxyUrl?: string;
+}
+
+export function createManifestReader(sys: Sys, options: CreateManifestReaderOptions = {}): ManifestReader {
+  const cwd = options.cwd ?? process.cwd();
+  const proxyEnv = options.proxyUrl
+    ? { HTTPS_PROXY: options.proxyUrl, https_proxy: options.proxyUrl }
+    : undefined;
+
+  const readGitHub = async (parsed: GitHubManifestRef): Promise<{ text: string; source: string }> => {
+    const apiPath = `repos/${parsed.owner}/${parsed.repo}/contents/${parsed.path}`;
+    const res = await sys.exec("gh", ["api", "-H", "Accept: application/vnd.github.raw+json", apiPath], {
+      env: proxyEnv,
+      timeoutMs: 15000,
+    });
+    if (res.notFound) {
+      throw new Error("未安装 GitHub CLI（gh），无法读取 GitHub 上的清单（请先安装 gh 并运行 gh auth login）");
+    }
+    if (res.timedOut) {
+      throw new Error("读取 GitHub 清单超时，请检查网络或代理设置");
+    }
+    if (res.exitCode !== 0) {
+      const err = res.stderr.trim();
+      if (/not logged|auth login|401|bad credentials/i.test(err)) {
+        throw new Error("尚未登录 GitHub，请先运行 gh auth login");
+      }
+      if (/404|not found/i.test(err)) {
+        throw new Error(`在仓库 ${parsed.owner}/${parsed.repo} 中找不到 ${parsed.path}（或当前账号没有访问权限）`);
+      }
+      throw new Error(err || `gh api 退出码 ${res.exitCode}`);
+    }
+    return { text: res.stdout, source: formatGitHubSource(parsed) };
+  };
+
+  return async (ref: string, from?: string): Promise<{ text: string; source: string }> => {
+    if (isGitHubRef(ref)) {
+      const parsed = parseGitHubRef(ref);
+      if (!parsed) throw new Error(`无效的 GitHub 清单地址：${ref}`);
+      return readGitHub(parsed);
+    }
+
+    // 在 GitHub 清单里写相对路径 extends（如 ./base.kit.yaml），解析到同一个仓库内
+    if (from && isGitHubRef(from)) {
+      const base = parseGitHubRef(from);
+      if (!base) throw new Error(`无法解析父清单地址：${from}`);
+      const joined = posix.normalize(posix.join(posix.dirname(base.path), ref));
+      if (joined === ".." || joined.startsWith("../")) {
+        throw new Error(`相对路径超出了仓库根目录：${ref}`);
+      }
+      return readGitHub({ owner: base.owner, repo: base.repo, path: joined });
+    }
+
+    const resolvedPath = from ? resolve(dirname(from), ref) : resolve(cwd, ref);
+    if (!(await sys.exists(resolvedPath))) {
+      throw new Error(`文件不存在：${resolvedPath}`);
+    }
+    const text = await sys.readFile(resolvedPath);
+    return { text, source: resolvedPath };
+  };
+}

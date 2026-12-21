@@ -8,6 +8,7 @@ export type HttpHandler = (url: string, options: HttpOptions) => HttpResponse | 
 export interface FakeSysOptions {
   platform?: Platform;
   homeDir?: string;
+  tempDir?: string;
   env?: Record<string, string>;
   files?: Record<string, string>;
   /** 键格式：`${keyPath}\\${valueName}`，大小写不敏感 */
@@ -54,6 +55,7 @@ function registryKey(keyPath: string, valueName: string): string {
 export function createFakeSys(options: FakeSysOptions = {}): FakeSys {
   const platform: Platform = options.platform ?? "windows";
   const homeDir = options.homeDir ?? (platform === "windows" ? "C:\\Users\\test" : "/Users/test");
+  const tempDir = options.tempDir ?? (platform === "windows" ? "C:\\Temp" : "/tmp");
   const envMap = new Map<string, string>(Object.entries(options.env ?? {}));
   const files = new Map<string, string>();
   for (const [k, v] of Object.entries(options.files ?? {})) {
@@ -111,6 +113,10 @@ export function createFakeSys(options: FakeSysOptions = {}): FakeSys {
     files.set(normalizePath(path), content);
   };
 
+  const removeFile = async (path: string): Promise<void> => {
+    files.delete(normalizePath(path));
+  };
+
   const exists = async (path: string): Promise<boolean> => {
     const target = normalizePath(path);
     if (files.has(target)) return true;
@@ -158,6 +164,7 @@ export function createFakeSys(options: FakeSysOptions = {}): FakeSys {
   return {
     platform,
     homeDir,
+    tempDir,
     files,
     execCalls,
     httpCalls,
@@ -165,6 +172,7 @@ export function createFakeSys(options: FakeSysOptions = {}): FakeSys {
     exec,
     readFile,
     writeFile,
+    removeFile,
     exists,
     readDir,
     readRegistryValue,
