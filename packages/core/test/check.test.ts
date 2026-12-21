@@ -363,6 +363,37 @@ describe("formatCheckReport 分组与合并修复步骤", () => {
     );
     expect(text.toLowerCase()).not.toContain("mise");
   });
+
+  test("kitport 已装清单版本但当前生效的是 kitport 的另一个版本时，提示运行 kp apply 切换", async () => {
+    const sys = createFakeSys({
+      platform: "windows",
+      commands: (cmd, args) => {
+        if (cmd === "node" && args[0] === "-v") return { exitCode: 0, stdout: "v20.10.0\n", stderr: "" };
+        if (cmd === "where" && args[0] === "node") {
+          return { exitCode: 0, stdout: "C:\\Users\\test\\AppData\\Local\\mise\\shims\\node.exe\r\n", stderr: "" };
+        }
+        return { exitCode: -1, stdout: "", stderr: "", notFound: true };
+      },
+    });
+    const report = await checkMachine(
+      { sources: ["team.kit.yaml"], packages: {}, runtimes: { node: { versions: ["22.11.0"], from: "team.kit.yaml" } }, tools: {} },
+      sys,
+      {
+        ...EMPTY_STATE,
+        miseInstalled: true,
+        miseTools: {
+          node: [
+            { version: "22.11.0", installed: true, active: false },
+            { version: "20.10.0", installed: true, active: true },
+          ],
+        },
+      },
+    );
+    expect(report.ok).toBe(false);
+    const text = formatCheckReport(report, { manifestRef: "team.kit.yaml" });
+    expect(text).toContain("  node   要求 22.11.0，实际 20.10.0（kitport 装的）");
+    expect(text).toContain("  1. 运行 kp apply team.kit.yaml 切换默认版本到 node 22.11.0。");
+  });
 });
 
 const EMPTY_STATE = {

@@ -56,7 +56,6 @@ export interface RuntimeCheckItem {
   /** 多版本并存时，mise 中缺失的其余版本 */
   missingExtraVersions: string[];
   reason?: string;
-  fixHint?: string;
   /** ok 为 true 但需要注意（如不是 mise 管理的）；不影响退出码 */
   warning?: string;
   from: string;
@@ -73,7 +72,6 @@ export interface ToolCheckItem {
   origin?: ExecutableOrigin;
   miseHasWanted: boolean;
   reason?: string;
-  fixHint?: string;
   /** ok 为 true 但需要注意（如不是 mise 管理的）；不影响退出码 */
   warning?: string;
   from: string;
@@ -254,12 +252,9 @@ async function probeCommand(sys: Sys, spec: CommandProbeSpec, defaultTimeoutMs: 
   return { found: true, version, altVersions: spec.altVersions?.(combined) ?? [], origin };
 }
 
-function timeoutReason(spec: CommandProbeSpec, defaultTimeoutMs: number): { reason: string; fixHint: string } {
+function timeoutReason(spec: CommandProbeSpec, defaultTimeoutMs: number): string {
   const seconds = Math.round((spec.timeoutMs ?? defaultTimeoutMs) / 1000);
-  return {
-    reason: `运行 ${spec.command} ${spec.args.join(" ")} 超过 ${seconds} 秒没有结果`,
-    fixHint: "第一次运行有些工具会比较慢，请稍后重新运行 kp check。",
-  };
+  return `运行 ${spec.command} ${spec.args.join(" ")} 超过 ${seconds} 秒没有结果`;
 }
 
 /** 版本一致但不是 mise 提供的：不算失败，但换电脑时不会同步 */
@@ -267,17 +262,6 @@ function notMiseWarning(origin: ExecutableOrigin | undefined): string | undefine
   if (!origin || origin.kind === "mise") return undefined;
   const fromLabel = origin.kind === "other" ? origin.path : `${origin.label}（${origin.path}）`;
   return `版本一致，但来自 ${fromLabel}，不是 kitport 装的；团队以后升级版本时，它不会跟着更新。`;
-}
-
-function buildOriginHint(origin: ExecutableOrigin | undefined, miseHasWanted: boolean, wantedDesc: string): string {
-  if (origin && origin.kind !== "mise") {
-    const fromLabel = origin.kind === "other" ? origin.path : `${origin.label}（${origin.path}）`;
-    if (miseHasWanted) {
-      return `mise 已安装 ${wantedDesc}，但 PATH 中 ${fromLabel} 排在前面（或 mise 未在当前终端激活）。请调整 PATH 顺序或重新激活 mise 后打开新终端。`;
-    }
-    return `当前执行的是来自 ${fromLabel} 的版本，不是 mise 管理的。请运行 kp apply 安装并激活 mise。`;
-  }
-  return `请运行 kp apply 安装 ${wantedDesc}，完成后打开新终端再试。`;
 }
 
 /** 检查本机实际环境是否与清单一致（只读，不改动电脑） */
@@ -310,8 +294,7 @@ export async function checkMachine(
             failure: allInMise ? undefined : "missing",
             miseHasDefault,
             missingExtraVersions,
-            reason: allInMise ? undefined : "mise 中未安装清单要求的版本",
-            fixHint: allInMise ? undefined : `请运行 kp apply 安装 ${name} ${entry.versions.join(", ")}`,
+            reason: allInMise ? undefined : "未安装清单要求的版本",
             from: entry.from,
           };
         }
@@ -326,7 +309,7 @@ export async function checkMachine(
             origin: probe.origin,
             miseHasDefault,
             missingExtraVersions,
-            ...timeoutReason(spec, RUNTIME_PROBE_TIMEOUT_MS),
+            reason: timeoutReason(spec, RUNTIME_PROBE_TIMEOUT_MS),
             displayName: name,
             failure: "timeout",
             from: entry.from,
@@ -344,9 +327,6 @@ export async function checkMachine(
             reason: `未找到命令 ${spec.command}`,
             displayName: name,
             failure: miseHasDefault ? "not-found" : "missing",
-            fixHint: miseHasDefault
-              ? `mise 已安装 ${defaultWanted}，但当前终端找不到 ${spec.command}（mise 可能未激活）。请激活 mise 并打开新终端。`
-              : `请运行 kp apply 安装 ${name} ${entry.versions.join(", ")}`,
             from: entry.from,
           };
         }
@@ -371,7 +351,6 @@ export async function checkMachine(
             reason: `实际版本为 ${probe.version}${originDesc}（清单要求 ${defaultWanted}）`,
             displayName: name,
             failure: "mismatch",
-            fixHint: buildOriginHint(probe.origin, miseHasDefault, `${name} ${defaultWanted}`),
             from: entry.from,
           };
         }
@@ -389,7 +368,6 @@ export async function checkMachine(
             reason: `默认版本一致（${probe.version}），但缺少并存版本：${missingExtraVersions.join(", ")}`,
             displayName: name,
             failure: "missing-extra",
-            fixHint: `请运行 kp apply 补装 ${name} ${missingExtraVersions.join(", ")}`,
             from: entry.from,
           };
         }
@@ -425,8 +403,7 @@ export async function checkMachine(
             displayName: name,
             failure: miseHasWanted ? undefined : "missing",
             miseHasWanted,
-            reason: miseHasWanted ? undefined : "mise 中未安装清单要求的版本",
-            fixHint: miseHasWanted ? undefined : `请运行 kp apply 安装 ${name}@${entry.version}`,
+            reason: miseHasWanted ? undefined : "未安装清单要求的版本",
             from: entry.from,
           };
         }
@@ -440,7 +417,7 @@ export async function checkMachine(
             ok: false,
             origin: probe.origin,
             miseHasWanted,
-            ...timeoutReason(spec, TOOL_PROBE_TIMEOUT_MS),
+            reason: timeoutReason(spec, TOOL_PROBE_TIMEOUT_MS),
             displayName: spec.command,
             failure: "timeout",
             from: entry.from,
@@ -457,9 +434,6 @@ export async function checkMachine(
             reason: `未找到命令 ${spec.command}`,
             displayName: spec.command,
             failure: miseHasWanted ? "not-found" : "missing",
-            fixHint: miseHasWanted
-              ? `mise 已安装 ${name}@${entry.version}，但当前终端找不到 ${spec.command}（mise 可能未激活）。`
-              : `请运行 kp apply 安装 ${name}@${entry.version}`,
             from: entry.from,
           };
         }
@@ -483,7 +457,6 @@ export async function checkMachine(
             reason: `实际版本为 ${probe.version}${originDesc}（清单要求 ${entry.version}）`,
             displayName: spec.command,
             failure: "mismatch",
-            fixHint: buildOriginHint(probe.origin, miseHasWanted, `${name}@${entry.version}`),
             from: entry.from,
           };
         }
@@ -631,6 +604,18 @@ export function formatCheckReport(report: CheckReport, options: FormatCheckOptio
     steps.push(`kitport 已装好 ${notFound.join("、")}，但当前终端找不到。请打开新终端再试；还不行就运行 kp apply ${ref}。`);
   }
 
+  // kitport 里已有清单版本，但当前生效的是 kitport 装的其他版本（或无法确定来源）
+  const toSwitch = failed
+    .filter((i) => {
+      if (i.failure !== "mismatch") return false;
+      if (i.origin && i.origin.kind !== "mise") return false;
+      return i.kind === "runtime" ? (i as RuntimeCheckItem).miseHasDefault : (i as ToolCheckItem).miseHasWanted;
+    })
+    .map((i) => `${i.displayName} ${wantedOf(i)}`);
+  if (toSwitch.length > 0) {
+    steps.push(`运行 kp apply ${ref} 切换默认版本到 ${toSwitch.join("、")}。`);
+  }
+
   // 需要 kp apply 补装的：没装的软件、没装的版本、缺少的并存版本，以及 kitport 里也没有对应版本的不一致项
   const toInstall: string[] = [
     ...missingPkgs.map((p) => p.id),
@@ -682,9 +667,11 @@ export function formatCheckReport(report: CheckReport, options: FormatCheckOptio
       }),
     ];
     lines.push(...padRows(rows));
-    lines.push("");
-    lines.push("  怎么修：");
-    steps.forEach((step, n) => lines.push(`  ${n + 1}. ${step}`));
+    if (steps.length > 0) {
+      lines.push("");
+      lines.push("  怎么修：");
+      steps.forEach((step, n) => lines.push(`  ${n + 1}. ${step}`));
+    }
   }
 
   // ---- ⚠ 可留意 ----
