@@ -32,12 +32,17 @@ import {
 const HELP = `kitport ${VERSION}
 
 用法：
-  kp init     在这台电脑上建立你的清单（第一次使用）
-  kp sync     按清单安装，或在多台电脑之间保持一致
-
-团队场景：
   kp apply <地址> [--dry-run] [--yes]   按清单准备依赖并安装（加 --dry-run 仅预览）
-  kp check <地址>                       检查本机是否与清单一致`;
+  kp check <地址>                       检查本机是否与清单一致
+
+  <地址> 是本地清单路径，或 github:<owner>/<repo>[/<路径>]
+
+开发中（还不能用）：
+  kp init     在这台电脑上建立你的清单（第一次使用）
+  kp sync     按清单安装，或在多台电脑之间保持一致`;
+
+const NOT_YET = (cmd: string) =>
+  `kp ${cmd} 还在开发中，暂时不能用。\n现在可以用 kp apply <地址> 按清单安装，kp check <地址> 检查本机是否与清单一致。`;
 
 export interface CliIO {
   out: (text: string) => void;
@@ -243,7 +248,9 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
   const [depsState, machine] = await Promise.all([detectDepsState(sys), scanMachine(sys)]);
   const needMise = Object.keys(resolved.runtimes).length > 0 || Object.keys(resolved.tools).length > 0;
   const needBrew = sys.platform === "macos" && (Object.keys(resolved.packages).length > 0 || needMise);
-  const depsPlan = planDeps(depsState, { needMise, needGh: true, needBrew }, sys.homeDir);
+  // 只有清单来自 GitHub（或 extends 了 GitHub 上的清单）时才需要 gh；纯本地清单不因为缺 gh / winget 被拦下
+  const needGh = resolved.sources.some((src) => isGitHubRef(src));
+  const depsPlan = planDeps(depsState, { needMise, needGh, needBrew }, sys.homeDir);
   const plan = planApply(resolved, machine);
   const steps = listInstallSteps(plan);
 
@@ -284,17 +291,25 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
   }
 
   let depsOk = true;
+  let miseUnavailable: string | undefined;
   if (depsPlan.actions.length > 0) {
     const depsResult = await executeDepsPlan(depsPlan, sys, { proxyUrl, onProgress: (msg) => io.err(msg) });
     io.out(formatDepsExecutionResult(depsResult, { newTerminalHint: steps.length === 0 }));
     depsOk = depsResult.ok;
+    if (depsResult.results.some((r) => r.action.kind === "install-mise" && r.status === "failed")) {
+      miseUnavailable = "运行环境管理工具没装成功（见上方），这一项没有安装";
+    }
     // 刚装的 mise、gh 在当前进程里还找不到：刷新 PATH，接下来的安装才能用上
     if (depsResult.needNewTerminal) await sys.refreshPath();
   }
 
   if (steps.length === 0) return depsOk ? 0 : 1;
 
-  const installResult = await executeInstallPlan(plan, sys, { proxyUrl, onProgress: (line) => io.err(line) });
+  const installResult = await executeInstallPlan(plan, sys, {
+    proxyUrl,
+    miseUnavailable,
+    onProgress: (line) => io.err(line),
+  });
   io.out("\n" + formatInstallSummary(installResult, plan, { manifestRef: target }));
   return depsOk && installResult.ok ? 0 : 1;
 }
@@ -348,6 +363,10 @@ export async function runCli(argv: string[], sys: Sys = createRealSys(), io: Cli
       return handleApply(rest, sys, io);
     case "check":
       return handleCheck(rest, sys, io);
+    case "init":
+    case "sync":
+      io.err(NOT_YET(cmd));
+      return 1;
     default:
       io.err(`未知命令：${cmd}\n运行 kp help 查看用法。`);
       return 1;

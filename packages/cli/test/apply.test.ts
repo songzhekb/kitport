@@ -345,6 +345,55 @@ describe("CLI kp apply", () => {
     expect(sys.execCalls.some((c) => c.command === "mise" && c.args.join(" ") === "use --global node@22.11.0")).toBe(true);
   });
 
+  test("mise 没装成功时：软件照装，运行环境说明是 mise 没装成功，不说「打开新终端」", async () => {
+    const filePath = resolve(process.cwd(), "team.kit.yaml");
+    const sys = createFakeSys({
+      platform: "windows",
+      env: { LOCALAPPDATA: "C:\\Users\\test\\AppData\\Local" },
+      http: GITHUB_OK_HTTP,
+      files: { [filePath]: 'schema_version: 1\npackages:\n  zed: { winget: ZedIndustries.Zed }\nruntimes:\n  node: "22.11.0"\n' },
+      commands: async (cmd, args) => {
+        if (cmd === "winget" && args[0] === "export") {
+          await sys.writeFile(args[2]!, JSON.stringify({ Sources: [] }));
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (cmd === "winget" && args.includes("jdx.mise")) return { exitCode: 1, stdout: "", stderr: "网络错误" };
+        if (cmd === "winget" || cmd === "gh") return { exitCode: 0, stdout: "", stderr: "" };
+        return { exitCode: -1, stdout: "", stderr: "", notFound: true };
+      },
+    });
+
+    const { out, io } = captureIO(true);
+    const code = await runCli(["apply", "./team.kit.yaml"], sys, io);
+    expect(code).toBe(1);
+    expect(sys.execCalls.some((c) => c.args.includes("ZedIndustries.Zed"))).toBe(true);
+    const text = out.join("\n");
+    expect(text).toContain("✗ node：运行环境管理工具没装成功（见上方），这一项没有安装");
+    expect(text).not.toContain("如果刚装好");
+  });
+
+  test("纯本地清单不需要 gh：没有 gh、也没有 winget 时不被拦下", async () => {
+    const filePath = resolve(process.cwd(), "team.kit.yaml");
+    const sys = createFakeSys({
+      platform: "windows",
+      env: { LOCALAPPDATA: "C:\\Users\\test\\AppData\\Local" },
+      http: GITHUB_OK_HTTP,
+      registry: { "HKCU\\Environment\\Path": "C:\\Users\\test\\AppData\\Local\\mise\\shims" },
+      files: { [filePath]: 'schema_version: 1\nruntimes:\n  node: "22.11.0"\n' },
+      commands: (cmd, args) => {
+        if (cmd === "mise" && args[0] === "ls") return { exitCode: 0, stdout: "{}", stderr: "" };
+        if (cmd === "mise") return { exitCode: 0, stdout: "", stderr: "" };
+        return { exitCode: -1, stdout: "", stderr: "", notFound: true }; // 没有 gh、winget
+      },
+    });
+    const { out, err, io } = captureIO(true);
+    const code = await runCli(["apply", "./team.kit.yaml"], sys, io);
+    expect(code).toBe(0);
+    expect(err.join("\n")).not.toContain("未检测到 winget");
+    expect(sys.execCalls.some((c) => c.args.includes("GitHub.cli"))).toBe(false);
+    expect(out.join("\n")).toContain("✓ 完成：1 项全部装好");
+  });
+
   test("本地清单 --dry-run 输出安装计划并返回 0", async () => {
     const filePath = resolve(process.cwd(), "team.kit.yaml");
     const sys = createFakeSys({

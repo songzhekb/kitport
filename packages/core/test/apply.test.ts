@@ -337,8 +337,10 @@ describe("默认版本是否在全局生效", () => {
     expect(plan.runtimes[0]).toMatchObject({ status: "mismatch", defaultFix: "set", missing: [] });
     expect(plan.tools[0]).toMatchObject({ status: "mismatch", defaultFix: "set" });
     const text = formatApplyPlan(plan);
-    expect(text).toContain("node 22.11.0  版本不同（本机：22.11.0，需设为默认版本）");
-    expect(text).toContain("npm:pnpm@9  版本不同（本机：9.15.0，需设为默认版本）");
+    expect(text).toContain("↑ node 22.11.0  已安装，需设为默认版本");
+    expect(text).toContain("↑ npm:pnpm@9  已安装，需设为默认版本");
+    expect(text).not.toContain("版本不同");
+    expect(text).toContain("汇总：需设为默认 2 项。");
   });
 
   test("另一个版本在生效：需切换默认版本；清单版本在生效：已安装", async () => {

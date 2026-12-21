@@ -114,6 +114,62 @@ describe("detectDepsState + planDeps", () => {
   });
 });
 
+describe("review 修复", () => {
+  test("PATH 条目带引号也能认出来", () => {
+    expect(pathContainsDir('C:\\a;"C:\\Users\\x\\mise\\shims\\";C:\\b', "C:\\Users\\x\\mise\\shims")).toBe(true);
+  });
+
+  test("--version 超时也算已安装（命令存在），不会重复安装", async () => {
+    const sys = createFakeSys({
+      platform: "windows",
+      commands: (cmd) =>
+        cmd === "mise" || cmd === "gh"
+          ? { exitCode: -1, stdout: "", stderr: "", timedOut: true }
+          : { exitCode: 0, stdout: "", stderr: "" },
+    });
+    const state = await detectDepsState(sys);
+    expect(state.miseInstalled).toBe(true);
+    expect(state.ghInstalled).toBe(true);
+  });
+
+  test("macOS 装 Homebrew：先下载到变量再执行；装完刷新 PATH 后接着 brew install", async () => {
+    const sys = createFakeSys({
+      platform: "macos",
+      homeDir: "/Users/a",
+      commands: () => ({ exitCode: 0, stdout: "", stderr: "" }),
+    });
+    const plan = planDeps(
+      { platform: "macos", wingetInstalled: false, brewInstalled: false, miseInstalled: true, ghInstalled: false, miseShimsDir: "/Users/a/.local/share/mise/shims", miseShimsEnabled: true, conflictingManagers: [] },
+      { needMise: false, needGh: true, needBrew: true },
+      "/Users/a",
+    );
+    const result = await executeDepsPlan(plan, sys);
+    expect(result.ok).toBe(true);
+    const brewCall = sys.execCalls.find((c) => c.command === "/bin/bash")!;
+    expect(brewCall.args[1]).toStartWith('script="$(curl -fsSL ');
+    expect(brewCall.args[1]).toContain('/bin/bash -c "$script"');
+    expect(sys.pathRefreshes).toBe(1);
+    expect(sys.execCalls.some((c) => c.command === "brew" && c.args.join(" ") === "install gh")).toBe(true);
+  });
+
+  test("安装失败的原因只取一行，去掉进度条", async () => {
+    const sys = createFakeSys({
+      platform: "windows",
+      commands: (cmd, args) =>
+        cmd === "winget" && args[0] === "install"
+          ? { exitCode: 1, stdout: "  ██████▒▒▒  \n\u001b[31m安装程序哈希不匹配\u001b[0m\n", stderr: "" }
+          : { exitCode: 0, stdout: "", stderr: "" },
+    });
+    const plan = planDeps(
+      { platform: "windows", wingetInstalled: true, brewInstalled: false, miseInstalled: true, ghInstalled: false, miseShimsDir: "C:\\x", miseShimsEnabled: true, conflictingManagers: [] },
+      { needMise: false, needGh: true },
+      "C:\\Users\\a",
+    );
+    const result = await executeDepsPlan(plan, sys);
+    expect(result.results[0]!.error).toBe("安装程序哈希不匹配（退出码 1）");
+  });
+});
+
 describe("executeDepsPlan", () => {
   test("用户 PATH 是 REG_SZ 时写回仍用 REG_SZ；已有 %LOCALAPPDATA%\\mise\\shims 时认作已启用", async () => {
     const sz = createFakeSys({

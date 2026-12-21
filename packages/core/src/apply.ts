@@ -37,7 +37,7 @@ export interface ToolPlanItem {
 export type DefaultFix = "switch" | "set";
 
 /** 默认版本是否已在全局生效；没生效时说明是「切换」还是「设为」默认 */
-function defaultFixFor(entries: InstalledMiseEntry[], wanted: string): DefaultFix | undefined {
+export function defaultFixFor(entries: InstalledMiseEntry[], wanted: string): DefaultFix | undefined {
   if (entries.some((e) => e.active && versionMatches(wanted, e))) return undefined;
   return entries.some((e) => e.active) ? "switch" : "set";
 }
@@ -243,12 +243,10 @@ export function formatApplyPlan(
       const wantedStr = rt.wanted.join(", ");
       if (rt.status === "installed") {
         lines.push(`  ✓ ${rt.name} ${wantedStr}  已安装（本机：${rt.installed.join(", ")}） ${src}`);
+      } else if (rt.status === "mismatch" && rt.defaultFix) {
+        lines.push(`  ↑ ${rt.name} ${wantedStr}  已安装，${defaultFixText(rt.defaultFix)} ${src}`);
       } else if (rt.status === "mismatch") {
-        const detail =
-          rt.missing.length > 0
-            ? `本机：${rt.installed.join(", ")}，缺少：${rt.missing.join(", ")}`
-            : `本机：${rt.installed.join(", ")}，${defaultFixText(rt.defaultFix ?? "switch")}`;
-        lines.push(`  ↑ ${rt.name} ${wantedStr}  版本不同（${detail}） ${src}`);
+        lines.push(`  ↑ ${rt.name} ${wantedStr}  版本不同（本机：${rt.installed.join(", ")}，缺少：${rt.missing.join(", ")}） ${src}`);
       } else {
         lines.push(`  + ${rt.name} ${wantedStr}  要安装 ${src}`);
       }
@@ -262,9 +260,10 @@ export function formatApplyPlan(
       const src = `（来自 ${shortSource(t.from)}）`;
       if (t.status === "installed") {
         lines.push(`  ✓ ${t.name}@${t.wanted}  已安装（本机：${t.installed.join(", ")}） ${src}`);
+      } else if (t.status === "mismatch" && t.defaultFix) {
+        lines.push(`  ↑ ${t.name}@${t.wanted}  已安装，${defaultFixText(t.defaultFix)} ${src}`);
       } else if (t.status === "mismatch") {
-        const fix = t.defaultFix ? `，${defaultFixText(t.defaultFix)}` : "";
-        lines.push(`  ↑ ${t.name}@${t.wanted}  版本不同（本机：${t.installed.join(", ")}${fix}） ${src}`);
+        lines.push(`  ↑ ${t.name}@${t.wanted}  版本不同（本机：${t.installed.join(", ")}） ${src}`);
       } else {
         lines.push(`  + ${t.name}@${t.wanted}  要安装 ${src}`);
       }
@@ -277,13 +276,15 @@ export function formatApplyPlan(
     ...plan.tools.map((t) => t.status),
   ];
   const installCount = allStatuses.filter((s) => s === "install").length;
-  const mismatchCount = allStatuses.filter((s) => s === "mismatch").length;
+  const defaultFixCount = [...plan.runtimes, ...plan.tools].filter((i) => i.status === "mismatch" && i.defaultFix).length;
+  const mismatchCount = allStatuses.filter((s) => s === "mismatch").length - defaultFixCount;
   const installedCount = allStatuses.filter((s) => s === "installed").length;
   const unsupportedCount = allStatuses.filter((s) => s === "unsupported").length;
 
   const summaryParts: string[] = [];
   if (installCount > 0) summaryParts.push(`要安装 ${installCount} 项`);
   if (mismatchCount > 0) summaryParts.push(`版本不同 ${mismatchCount} 项`);
+  if (defaultFixCount > 0) summaryParts.push(`需设为默认 ${defaultFixCount} 项`);
   if (installedCount > 0) summaryParts.push(`已安装 ${installedCount} 项`);
   if (unsupportedCount > 0) summaryParts.push(`当前系统不适用 ${unsupportedCount} 项`);
 

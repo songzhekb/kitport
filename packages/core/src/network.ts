@@ -64,7 +64,8 @@ export interface GitHubCheckResult {
 
 /** 把文字中代理地址里的密码换成 ***，如 http://alice:S3cret@proxy:8080 → http://alice:***@proxy:8080 */
 export function maskProxyCredentials(text: string): string {
-  return text.replace(/([a-z][a-z0-9+.-]*:\/\/[^\s:/@]+):[^\s@/]+@/gi, "$1:***@");
+  // 密码里可能有 @ 和 /：一直遮到主机名前最后一个 @
+  return text.replace(/([a-z][a-z0-9+.-]*:\/\/[^\s:/@]+):\S*@(?=[^\s@/]+(?:[:/]|\s|$))/gi, "$1:***@");
 }
 
 /** Bun 的 fetch 只支持 http/https 代理 */

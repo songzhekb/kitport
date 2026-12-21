@@ -1,6 +1,6 @@
 // kp check 核心逻辑：检查软件是否已安装，以及运行环境/命令行工具「实际执行到的版本」是否与清单一致。
 // 固定在用户主目录（sys.homeDir）下运行版本命令，避免项目目录的 .mise.toml 干扰全局检查。
-import { planApply, versionMatches, type PackagePlanItem } from "./apply.ts";
+import { defaultFixFor, planApply, versionMatches, type PackagePlanItem } from "./apply.ts";
 import { lookupMiseEntries, platformLabel, shortSource, VERSION_MANAGER_PATTERNS } from "./common.ts";
 import type { ResolvedManifest } from "./manifest.ts";
 import { scanMachine, type MachineState } from "./scan.ts";
@@ -52,6 +52,8 @@ export interface RuntimeCheckItem {
   origin?: ExecutableOrigin;
   /** mise 中是否已安装清单要求的默认版本 */
   miseHasDefault: boolean;
+  /** kitport 已装好清单默认版本，但没有设为全局默认（mise 里没有生效的版本，或生效的是别的版本） */
+  miseDefaultUnset?: boolean;
   /** 多版本并存时，mise 中缺失的其余版本 */
   missingExtraVersions: string[];
   reason?: string;
@@ -70,6 +72,7 @@ export interface ToolCheckItem {
   actualVersion?: string;
   origin?: ExecutableOrigin;
   miseHasWanted: boolean;
+  miseDefaultUnset?: boolean;
   reason?: string;
   /** ok 为 true 但需要注意（如不是 mise 管理的）；不影响退出码 */
   warning?: string;
@@ -263,6 +266,7 @@ export async function checkMachine(
         const extraWanted = entry.versions.slice(1);
         const miseEntries = state.miseInstalled ? lookupMiseEntries(state.miseTools, name).filter((e) => e.installed) : [];
         const miseHasDefault = miseEntries.some((e) => versionMatches(defaultWanted, e));
+        const miseDefaultUnset = miseHasDefault && defaultFixFor(miseEntries, defaultWanted) !== undefined;
         const missingExtraVersions = extraWanted.filter((w) => !miseEntries.some((e) => versionMatches(w, e)));
 
         const spec = RUNTIME_PROBES[name.toLowerCase()];
@@ -276,6 +280,7 @@ export async function checkMachine(
             displayName: name,
             failure: allInMise ? undefined : "missing",
             miseHasDefault,
+            miseDefaultUnset,
             missingExtraVersions,
             reason: allInMise ? undefined : "未安装清单要求的版本",
             from: entry.from,
@@ -291,6 +296,7 @@ export async function checkMachine(
             ok: false,
             origin: probe.origin,
             miseHasDefault,
+            miseDefaultUnset,
             missingExtraVersions,
             reason: timeoutReason(spec, RUNTIME_PROBE_TIMEOUT_MS),
             displayName: name,
@@ -306,6 +312,7 @@ export async function checkMachine(
             ok: false,
             origin: probe.origin,
             miseHasDefault,
+            miseDefaultUnset,
             missingExtraVersions,
             reason: `未找到命令 ${spec.command}`,
             displayName: name,
@@ -330,6 +337,7 @@ export async function checkMachine(
             actualVersion: probe.version,
             origin: probe.origin,
             miseHasDefault,
+            miseDefaultUnset,
             missingExtraVersions,
             reason: `实际版本为 ${probe.version}${originDesc}（清单要求 ${defaultWanted}）`,
             displayName: name,
@@ -347,6 +355,7 @@ export async function checkMachine(
             actualVersion: probe.version,
             origin: probe.origin,
             miseHasDefault,
+            miseDefaultUnset,
             missingExtraVersions,
             reason: `默认版本一致（${probe.version}），但缺少并存版本：${missingExtraVersions.join(", ")}`,
             displayName: name,
@@ -363,6 +372,7 @@ export async function checkMachine(
           actualVersion: probe.version,
           origin: probe.origin,
           miseHasDefault,
+          miseDefaultUnset,
           missingExtraVersions: [],
           displayName: name,
           warning: notMiseWarning(probe.origin),
@@ -375,6 +385,7 @@ export async function checkMachine(
       Object.entries(manifest.tools).map(async ([name, entry]): Promise<ToolCheckItem> => {
         const miseEntries = state.miseInstalled ? lookupMiseEntries(state.miseTools, name).filter((e) => e.installed) : [];
         const miseHasWanted = miseEntries.some((e) => versionMatches(entry.version, e));
+        const miseDefaultUnset = miseHasWanted && defaultFixFor(miseEntries, entry.version) !== undefined;
         const spec = TOOL_PROBES[name.toLowerCase()];
 
         if (!spec) {
@@ -386,6 +397,7 @@ export async function checkMachine(
             displayName: name,
             failure: miseHasWanted ? undefined : "missing",
             miseHasWanted,
+          miseDefaultUnset,
             reason: miseHasWanted ? undefined : "未安装清单要求的版本",
             from: entry.from,
           };
@@ -400,6 +412,7 @@ export async function checkMachine(
             ok: false,
             origin: probe.origin,
             miseHasWanted,
+          miseDefaultUnset,
             reason: timeoutReason(spec, TOOL_PROBE_TIMEOUT_MS),
             displayName: spec.command,
             failure: "timeout",
@@ -414,6 +427,7 @@ export async function checkMachine(
             ok: false,
             origin: probe.origin,
             miseHasWanted,
+          miseDefaultUnset,
             reason: `未找到命令 ${spec.command}`,
             displayName: spec.command,
             failure: miseHasWanted ? "not-found" : "missing",
@@ -437,6 +451,7 @@ export async function checkMachine(
             actualVersion: probe.version,
             origin: probe.origin,
             miseHasWanted,
+          miseDefaultUnset,
             reason: `实际版本为 ${probe.version}${originDesc}（清单要求 ${entry.version}）`,
             displayName: spec.command,
             failure: "mismatch",
@@ -452,6 +467,7 @@ export async function checkMachine(
           actualVersion: probe.version,
           origin: probe.origin,
           miseHasWanted,
+          miseDefaultUnset,
           displayName: spec.command,
           warning: notMiseWarning(probe.origin),
           from: entry.from,
@@ -571,7 +587,8 @@ export function formatCheckReport(report: CheckReport, options: FormatCheckOptio
     }
   }
 
-  const notFound = failed.filter((i) => i.failure === "not-found").map((i) => i.displayName);
+  // 没设为默认版本的，原因是「没设默认」而不是「终端没刷新」，交给下面「设为默认版本」那一步
+  const notFound = failed.filter((i) => i.failure === "not-found" && !i.miseDefaultUnset).map((i) => i.displayName);
   if (notFound.length > 0) {
     steps.push(`kitport 已装好 ${notFound.join("、")}，但当前终端找不到。请打开新终端再试；还不行就运行 kp apply ${ref}。`);
   }
@@ -586,6 +603,14 @@ export function formatCheckReport(report: CheckReport, options: FormatCheckOptio
     .map((i) => `${i.displayName} ${wantedOf(i)}`);
   if (toSwitch.length > 0) {
     steps.push(`运行 kp apply ${ref} 切换默认版本到 ${toSwitch.join("、")}。`);
+  }
+
+  // kitport 已装好清单版本，但还没设为默认：就算调好 PATH，kitport 的版本也不会生效
+  const toSetDefault = [...failed, ...warned]
+    .filter((i) => i.miseDefaultUnset && !toSwitch.includes(`${i.displayName} ${wantedOf(i)}`))
+    .map((i) => `${i.displayName} ${wantedOf(i)}`);
+  if (toSetDefault.length > 0) {
+    steps.push(`运行 kp apply ${ref} 把 ${toSetDefault.join("、")} 设为默认版本（kitport 已装好，但还没设为默认）。`);
   }
 
   // 需要 kp apply 补装的：没装的软件、没装的版本、缺少的并存版本，以及 kitport 里也没有对应版本的不一致项
