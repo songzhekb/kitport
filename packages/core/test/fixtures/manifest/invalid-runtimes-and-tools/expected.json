@@ -1,0 +1,32 @@
+{
+  "errors": [
+    {
+      "source": "input.yaml",
+      "line": 3,
+      "column": 3,
+      "path": "runtimes.java",
+      "message": "版本列表不能为空"
+    },
+    {
+      "source": "input.yaml",
+      "line": 4,
+      "column": 10,
+      "path": "runtimes.node[0]",
+      "message": "版本要写成带引号的字符串，如 \"20\"（不加引号时 3.10 会被读成 3.1）"
+    },
+    {
+      "source": "input.yaml",
+      "line": 4,
+      "column": 14,
+      "path": "runtimes.node[1]",
+      "message": "版本要写成带引号的字符串，如 \"22\"（不加引号时 3.10 会被读成 3.1）"
+    },
+    {
+      "source": "input.yaml",
+      "line": 6,
+      "column": 3,
+      "path": "tools.pnpm",
+      "message": "命令行工具要写成「后端:名称」，如 npm:pnpm"
+    }
+  ]
+}
