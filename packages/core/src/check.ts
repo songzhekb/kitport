@@ -19,7 +19,15 @@ export interface CommandProbeSpec {
   command: string;
   args: string[];
   parseVersion: (output: string) => string | undefined;
+  /** 同一个版本的其他写法（如 Zulu 自己的版本号），任一写法匹配清单即可 */
+  altVersions?: (output: string) => string[];
+  /** 运行版本命令的超时（毫秒），默认 10 秒 */
+  timeoutMs?: number;
 }
+
+const RUNTIME_PROBE_TIMEOUT_MS = 10000;
+/** sf 这类 Node 写的工具冷启动较慢 */
+const TOOL_PROBE_TIMEOUT_MS = 15000;
 
 export interface RuntimeCheckItem {
   name: string;
@@ -36,6 +44,8 @@ export interface RuntimeCheckItem {
   missingExtraVersions: string[];
   reason?: string;
   fixHint?: string;
+  /** ok 为 true 但需要注意（如不是 mise 管理的）；不影响退出码 */
+  warning?: string;
   from: string;
 }
 
@@ -49,6 +59,8 @@ export interface ToolCheckItem {
   miseHasWanted: boolean;
   reason?: string;
   fixHint?: string;
+  /** ok 为 true 但需要注意（如不是 mise 管理的）；不影响退出码 */
+  warning?: string;
   from: string;
 }
 
@@ -76,6 +88,15 @@ export function parseJavaVersion(output: string): string | undefined {
   return ver;
 }
 
+/**
+ * Zulu 有两套版本号：`java -version` 显示 OpenJDK 版本（21.0.13.1），
+ * mise 记录的是 Zulu 自己的版本（zulu-21.54.201.0），对应输出里的 `Zulu21.54+201`。
+ */
+export function parseZuluBuildVersion(output: string): string | undefined {
+  const m = output.match(/Zulu(\d+)\.(\d+)\+(\d+)/i);
+  return m ? `zulu-${m[1]}.${m[2]}.${m[3]}` : undefined;
+}
+
 const RUNTIME_PROBES: Record<string, CommandProbeSpec> = {
   node: {
     command: "node",
@@ -86,6 +107,10 @@ const RUNTIME_PROBES: Record<string, CommandProbeSpec> = {
     command: "java",
     args: ["-version"],
     parseVersion: parseJavaVersion,
+    altVersions: (out) => {
+      const zulu = parseZuluBuildVersion(out);
+      return zulu ? [zulu] : [];
+    },
   },
   python: {
     command: "python",
@@ -159,6 +184,9 @@ export function actualVersionMatches(wanted: string, actual: string): boolean {
   const w = wanted.toLowerCase();
   const a = actual.toLowerCase();
   if (a === w || a.startsWith(`${w}.`) || a.startsWith(`${w}-`)) return true;
+  // 末尾的 .0 不影响版本（zulu-21.54.201.0 与 zulu-21.54.201 相同）
+  const trimZeros = (v: string) => v.replace(/(\.0)+$/, "");
+  if (trimZeros(a) === trimZeros(w)) return true;
   // 清单没指定发行版（纯数字开头，如 "21"），而实际输出带发行版前缀（如 "zulu-21.0.13"）
   if (/^\d/.test(w)) {
     const stripped = a.replace(/^[a-z]+-/, "");
@@ -188,19 +216,42 @@ async function locateExecutable(sys: Sys, command: string): Promise<ExecutableOr
   return classifyExecutableOrigin(first);
 }
 
-async function probeCommand(
-  sys: Sys,
-  spec: CommandProbeSpec,
-): Promise<{ found: boolean; version?: string; origin?: ExecutableOrigin }> {
+interface ProbeResult {
+  found: boolean;
+  timedOut?: boolean;
+  version?: string;
+  /** version 以外、同一版本的其他写法 */
+  altVersions: string[];
+  origin?: ExecutableOrigin;
+}
+
+async function probeCommand(sys: Sys, spec: CommandProbeSpec, defaultTimeoutMs: number): Promise<ProbeResult> {
+  const timeoutMs = spec.timeoutMs ?? defaultTimeoutMs;
   const [verRes, origin] = await Promise.all([
-    sys.exec(spec.command, spec.args, { cwd: sys.homeDir, timeoutMs: 5000 }),
+    sys.exec(spec.command, spec.args, { cwd: sys.homeDir, timeoutMs }),
     locateExecutable(sys, spec.command),
   ]);
-  if (verRes.notFound) return { found: false, origin };
+  if (verRes.timedOut) return { found: true, timedOut: true, altVersions: [], origin };
+  if (verRes.notFound) return { found: false, altVersions: [], origin };
   const combined = `${verRes.stdout}\n${verRes.stderr}`;
   const version = spec.parseVersion(combined);
-  if (!version && verRes.exitCode !== 0) return { found: false, origin };
-  return { found: true, version, origin };
+  if (!version && verRes.exitCode !== 0) return { found: false, altVersions: [], origin };
+  return { found: true, version, altVersions: spec.altVersions?.(combined) ?? [], origin };
+}
+
+function timeoutReason(spec: CommandProbeSpec, defaultTimeoutMs: number): { reason: string; fixHint: string } {
+  const seconds = Math.round((spec.timeoutMs ?? defaultTimeoutMs) / 1000);
+  return {
+    reason: `运行 ${spec.command} ${spec.args.join(" ")} 超过 ${seconds} 秒没有结果`,
+    fixHint: "第一次运行有些工具会比较慢，请稍后重新运行 kp check。",
+  };
+}
+
+/** 版本一致但不是 mise 提供的：不算失败，但换电脑时不会同步 */
+function notMiseWarning(origin: ExecutableOrigin | undefined): string | undefined {
+  if (!origin || origin.kind === "mise") return undefined;
+  const fromLabel = origin.kind === "other" ? origin.path : `${origin.label}（${origin.path}）`;
+  return `版本一致，但来自 ${fromLabel}，不是 mise 管理的，换电脑时不会同步。`;
 }
 
 function buildOriginHint(origin: ExecutableOrigin | undefined, miseHasWanted: boolean, wantedDesc: string): string {
@@ -248,7 +299,20 @@ export async function checkMachine(
           };
         }
 
-        const probe = await probeCommand(sys, spec);
+        const probe = await probeCommand(sys, spec, RUNTIME_PROBE_TIMEOUT_MS);
+        if (probe.timedOut) {
+          return {
+            name,
+            wanted: entry.versions,
+            probed: true,
+            ok: false,
+            origin: probe.origin,
+            miseHasDefault,
+            missingExtraVersions,
+            ...timeoutReason(spec, RUNTIME_PROBE_TIMEOUT_MS),
+            from: entry.from,
+          };
+        }
         if (!probe.found || !probe.version) {
           return {
             name,
@@ -266,7 +330,8 @@ export async function checkMachine(
           };
         }
 
-        const defaultOk = actualVersionMatches(defaultWanted, probe.version);
+        const actualVersion = probe.version;
+        const defaultOk = [actualVersion, ...probe.altVersions].some((v) => actualVersionMatches(defaultWanted, v));
         if (!defaultOk) {
           const originDesc = probe.origin
             ? probe.origin.kind === "other"
@@ -313,6 +378,7 @@ export async function checkMachine(
           origin: probe.origin,
           miseHasDefault,
           missingExtraVersions: [],
+          warning: notMiseWarning(probe.origin),
           from: entry.from,
         };
       }),
@@ -337,7 +403,19 @@ export async function checkMachine(
           };
         }
 
-        const probe = await probeCommand(sys, spec);
+        const probe = await probeCommand(sys, spec, TOOL_PROBE_TIMEOUT_MS);
+        if (probe.timedOut) {
+          return {
+            name,
+            wanted: entry.version,
+            probed: true,
+            ok: false,
+            origin: probe.origin,
+            miseHasWanted,
+            ...timeoutReason(spec, TOOL_PROBE_TIMEOUT_MS),
+            from: entry.from,
+          };
+        }
         if (!probe.found || !probe.version) {
           return {
             name,
@@ -354,7 +432,8 @@ export async function checkMachine(
           };
         }
 
-        const ok = actualVersionMatches(entry.version, probe.version);
+        const actualVersion = probe.version;
+        const ok = [actualVersion, ...probe.altVersions].some((v) => actualVersionMatches(entry.version, v));
         if (!ok) {
           const originDesc = probe.origin
             ? probe.origin.kind === "other"
@@ -383,6 +462,7 @@ export async function checkMachine(
           actualVersion: probe.version,
           origin: probe.origin,
           miseHasWanted,
+          warning: notMiseWarning(probe.origin),
           from: entry.from,
         };
       }),
@@ -454,9 +534,11 @@ export function formatCheckReport(report: CheckReport): string {
       if (rt.ok) {
         if (!rt.probed) {
           lines.push(`  ✓ ${rt.name} ${wantedStr}  mise 已安装（未检查实际版本） ${src}`);
+        } else if (rt.warning) {
+          lines.push(`  ⚠ ${rt.name} ${wantedStr}  实际 ${rt.actualVersion} ${src}`);
+          lines.push(`      注意：${rt.warning}`);
         } else {
-          const originNote = rt.origin && rt.origin.kind !== "mise" ? `，来自 ${rt.origin.label}` : "";
-          lines.push(`  ✓ ${rt.name} ${wantedStr}  实际 ${rt.actualVersion}${originNote} ${src}`);
+          lines.push(`  ✓ ${rt.name} ${wantedStr}  实际 ${rt.actualVersion} ${src}`);
         }
       } else {
         lines.push(`  ✗ ${rt.name} ${wantedStr}  ${rt.reason ?? "不一致"} ${src}`);
@@ -473,9 +555,11 @@ export function formatCheckReport(report: CheckReport): string {
       if (t.ok) {
         if (!t.probed) {
           lines.push(`  ✓ ${t.name}@${t.wanted}  mise 已安装（未检查实际版本） ${src}`);
+        } else if (t.warning) {
+          lines.push(`  ⚠ ${t.name}@${t.wanted}  实际 ${t.actualVersion} ${src}`);
+          lines.push(`      注意：${t.warning}`);
         } else {
-          const originNote = t.origin && t.origin.kind !== "mise" ? `，来自 ${t.origin.label}` : "";
-          lines.push(`  ✓ ${t.name}@${t.wanted}  实际 ${t.actualVersion}${originNote} ${src}`);
+          lines.push(`  ✓ ${t.name}@${t.wanted}  实际 ${t.actualVersion} ${src}`);
         }
       } else {
         lines.push(`  ✗ ${t.name}@${t.wanted}  ${t.reason ?? "不一致"} ${src}`);
@@ -493,13 +577,16 @@ export function formatCheckReport(report: CheckReport): string {
     report.runtimes.filter((r) => !r.ok).length +
     report.tools.filter((t) => !t.ok).length;
   const skipCount = report.packages.filter((p) => p.status === "unsupported").length;
+  const warnCount =
+    report.runtimes.filter((r) => r.ok && r.warning).length + report.tools.filter((t) => t.ok && t.warning).length;
 
   lines.push("");
+  const extra =
+    (warnCount > 0 ? `，其中 ${warnCount} 项不是 mise 管理的` : "") +
+    (skipCount > 0 ? `，${skipCount} 项当前系统不适用` : "");
   if (failCount === 0) {
-    const extra = skipCount > 0 ? `，${skipCount} 项当前系统不适用` : "";
-    lines.push(`✓ 全部一致（${passCount} 项通过${extra}）。`);
+    lines.push(`${warnCount > 0 ? "⚠" : "✓"} 全部一致（${passCount} 项通过${extra}）。`);
   } else {
-    const extra = skipCount > 0 ? `，${skipCount} 项当前系统不适用` : "";
     lines.push(`✗ 发现 ${failCount} 项不一致（${passCount} 项通过${extra}）。`);
   }
 

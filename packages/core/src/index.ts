@@ -54,6 +54,7 @@ export {
   classifyExecutableOrigin,
   formatCheckReport,
   parseJavaVersion,
+  parseZuluBuildVersion,
 } from "./check.ts";
 export type {
   CheckReport,
