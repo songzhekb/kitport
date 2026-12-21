@@ -20,6 +20,8 @@ export interface RuntimePlanItem {
   installed: string[];
   missing: string[];
   status: VersionPlanStatus;
+  /** 清单版本都装了，但没有设为全局默认：switch = 另一个版本在生效；set = 一个都没生效 */
+  defaultFix?: DefaultFix;
   from: string;
 }
 
@@ -28,7 +30,20 @@ export interface ToolPlanItem {
   wanted: string;
   installed: string[];
   status: VersionPlanStatus;
+  defaultFix?: DefaultFix;
   from: string;
+}
+
+export type DefaultFix = "switch" | "set";
+
+/** 默认版本是否已在全局生效；没生效时说明是「切换」还是「设为」默认 */
+function defaultFixFor(entries: InstalledMiseEntry[], wanted: string): DefaultFix | undefined {
+  if (entries.some((e) => e.active && versionMatches(wanted, e))) return undefined;
+  return entries.some((e) => e.active) ? "switch" : "set";
+}
+
+function defaultFixText(fix: DefaultFix): string {
+  return fix === "switch" ? "需切换默认版本" : "需设为默认版本";
 }
 
 export interface ApplyPlan {
@@ -110,13 +125,10 @@ export function planApply(manifest: ResolvedManifest, state: MachineState): Appl
       : [];
     const installedVersions = installedEntries.map((e) => e.version);
     const missing = entry.versions.filter((w) => !installedEntries.some((e) => versionMatches(w, e)));
-    const defaultWanted = entry.versions[0]!;
-    const anotherVersionActive =
-      installedEntries.some((e) => e.active) &&
-      !installedEntries.some((e) => e.active && versionMatches(defaultWanted, e));
+    const defaultFix = missing.length === 0 ? defaultFixFor(installedEntries, entry.versions[0]!) : undefined;
 
     let status: VersionPlanStatus;
-    if (missing.length === 0 && !anotherVersionActive) {
+    if (missing.length === 0 && !defaultFix) {
       status = "installed";
     } else if (installedVersions.length > 0) {
       status = "mismatch";
@@ -130,6 +142,7 @@ export function planApply(manifest: ResolvedManifest, state: MachineState): Appl
       installed: installedVersions,
       missing,
       status,
+      defaultFix,
       from: entry.from,
     });
   }
@@ -141,12 +154,10 @@ export function planApply(manifest: ResolvedManifest, state: MachineState): Appl
       : [];
     const installedVersions = installedEntries.map((e) => e.version);
     const matched = installedEntries.some((e) => versionMatches(entry.version, e));
-    const anotherVersionActive =
-      installedEntries.some((e) => e.active) &&
-      !installedEntries.some((e) => e.active && versionMatches(entry.version, e));
+    const toolDefaultFix = matched ? defaultFixFor(installedEntries, entry.version) : undefined;
 
     let status: VersionPlanStatus;
-    if (matched && !anotherVersionActive) {
+    if (matched && !toolDefaultFix) {
       status = "installed";
     } else if (installedVersions.length > 0) {
       status = "mismatch";
@@ -159,6 +170,7 @@ export function planApply(manifest: ResolvedManifest, state: MachineState): Appl
       wanted: entry.version,
       installed: installedVersions,
       status,
+      defaultFix: toolDefaultFix,
       from: entry.from,
     });
   }
@@ -235,7 +247,7 @@ export function formatApplyPlan(
         const detail =
           rt.missing.length > 0
             ? `本机：${rt.installed.join(", ")}，缺少：${rt.missing.join(", ")}`
-            : `本机：${rt.installed.join(", ")}，需切换默认版本`;
+            : `本机：${rt.installed.join(", ")}，${defaultFixText(rt.defaultFix ?? "switch")}`;
         lines.push(`  ↑ ${rt.name} ${wantedStr}  版本不同（${detail}） ${src}`);
       } else {
         lines.push(`  + ${rt.name} ${wantedStr}  要安装 ${src}`);
@@ -251,7 +263,8 @@ export function formatApplyPlan(
       if (t.status === "installed") {
         lines.push(`  ✓ ${t.name}@${t.wanted}  已安装（本机：${t.installed.join(", ")}） ${src}`);
       } else if (t.status === "mismatch") {
-        lines.push(`  ↑ ${t.name}@${t.wanted}  版本不同（本机：${t.installed.join(", ")}） ${src}`);
+        const fix = t.defaultFix ? `，${defaultFixText(t.defaultFix)}` : "";
+        lines.push(`  ↑ ${t.name}@${t.wanted}  版本不同（本机：${t.installed.join(", ")}${fix}） ${src}`);
       } else {
         lines.push(`  + ${t.name}@${t.wanted}  要安装 ${src}`);
       }

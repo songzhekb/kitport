@@ -180,7 +180,7 @@ describe("CLI kp apply", () => {
       commands: {
         "winget --version": { exitCode: 0, stdout: "v1.9.0\n" },
         "mise --version": { exitCode: 0, stdout: "2026.12.0\n" },
-        "mise ls --json": { exitCode: 0, stdout: JSON.stringify({ node: [{ version: "22.11.0", installed: true }] }) },
+        "mise ls --json": { exitCode: 0, stdout: JSON.stringify({ node: [{ version: "22.11.0", installed: true, active: true }] }) },
         "gh --version": { exitCode: 0, stdout: "gh 2.60.0\n" },
       },
     });

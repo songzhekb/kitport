@@ -304,3 +304,53 @@ describe("scanMachine + planApply + formatApplyPlan", () => {
     ]);
   });
 });
+
+describe("默认版本是否在全局生效", () => {
+  const manifestText = 'schema_version: 1\nruntimes:\n  node: "22.11.0"\ntools:\n  "npm:pnpm": "9"\n';
+
+  async function planWith(miseLs: Record<string, unknown>) {
+    const sys = createFakeSys({
+      platform: "windows",
+      homeDir: "C:\\Users\\a",
+      files: { "C:\\m\\team.kit.yaml": manifestText },
+      commands: (cmd, args) =>
+        cmd === "mise" && args[0] === "ls"
+          ? { exitCode: 0, stdout: JSON.stringify(miseLs), stderr: "" }
+          : { exitCode: -1, stdout: "", stderr: "", notFound: true },
+    });
+    const loaded = await loadManifest("C:\\m\\team.kit.yaml", createManifestReader(sys));
+    const state = await scanMachine(sys);
+    return { sys, plan: planApply(loaded.resolved!, state) };
+  }
+
+  test("在主目录运行 mise ls（避免项目目录的 .mise.toml 改变「生效版本」）", async () => {
+    const { sys } = await planWith({});
+    const call = sys.execCalls.find((c) => c.command === "mise" && c.args[0] === "ls")!;
+    expect(call.options?.cwd).toBe("C:\\Users\\a");
+  });
+
+  test("装了但一个版本都没生效（没有全局配置）：需设为默认版本", async () => {
+    const { plan } = await planWith({
+      node: [{ version: "22.11.0", installed: true, active: false }],
+      "npm:pnpm": [{ version: "9.15.0", installed: true, active: false }],
+    });
+    expect(plan.runtimes[0]).toMatchObject({ status: "mismatch", defaultFix: "set", missing: [] });
+    expect(plan.tools[0]).toMatchObject({ status: "mismatch", defaultFix: "set" });
+    const text = formatApplyPlan(plan);
+    expect(text).toContain("node 22.11.0  版本不同（本机：22.11.0，需设为默认版本）");
+    expect(text).toContain("npm:pnpm@9  版本不同（本机：9.15.0，需设为默认版本）");
+  });
+
+  test("另一个版本在生效：需切换默认版本；清单版本在生效：已安装", async () => {
+    const { plan } = await planWith({
+      node: [
+        { version: "20.10.0", installed: true, active: true },
+        { version: "22.11.0", installed: true, active: false },
+      ],
+      "npm:pnpm": [{ version: "9.15.0", installed: true, active: true }],
+    });
+    expect(plan.runtimes[0]).toMatchObject({ status: "mismatch", defaultFix: "switch" });
+    expect(plan.tools[0]).toMatchObject({ status: "installed" });
+    expect(plan.tools[0]!.defaultFix).toBeUndefined();
+  });
+});

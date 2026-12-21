@@ -169,7 +169,9 @@ async function scanBrew(
 async function scanMise(
   sys: Sys,
 ): Promise<{ installed: boolean; tools: Record<string, InstalledMiseEntry[]>; warning?: string }> {
-  const res = await sys.exec("mise", ["ls", "--json"], { timeoutMs: 15000 });
+  // 在主目录运行：active 表示「在当前目录生效的版本」，项目目录的 .mise.toml 会改变它；
+  // kitport 管的是全局默认版本，所以固定在主目录看
+  const res = await sys.exec("mise", ["ls", "--json"], { cwd: sys.homeDir, timeoutMs: 15000 });
   if (res.notFound) return { installed: false, tools: {} };
   if (res.exitCode !== 0 || !isJson(res.stdout)) {
     const why = res.exitCode !== 0 ? firstLine(res) : "结果不是有效的 JSON";
