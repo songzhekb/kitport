@@ -47,3 +47,19 @@ export type {
   ToolPlanItem,
   VersionPlanStatus,
 } from "./apply.ts";
+
+export {
+  actualVersionMatches,
+  checkMachine,
+  classifyExecutableOrigin,
+  formatCheckReport,
+  parseJavaVersion,
+} from "./check.ts";
+export type {
+  CheckReport,
+  CommandProbeSpec,
+  ExecutableOrigin,
+  OriginKind,
+  RuntimeCheckItem,
+  ToolCheckItem,
+} from "./check.ts";
