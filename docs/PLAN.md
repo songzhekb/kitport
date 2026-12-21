@@ -101,7 +101,7 @@
 | 多版本 | 不同项目用不同版本：项目仓库里放 `.mise.toml`；需要并存的多个版本：在团队清单里写成 `java: [17, 21]`；`kp check` 在项目目录里运行时，同时检查该项目的 `.mise.toml` |
 | 版本决定权 | **全部由团队管理员决定**。各项目 `.mise.toml` 通过 CODEOWNERS 指定由管理员审批 |
 | 脱敏 | 靠清单分层保证：团队清单只有工具名和版本号；个人设置只放在个人私有仓库。不开发扫描功能 |
-| 安装 kp | 一行命令：Windows `irm kp.kelvoid.com/install.ps1 | iex`，macOS `curl -fsSL kp.kelvoid.com/install.sh | sh`。安装脚本放在本仓库，通过 GitHub Pages 发布到子域名 `kp.kelvoid.com`（CNAME 指向 `songzhekb.github.io`，强制 HTTPS，并在 GitHub 验证 kelvoid.com）；保留 `.ps1` / `.sh` 后缀，确保返回的文件类型正确。脚本从 GitHub Releases 下载，校验 SHA256，装到 `~/.kitport/bin`，不需要管理员权限；加进 PATH（Windows 用户环境变量；macOS 改 zsh 和 fish 配置）；升级用 `kp self-update`。安装结束不提问，只显示下一步命令（第一次用 `kp init`，用过的 `kp sync`），并更新当前终端的 PATH |
+| 安装 kp | 一行命令：Windows `irm kitport.kelvoid.com/install.ps1 | iex`，macOS `curl -fsSL kitport.kelvoid.com/install.sh | sh`。安装脚本放在本仓库，通过 GitHub Pages 发布到子域名 `kitport.kelvoid.com`（CNAME 指向 `songzhekb.github.io`，强制 HTTPS，并在 GitHub 验证 kelvoid.com）；保留 `.ps1` / `.sh` 后缀，确保返回的文件类型正确。脚本从 GitHub Releases 下载，校验 SHA256，装到 `~/.kitport/bin`，不需要管理员权限；加进 PATH（Windows 用户环境变量；macOS 改 zsh 和 fish 配置）；升级用 `kp self-update`。安装结束不提问，只显示下一步命令（第一次用 `kp init`，用过的 `kp sync`），并更新当前终端的 PATH |
 | 代码仓库 | `songzhekb/kitport` **改为公开**（MIT）。团队清单仍放在私有仓库 |
 | 依赖 | macOS 上没有 Homebrew 时由 kp 自动安装（提示输入管理员密码）；mise 作为内置依赖，缺少时自动安装，不写进清单 |
 | 原则 | 不替用户做决定：`apply` 先显示计划，确认后执行；永远不卸载。只用官方软件源 |
@@ -167,7 +167,7 @@
 | 阶段 | 做什么 | 覆盖场景 | 完成标准 |
 |---|---|---|---|
 | **M0 验证与准备** | 「六、需要验证」中的三项；装 Bun，搭项目骨架；整理第一版过滤名单 | — | 三项验证都有结论并记入本文；骨架能在两个系统上打包运行 |
-| **M1 引擎** | 清单格式（含 `extends`）；`kp apply [--dry-run]`、`kp check`；自动安装 Homebrew、mise 并激活；体验要求 1～4；安装脚本 + GitHub Releases + GitHub Pages 子域名 `kp.kelvoid.com`（此时把仓库改为公开） | B、C | 手写一份团队清单，在 Windows 和 macOS 上从零各装一次，`kp check` 全部 ✓；中途失败后重跑能补齐 |
+| **M1 引擎** | 清单格式（含 `extends`）；`kp apply [--dry-run]`、`kp check`；自动安装 Homebrew、mise 并激活；体验要求 1～4；安装脚本 + GitHub Releases + GitHub Pages 子域名 `kitport.kelvoid.com`（此时把仓库改为公开） | B、C | 手写一份团队清单，在 Windows 和 macOS 上从零各装一次，`kp check` 全部 ✓；中途失败后重跑能补齐 |
 | **M2 新用户上手** | `kp init`：扫描、过滤、交互勾选、建私有仓库；第一次 `kp sync`（自动找到清单，复用 M1 的安装引擎）；`kp snapshot`（与 init 共用扫描）；体验要求 6 | E（前半）、A | 一位没用过 kitport 的开发者，不看说明，10 分钟内完成 `kp init` 并在第二台电脑第一次 `kp sync` 装好 |
 | **M3 设置与字体** | 设置文件位置库第一批（待定 9）；调用 chezmoi 存储和还原；字体；体验要求 5 | D | 换一台电脑后，Zed、Obsidian 的界面、字号、主题与旧电脑一致 |
 | **M4 日常同步** | `kp sync` 双向同步；冲突处理（待定 8）；与 `kp check` 的分工（待定 7） | E（日常） | 两台电脑各自新装软件后，各运行一次 `kp sync`，两边清单与实际安装一致 |

@@ -53,11 +53,11 @@ README 首屏只放两行，按系统分开（README 同时写明依赖 GitHub�
 
 ```powershell
 # Windows
-irm kp.kelvoid.com/install.ps1 | iex
+irm kitport.kelvoid.com/install.ps1 | iex
 ```
 ```bash
 # macOS
-curl -fsSL kp.kelvoid.com/install.sh | sh
+curl -fsSL kitport.kelvoid.com/install.sh | sh
 ```
 
 安装成功后只提示一件事：
@@ -69,7 +69,7 @@ curl -fsSL kp.kelvoid.com/install.sh | sh
 已经在其他电脑上用过 kitport：运行  kp sync
 ```
 
-- 安装地址用自己的子域名 `kp.kelvoid.com`（GitHub Pages 发布，仍只依赖 GitHub），比 `raw.githubusercontent.com/…` 短，也避开了这个常连不上的地址。
+- 安装地址用自己的子域名 `kitport.kelvoid.com`（GitHub Pages 发布，仍只依赖 GitHub），比 `raw.githubusercontent.com/…` 短，也避开了这个常连不上的地址。
 - **安装结束不提问**（已确认）：只显示下一步命令，由用户自己运行。
 - 安装脚本同时更新当前终端的 PATH，让用户紧接着就能运行 `kp`（问题 1）。
 
