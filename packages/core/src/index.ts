@@ -31,3 +31,19 @@ export type {
   ProxyInfo,
   ProxySource,
 } from "./network.ts";
+
+export { createManifestReader, DEFAULT_GITHUB_MANIFEST_PATH, isGitHubRef, parseGitHubRef } from "./manifest-reader.ts";
+export type { CreateManifestReaderOptions, GitHubManifestRef } from "./manifest-reader.ts";
+
+export { parseBrewInstalled, parseMiseList, parseWingetExport, scanMachine } from "./scan.ts";
+export type { InstalledMiseEntry, MachineState } from "./scan.ts";
+
+export { formatApplyPlan, planApply, versionMatches } from "./apply.ts";
+export type {
+  ApplyPlan,
+  PackagePlanItem,
+  PackagePlanStatus,
+  RuntimePlanItem,
+  ToolPlanItem,
+  VersionPlanStatus,
+} from "./apply.ts";

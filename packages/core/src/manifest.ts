@@ -45,7 +45,7 @@ const PACKAGE_KEYS = ["winget", "brew", "cask"];
 const PACKAGE_ID = /^[a-z0-9][a-z0-9-]*$/;
 const RUNTIME_NAME = /^[a-z0-9][a-z0-9-]*$/;
 const TOOL_NAME = /^[a-z0-9-]+:.+$/;
-const EXTENDS_REF = /^(\.{1,2}\/[^\s]+\.ya?ml|github:[A-Za-z0-9-]+\/[A-Za-z0-9._-]+(\/[^\s]+)?)$/;
+const EXTENDS_REF = /^(\.{1,2}\/[^\s?#%]+\.ya?ml|github:[A-Za-z0-9-]+\/[A-Za-z0-9._-]+(\/[^\s?#%\\]+)?)$/;
 
 /** 编辑距离，用于提示拼错的字段名 */
 function distance(a: string, b: string): number {

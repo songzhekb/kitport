@@ -1,0 +1,306 @@
+import { describe, expect, test } from "bun:test";
+import {
+  createFakeSys,
+  createManifestReader,
+  formatApplyPlan,
+  loadManifest,
+  parseBrewInstalled,
+  parseGitHubRef,
+  parseMiseList,
+  parseWingetExport,
+  planApply,
+  scanMachine,
+  versionMatches,
+} from "../src/index.ts";
+
+describe("parseGitHubRef", () => {
+  test("解析默认路径与自定义子路径", () => {
+    expect(parseGitHubRef("github:acme/team-env")).toEqual({
+      owner: "acme",
+      repo: "team-env",
+      path: "kit.yaml",
+    });
+    expect(parseGitHubRef("github:acme/team-env/profiles/team.kit.yaml")).toEqual({
+      owner: "acme",
+      repo: "team-env",
+      path: "profiles/team.kit.yaml",
+    });
+    expect(parseGitHubRef("github:acme/team-env/../secret")).toBeUndefined();
+    expect(parseGitHubRef("./team.kit.yaml")).toBeUndefined();
+  });
+
+  test("拒绝会改变 API 请求的字符", () => {
+    expect(parseGitHubRef("github:acme/team-env/kit.yaml?ref=other-branch")).toBeUndefined();
+    expect(parseGitHubRef("github:acme/team-env/kit.yaml#x")).toBeUndefined();
+    expect(parseGitHubRef("github:acme/team-env/a%2F..%2Fb.yaml")).toBeUndefined();
+    expect(parseGitHubRef("github:acme/team env")).toBeUndefined();
+    expect(parseGitHubRef("github:ac.me/team-env")).toBeUndefined();
+  });
+});
+
+describe("createManifestReader 的 GitHub 路径", () => {
+  test("路径中的特殊字符会编码后再传给 gh api", async () => {
+    const sys = createFakeSys({
+      commands: () => ({ exitCode: 0, stdout: "schema_version: 1\n", stderr: "" }),
+    });
+    await createManifestReader(sys)("github:acme/team-env/配置/team kit.yaml".replace(" ", "_"));
+    expect(sys.execCalls[0]?.args.at(-1)).toBe(
+      `repos/acme/team-env/contents/${encodeURIComponent("配置")}/team_kit.yaml`,
+    );
+  });
+});
+
+describe("createManifestReader", () => {
+  test("支持 github: 清单及仓库内相对路径 extends，并透传代理给 gh", async () => {
+    const sys = createFakeSys({
+      commands: (cmd, args) => {
+        if (cmd === "gh" && args[0] === "api") {
+          const endpoint = args[args.length - 1];
+          if (endpoint === "repos/acme/team-env/contents/profiles/dev.kit.yaml") {
+            return {
+              exitCode: 0,
+              stdout: 'schema_version: 1\nextends: ./base.kit.yaml\npackages:\n  obsidian: { winget: Obsidian.Obsidian }\n',
+              stderr: "",
+            };
+          }
+          if (endpoint === "repos/acme/team-env/contents/profiles/base.kit.yaml") {
+            return {
+              exitCode: 0,
+              stdout: 'schema_version: 1\npackages:\n  git: { winget: Git.Git, brew: git }\n',
+              stderr: "",
+            };
+          }
+        }
+        return { exitCode: 1, stdout: "", stderr: "404 Not Found" };
+      },
+    });
+
+    const reader = createManifestReader(sys, { proxyUrl: "http://127.0.0.1:7890" });
+    const loaded = await loadManifest("github:acme/team-env/profiles/dev.kit.yaml", reader);
+    expect(loaded.errors).toEqual([]);
+    expect(loaded.resolved?.sources).toEqual([
+      "github:acme/team-env/profiles/base.kit.yaml",
+      "github:acme/team-env/profiles/dev.kit.yaml",
+    ]);
+    expect(Object.keys(loaded.resolved?.packages ?? {})).toEqual(["git", "obsidian"]);
+    expect(sys.execCalls[0]?.options.env?.HTTPS_PROXY).toBe("http://127.0.0.1:7890");
+  });
+
+  test("gh 未安装、未登录或找不到文件时给出中文提示", async () => {
+    const noGh = createFakeSys();
+    const res1 = await loadManifest("github:acme/team-env", createManifestReader(noGh));
+    expect(res1.errors[0]?.message).toContain("未安装 GitHub CLI");
+
+    const notLogged = createFakeSys({
+      commands: () => ({ exitCode: 1, stdout: "", stderr: "To get started with GitHub CLI, please run: gh auth login" }),
+    });
+    const res2 = await loadManifest("github:acme/team-env", createManifestReader(notLogged));
+    expect(res2.errors[0]?.message).toContain("尚未登录 GitHub");
+
+    const notFound = createFakeSys({
+      commands: () => ({ exitCode: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" }),
+    });
+    const res3 = await loadManifest("github:acme/team-env", createManifestReader(notFound));
+    expect(res3.errors[0]?.message).toContain("找不到 kit.yaml");
+  });
+});
+
+describe("扫描解析器", () => {
+  test("parseWingetExport 提取 PackageIdentifier 并转小写", () => {
+    const json = JSON.stringify({
+      Sources: [
+        {
+          Packages: [
+            { PackageIdentifier: "Git.Git" },
+            { PackageIdentifier: "ZedIndustries.Zed" },
+          ],
+        },
+      ],
+    });
+    expect([...parseWingetExport(json)]).toEqual(["git.git", "zedindustries.zed"]);
+  });
+
+  test("parseBrewInstalled 提取 formula 和 cask", () => {
+    const json = JSON.stringify({
+      formulae: [{ name: "git", full_name: "git" }, { name: "gh" }],
+      casks: [{ token: "zed" }, { token: "obsidian" }],
+    });
+    const parsed = parseBrewInstalled(json);
+    expect([...parsed.formulas]).toEqual(["git", "gh"]);
+    expect([...parsed.casks]).toEqual(["zed", "obsidian"]);
+  });
+
+  test("parseMiseList 解析运行环境与工具", () => {
+    const json = JSON.stringify({
+      node: [{ version: "22.11.0", requested_version: "22.11.0", installed: true, active: true }],
+      python: [{ version: "3.12.7", requested_version: "3.12", installed: true, active: true }],
+      "npm:@salesforce/cli": [{ version: "2.162.7", requested_version: "2", installed: true, active: true }],
+    });
+    const parsed = parseMiseList(json);
+    expect(parsed.node?.[0]?.version).toBe("22.11.0");
+    expect(parsed.python?.[0]?.requestedVersion).toBe("3.12");
+    expect(parsed["npm:@salesforce/cli"]?.[0]?.version).toBe("2.162.7");
+  });
+});
+
+describe("versionMatches", () => {
+  test("按 mise 前缀段规则匹配版本", () => {
+    expect(versionMatches("3.12", { version: "3.12.7", installed: true, active: true })).toBe(true);
+    expect(versionMatches("3.1", { version: "3.12.7", installed: true, active: true })).toBe(false);
+    expect(versionMatches("3.12", { version: "3.120.0", installed: true, active: true })).toBe(false);
+    expect(versionMatches("zulu-21", { version: "zulu-21.0.13.1", installed: true, active: true })).toBe(true);
+    expect(versionMatches("2", { version: "2.162.7", installed: true, active: true })).toBe(true);
+    expect(versionMatches("22.11.0", { version: "22.11.0", installed: false, active: false })).toBe(false);
+  });
+});
+
+describe("scanMachine + planApply + formatApplyPlan", () => {
+  test("Windows：综合对比软件、运行环境与工具，并清理 winget 临时文件", async () => {
+    let writtenTempPath = "";
+    const sys = createFakeSys({
+      platform: "windows",
+      commands: async (cmd, args) => {
+        if (cmd === "winget" && args[0] === "export") {
+          writtenTempPath = args[2]!;
+          await sys.writeFile(
+            writtenTempPath,
+            JSON.stringify({ Sources: [{ Packages: [{ PackageIdentifier: "Git.Git" }] }] }),
+          );
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (cmd === "mise" && args[0] === "ls") {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              node: [{ version: "20.10.0", requested_version: "20", installed: true, active: true }],
+              python: [{ version: "3.12.7", requested_version: "3.12", installed: true, active: true }],
+              java: [{ version: "zulu-21.0.13.1", requested_version: "zulu-21", installed: true, active: true }],
+              "npm:pnpm": [{ version: "9.15.0", requested_version: "9", installed: true, active: true }],
+            }),
+            stderr: "",
+          };
+        }
+        return { exitCode: -1, stdout: "", stderr: "not found", notFound: true };
+      },
+    });
+
+    const state = await scanMachine(sys);
+    expect(writtenTempPath).not.toBe("");
+    // 验证 winget export 临时文件已被清理
+    expect(await sys.exists(writtenTempPath)).toBe(false);
+
+    const plan = planApply(
+      {
+        sources: ["team.kit.yaml", "my.kit.yaml"],
+        packages: {
+          git: { winget: "Git.Git", brew: "git", from: "team.kit.yaml" },
+          zed: { winget: "ZedIndustries.Zed", cask: "zed", from: "my.kit.yaml" },
+          raycast: { cask: "raycast", from: "my.kit.yaml" },
+        },
+        runtimes: {
+          node: { versions: ["22.11.0"], from: "team.kit.yaml" },
+          python: { versions: ["3.12"], from: "team.kit.yaml" },
+          java: { versions: ["zulu-17", "zulu-21"], from: "team.kit.yaml" },
+        },
+        tools: {
+          "npm:pnpm": { version: "9", from: "team.kit.yaml" },
+          "npm:@salesforce/cli": { version: "2", from: "team.kit.yaml" },
+        },
+      },
+      state,
+    );
+
+    expect(plan.needMise).toBe(false);
+    expect(plan.packages.map((p) => [p.id, p.status])).toEqual([
+      ["git", "installed"],
+      ["zed", "install"],
+      ["raycast", "unsupported"],
+    ]);
+    expect(plan.runtimes.map((r) => [r.name, r.status, r.missing])).toEqual([
+      ["node", "mismatch", ["22.11.0"]],
+      ["python", "installed", []],
+      ["java", "mismatch", ["zulu-17"]],
+    ]);
+    expect(plan.tools.map((t) => [t.name, t.status])).toEqual([
+      ["npm:pnpm", "installed"],
+      ["npm:@salesforce/cli", "install"],
+    ]);
+
+    const output = formatApplyPlan(plan, { dryRun: true });
+    expect(output).toContain("安装计划（预览模式 --dry-run，不会改动本机）");
+    expect(output).toContain("✓ git  已安装");
+    expect(output).toContain("+ zed  要安装");
+    expect(output).toContain("— raycast  Windows 上不适用");
+    expect(output).toContain("（来自 team.kit.yaml）");
+    expect(output).toContain("（来自 my.kit.yaml）");
+    expect(output).toContain("汇总：要安装 2 项，版本不同 2 项，已安装 3 项，当前系统不适用 1 项。");
+    expect(output).toContain("未对本机做任何改动");
+  });
+
+  test("未安装 mise 时提示需要先安装 mise，运行环境和工具全列为要安装", async () => {
+    const sys = createFakeSys({
+      platform: "windows",
+      commands: {
+        // mise 不存在（默认 notFound）
+      },
+    });
+    const state = await scanMachine(sys);
+    expect(state.miseInstalled).toBe(false);
+
+    const plan = planApply(
+      {
+        sources: ["team.kit.yaml"],
+        packages: {},
+        runtimes: { node: { versions: ["22.11.0"], from: "team.kit.yaml" } },
+        tools: { "npm:pnpm": { version: "9", from: "team.kit.yaml" } },
+      },
+      state,
+    );
+
+    expect(plan.needMise).toBe(true);
+    expect(plan.runtimes[0]?.status).toBe("install");
+    expect(plan.tools[0]?.status).toBe("install");
+
+    const output = formatApplyPlan(plan, { dryRun: true });
+    expect(output).toContain("需要先安装 mise");
+  });
+
+  test("macOS：对比 brew formula 与 cask", async () => {
+    const sys = createFakeSys({
+      platform: "macos",
+      commands: {
+        "brew info --json=v2 --installed": {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            formulae: [{ name: "git" }],
+            casks: [{ token: "zed" }],
+          }),
+        },
+        "mise ls --json": { exitCode: 0, stdout: "{}" },
+      },
+    });
+
+    const state = await scanMachine(sys);
+    const plan = planApply(
+      {
+        sources: ["team.kit.yaml"],
+        packages: {
+          git: { winget: "Git.Git", brew: "git", from: "team.kit.yaml" },
+          zed: { winget: "ZedIndustries.Zed", cask: "zed", from: "team.kit.yaml" },
+          obsidian: { winget: "Obsidian.Obsidian", cask: "obsidian", from: "team.kit.yaml" },
+          powertoys: { winget: "Microsoft.PowerToys", from: "team.kit.yaml" },
+        },
+        runtimes: {},
+        tools: {},
+      },
+      state,
+    );
+
+    expect(plan.packages.map((p) => [p.id, p.status])).toEqual([
+      ["git", "installed"],
+      ["zed", "installed"],
+      ["obsidian", "install"],
+      ["powertoys", "unsupported"],
+    ]);
+  });
+});

@@ -1,4 +1,20 @@
-import { VERSION } from "@kitport/core";
+import {
+  checkGitHub,
+  createManifestReader,
+  createRealSys,
+  detectProxy,
+  formatApplyPlan,
+  formatError,
+  formatGitHubCheckResult,
+  isGitHubRef,
+  loadManifest,
+  planApply,
+  scanMachine,
+  type GitHubCheckResult,
+  type ManifestReader,
+  type Sys,
+  VERSION,
+} from "@kitport/core";
 
 const HELP = `kitport ${VERSION}
 
@@ -7,28 +23,107 @@ const HELP = `kitport ${VERSION}
   kp sync     按清单安装，或在多台电脑之间保持一致
 
 团队场景：
-  kp apply <地址>   按团队清单安装
-  kp check          检查本机是否与清单一致
+  kp apply <地址> --dry-run   按清单预览将要安装的内容（不改动本机）
+  kp check                    检查本机是否与清单一致`;
 
-（M0 骨架：以上命令尚未实现）`;
+export interface CliIO {
+  out: (text: string) => void;
+  err: (text: string) => void;
+}
 
-function main(argv: string[]): number {
-  const [cmd] = argv;
+const defaultIO: CliIO = {
+  out: (text) => console.log(text),
+  err: (text) => console.error(text),
+};
+
+async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number> {
+  let target: string | undefined;
+  let dryRun = false;
+
+  for (const arg of args) {
+    if (arg === "--dry-run") {
+      dryRun = true;
+    } else if (arg === "-h" || arg === "--help") {
+      io.out("用法：kp apply <本地路径或 github:<owner>/<repo>[/<路径>]> --dry-run");
+      return 0;
+    } else if (arg.startsWith("-")) {
+      io.err(`未知选项：${arg}\n用法：kp apply <地址> --dry-run`);
+      return 1;
+    } else if (target === undefined) {
+      target = arg;
+    } else {
+      io.err(`参数过多：${arg}\n用法：kp apply <地址> --dry-run`);
+      return 1;
+    }
+  }
+
+  if (!target) {
+    io.err("请指定清单路径或 GitHub 地址。\n用法：kp apply <地址> --dry-run");
+    return 1;
+  }
+
+  if (!dryRun) {
+    io.err(`安装功能尚未实现，请先加上 --dry-run 预览计划：\n  kp apply ${target} --dry-run`);
+    return 1;
+  }
+
+  const retryCommand = `kp apply ${target} --dry-run`;
+  const proxy = await detectProxy(sys);
+  const baseReader = createManifestReader(sys, { proxyUrl: proxy.url });
+
+  // 第一次要读 GitHub 上的清单时（入口清单，或本地清单 extends 的 GitHub 清单）先检查连通性，不通即停
+  let netFailure: GitHubCheckResult | undefined;
+  let netChecked = false;
+  const reader: ManifestReader = async (ref, from) => {
+    const needsGitHub = isGitHubRef(ref) || (from !== undefined && isGitHubRef(from));
+    if (needsGitHub && !netChecked) {
+      netChecked = true;
+      const net = await checkGitHub(sys);
+      if (!net.ok) netFailure = net;
+    }
+    if (needsGitHub && netFailure) throw new Error("无法访问 GitHub");
+    return baseReader(ref, from);
+  };
+
+  const loaded = await loadManifest(target, reader);
+  if (netFailure) {
+    io.err(formatGitHubCheckResult(netFailure, retryCommand));
+    return 1;
+  }
+  if (!loaded.resolved) {
+    for (const e of loaded.errors) io.err(formatError(e));
+    return 1;
+  }
+
+  // 第一次运行 winget 时可能要十几秒（更新软件源），先告诉用户在做什么
+  io.err("正在扫描本机已安装的软件和运行环境…");
+  const state = await scanMachine(sys);
+  const plan = planApply(loaded.resolved, state);
+  io.out(formatApplyPlan(plan, { dryRun: true }));
+  return 0;
+}
+
+export async function runCli(argv: string[], sys: Sys = createRealSys(), io: CliIO = defaultIO): Promise<number> {
+  const [cmd, ...rest] = argv;
   switch (cmd) {
     case "--version":
     case "-v":
-      console.log(VERSION);
+      io.out(VERSION);
       return 0;
     case undefined:
     case "help":
     case "--help":
     case "-h":
-      console.log(HELP);
+      io.out(HELP);
       return 0;
+    case "apply":
+      return handleApply(rest, sys, io);
     default:
-      console.error(`未知命令：${cmd}\n运行 kp help 查看用法。`);
+      io.err(`未知命令：${cmd}\n运行 kp help 查看用法。`);
       return 1;
   }
 }
 
-process.exit(main(process.argv.slice(2)));
+if (import.meta.main) {
+  process.exit(await runCli(process.argv.slice(2)));
+}
