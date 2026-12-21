@@ -312,7 +312,7 @@
 | 3 | ✅ 检查 GitHub 能否访问，读取系统代理设置（2026-12-21 完成） | 否 | 问题 2 |
 | 4 | ✅ `kp apply --dry-run`：对比清单和本机，列出计划（支持本地与 `github:` 清单，2026-12-21 完成） | 否 | 只读，可在开发电脑上反复测 |
 | 5 | ✅ `kp check`：检查实际执行到的版本与来源路径（2026-12-21 完成） | 否 | 问题 23 |
-| 6 | 准备依赖：mise 安装并在 PowerShell / zsh / fish 中激活；macOS 自动装 Homebrew；没有 `gh` 就装上 | 是 | 体验要求 2、3 |
+| 6 | ✅ 准备依赖：按需安装 mise / gh / macOS Homebrew，备份并把 mise shims 加入用户 PATH（2026-12-21 完成） | 是 | 体验要求 2、3 |
 | 7 | `kp apply` 执行：并行下载、顺序安装；Windows 只授权一次；失败汇总；中断续装 | 是 | 体验要求 1、4，问题 19、20 |
 | 8 | 安装脚本 `install.ps1` / `install.sh`（Bun 运行时 + kp.js + 启动脚本）和 `kp self-update`；实测 `.cmd` 的 Ctrl+C 提示、下载来的 `.ps1` 是否被执行策略拦 | 是 | M0 结果 1、6 |
 | 9 | 发布流程：GitHub Actions 打包 kp.js 并生成 SHA256；GitHub Pages + `kitport.kelvoid.com`（DNS 由用户添加） | 否 | — |
@@ -324,6 +324,9 @@
 - **代理要传给子进程**（第 6、7 项）：连通性检查能用 Windows 系统代理，但 mise、gh 等工具只读 `HTTPS_PROXY` 环境变量。运行它们时要把检测到的代理通过环境变量传过去，否则检查通过了，安装却会失败。
 - **待验证：公司证书**（第 8 项）：Bun 有 `--use-system-ca` 选项，默认很可能用自带证书库、不认 Windows 系统证书库。要在会替换 HTTPS 证书的网络里实测；如果属实，启动脚本 `kp.cmd` 用 `bun --use-system-ca` 运行 kp.js，并修改证书失败时的提示。
 - **已知限制**：Bun 的 fetch 不支持 socks 代理。系统代理或 `ALL_PROXY` 是 socks 时按直连并提示；`HTTPS_PROXY` 是 socks 时 Bun 会直接使用它、无法改为直连，提示用户改成 HTTP 代理。
+- **改用户 PATH 必须保留注册表类型**（第 6 项评审发现）：用户 PATH 通常是 `REG_EXPAND_SZ`，里面有 `%USERPROFILE%`、`%NVM_HOME%` 这类条目。用 .NET Framework 的 `SetEnvironmentVariable` 写回会变成 `REG_SZ`，这些条目全部失效（nvm、WindowsApps 下的 winget 都会找不到）。现在统一通过 `Sys.readUserEnv` / `writeUserEnv` 读写：不展开 `%变量%`、保留类型、输出用 UTF-8。以后任何改环境变量的地方都要走这两个方法。
+- **第 7 项：装完 mise、gh 后当前进程找不到它们**：winget 把新 PATH 写进注册表，但正在运行的 kp 进程里的 PATH 不会变，紧接着调用 `mise install` 会报找不到命令。装完后要从注册表重新读取 PATH 更新到当前进程，或用完整路径调用。
+- **待验证：Homebrew 自动安装**（有 Mac 时）：安装脚本要输入电脑密码，现在设了 `NONINTERACTIVE=1`，需要交互时会直接失败而不是卡住。要在真机上确认，并考虑改成在终端里交互运行。
 
 ## 八、开发流程
 

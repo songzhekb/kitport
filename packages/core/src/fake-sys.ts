@@ -1,6 +1,16 @@
 // 测试用内存版 Sys 实现：不访问真实文件系统、注册表、子进程和网络。
 // 后续测试 GitHub 连通性、kp apply --dry-run、kp check 等逻辑时直接注入使用。
-import type { ExecOptions, ExecResult, HttpOptions, HttpResponse, Platform, RegistryValue, Sys } from "./sys.ts";
+import type {
+  ExecOptions,
+  ExecResult,
+  HttpOptions,
+  HttpResponse,
+  Platform,
+  RegistryValue,
+  Sys,
+  UserEnvKind,
+  UserEnvValue,
+} from "./sys.ts";
 
 export type CommandHandler = (command: string, args: string[], options: ExecOptions) => ExecResult | Promise<ExecResult>;
 export type HttpHandler = (url: string, options: HttpOptions) => HttpResponse | Promise<HttpResponse>;
@@ -13,6 +23,8 @@ export interface FakeSysOptions {
   files?: Record<string, string>;
   /** 键格式：`${keyPath}\\${valueName}`，大小写不敏感 */
   registry?: Record<string, RegistryValue>;
+  /** HKCU\Environment 下各变量的注册表类型（值放在 registry 里），未指定时为 ExpandString */
+  userEnvKinds?: Record<string, UserEnvKind>;
   /**
    * 预设命令响应：
    * - 传对象时，按 `${command} ${args.join(" ")}`.trim() 精确匹配
@@ -40,6 +52,8 @@ export interface HttpCall {
 
 export interface FakeSys extends Sys {
   readonly files: Map<string, string>;
+  /** writeUserEnv 的调用记录 */
+  readonly userEnvWrites: { name: string; value: string; kind: UserEnvKind }[];
   readonly execCalls: ExecCall[];
   readonly httpCalls: HttpCall[];
 }
@@ -144,6 +158,25 @@ export function createFakeSys(options: FakeSysOptions = {}): FakeSys {
     return [...entries].sort();
   };
 
+  const userEnvKinds = new Map<string, UserEnvKind>(
+    Object.entries(options.userEnvKinds ?? {}).map(([k, v]) => [k.toLowerCase(), v]),
+  );
+  const userEnvWrites: { name: string; value: string; kind: UserEnvKind }[] = [];
+
+  const readUserEnv = async (name: string): Promise<UserEnvValue> => {
+    if (platform !== "windows") return { value: "" };
+    const v = registry.get(registryKey("HKCU\\Environment", name));
+    if (v === undefined) return { value: "" };
+    return { value: String(v), kind: userEnvKinds.get(name.toLowerCase()) ?? "ExpandString" };
+  };
+
+  const writeUserEnv = async (name: string, value: string, kind: UserEnvKind): Promise<void> => {
+    if (platform !== "windows") throw new Error("只有 Windows 有用户环境变量注册表");
+    userEnvWrites.push({ name, value, kind });
+    registry.set(registryKey("HKCU\\Environment", name), value);
+    userEnvKinds.set(name.toLowerCase(), kind);
+  };
+
   const readRegistryValue = async (keyPath: string, valueName: string): Promise<RegistryValue | undefined> => {
     if (platform !== "windows") return undefined;
     return registry.get(registryKey(keyPath, valueName));
@@ -176,6 +209,9 @@ export function createFakeSys(options: FakeSysOptions = {}): FakeSys {
     exists,
     readDir,
     readRegistryValue,
+    readUserEnv,
+    writeUserEnv,
+    userEnvWrites,
     httpRequest,
   };
 }
