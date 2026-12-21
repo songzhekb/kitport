@@ -1,7 +1,7 @@
 // M1 第 6 项：准备底层依赖（mise、gh、macOS Homebrew）并启用 mise（将 shims 目录加入用户 PATH）。
 // 改动前先备份原 PATH / 配置文件，所有系统操作均通过 Sys 接口完成。
 import { posix, win32 } from "node:path";
-import type { Platform, Sys } from "./sys.ts";
+import type { Platform, Sys, UserEnvKind } from "./sys.ts";
 
 function joinFor(platform: Platform, ...parts: string[]): string {
   return platform === "windows" ? win32.join(...parts) : posix.join(...parts);
@@ -16,8 +16,10 @@ export interface DepsState {
   miseInstalled: boolean;
   ghInstalled: boolean;
   miseShimsDir: string;
-  /** Windows 用户级 PATH 原文（来自 HKCU\Environment\Path） */
+  /** Windows 用户级 PATH 原文（来自 HKCU\Environment\Path，不展开 %变量%） */
   userPath?: string;
+  /** 用户级 PATH 的注册表类型；写回时必须保留，否则 %变量% 会失效 */
+  userPathKind?: UserEnvKind;
   /** mise shims 目录是否已在持久化的用户 PATH / shell 配置中 */
   miseShimsEnabled: boolean;
   /** 本机检测到的已有版本管理器（只提示，不改动） */
@@ -71,20 +73,36 @@ function normalizePathEntry(p: string): string {
   return p.trim().replace(/[\\/]+$/, "").toLowerCase();
 }
 
-/** 判断 Windows PATH 字符串中是否已包含目标目录（忽略大小写和末尾斜杠） */
-export function pathContainsDir(pathValue: string | undefined, dir: string): boolean {
+/** 展开 %变量%（找不到的变量原样保留） */
+export function expandWindowsEnv(text: string, env: (name: string) => string | undefined): string {
+  return text.replace(/%([^%;]+)%/g, (whole, name: string) => env(name) ?? whole);
+}
+
+/**
+ * 判断 Windows PATH 字符串中是否已包含目标目录（忽略大小写和末尾斜杠）。
+ * 传入 env 时会先展开条目里的 %变量%，这样 %LOCALAPPDATA%\mise\shims 也能认出来。
+ */
+export function pathContainsDir(
+  pathValue: string | undefined,
+  dir: string,
+  env?: (name: string) => string | undefined,
+): boolean {
   if (!pathValue) return false;
   const target = normalizePathEntry(dir);
   if (!target) return false;
   return pathValue
     .split(";")
-    .map(normalizePathEntry)
+    .map((entry) => normalizePathEntry(env ? expandWindowsEnv(entry, env) : entry))
     .some((entry) => entry === target);
 }
 
-/** 把目录追加到 Windows 用户级 PATH 末尾（幂等，不覆盖已有顺序） */
-export function appendWindowsPath(currentPath: string | undefined, dir: string): { next: string; changed: boolean } {
-  if (pathContainsDir(currentPath, dir)) {
+/** 把目录追加到 Windows 用户级 PATH 末尾（幂等，不覆盖已有顺序，其他条目原样保留，包括 %变量%） */
+export function appendWindowsPath(
+  currentPath: string | undefined,
+  dir: string,
+  env?: (name: string) => string | undefined,
+): { next: string; changed: boolean } {
+  if (pathContainsDir(currentPath, dir, env)) {
     return { next: currentPath ?? "", changed: false };
   }
   const parts = (currentPath ?? "")
@@ -122,20 +140,18 @@ function detectConflictingManagers(pathValue: string | undefined): string[] {
 /** 检测本机依赖状态（只读，不改动电脑） */
 export async function detectDepsState(sys: Sys): Promise<DepsState> {
   const miseShimsDir = resolveMiseShimsDir(sys);
-  const [wingetRes, brewRes, miseRes, ghRes, userPathRaw] = await Promise.all([
+  const [wingetRes, brewRes, miseRes, ghRes, userPathEnv] = await Promise.all([
     sys.platform === "windows" ? sys.exec("winget", ["--version"], { timeoutMs: 5000 }) : Promise.resolve(undefined),
     sys.platform === "macos" ? sys.exec("brew", ["--version"], { timeoutMs: 5000 }) : Promise.resolve(undefined),
     sys.exec("mise", ["--version"], { timeoutMs: 5000 }),
     sys.exec("gh", ["--version"], { timeoutMs: 5000 }),
-    sys.platform === "windows"
-      ? sys.readRegistryValue(WINDOWS_USER_ENV_KEY, "Path")
-      : Promise.resolve(undefined),
+    sys.platform === "windows" ? sys.readUserEnv("Path") : Promise.resolve(undefined),
   ]);
 
-  const userPath = typeof userPathRaw === "string" ? userPathRaw : undefined;
+  const userPath = userPathEnv?.kind ? userPathEnv.value : undefined;
   let miseShimsEnabled = false;
   if (sys.platform === "windows") {
-    miseShimsEnabled = pathContainsDir(userPath, miseShimsDir);
+    miseShimsEnabled = pathContainsDir(userPath, miseShimsDir, (n) => sys.env(n));
   } else {
     const zshrc = joinFor(sys.platform, sys.homeDir, ".zshrc");
     if (await sys.exists(zshrc)) {
@@ -156,6 +172,7 @@ export async function detectDepsState(sys: Sys): Promise<DepsState> {
     ghInstalled: !ghRes.notFound && ghRes.exitCode === 0,
     miseShimsDir,
     userPath,
+    userPathKind: userPathEnv?.kind,
     miseShimsEnabled,
     conflictingManagers: detectConflictingManagers(sys.env("PATH")),
   };
@@ -216,7 +233,7 @@ export function planDeps(state: DepsState, req: DepsRequirements, homeDir: strin
     }
 
     if (state.miseShimsEnabled) {
-      alreadyReady.push("终端环境路径");
+      alreadyReady.push("终端已能使用 kitport 安装的版本");
     } else {
       actions.push({
         kind: "enable-mise-shims",
@@ -266,10 +283,12 @@ export async function executeDepsPlan(
     options.onProgress?.(`正在执行：${action.label}（${action.detail}）…`);
 
     if (action.kind === "install-brew") {
+      // 未在真机验证（暂无 Mac）。安装脚本需要输入电脑密码，而这里 stdin 是关闭的：
+      // 设 NONINTERACTIVE=1 让它在需要交互时直接失败，而不是一直卡住。第 8 项再改成在终端里交互运行
       const res = await sys.exec(
         "/bin/bash",
         ["-c", '$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)'],
-        { env: proxyEnv, timeoutMs: 25 * 60 * 1000 },
+        { env: { ...proxyEnv, NONINTERACTIVE: "1" }, timeoutMs: 25 * 60 * 1000 },
       );
       if (res.exitCode !== 0) {
         results.push({ action, status: "failed", error: res.stderr.trim() || `退出码 ${res.exitCode}` });
@@ -282,6 +301,7 @@ export async function executeDepsPlan(
 
     if (action.kind === "install-gh" || action.kind === "install-mise") {
       const isGh = action.kind === "install-gh";
+      // winget 不读 HTTPS_PROXY（用系统代理），传 proxyEnv 只对 brew 有效
       const res =
         plan.platform === "windows"
           ? await sys.exec(
@@ -317,36 +337,46 @@ export async function executeDepsPlan(
     if (action.kind === "enable-mise-shims") {
       const shimsDir = action.shimsDir ?? resolveMiseShimsDir(sys);
       if (plan.platform === "windows") {
-        const currentRaw = await sys.readRegistryValue(WINDOWS_USER_ENV_KEY, "Path");
-        const current = typeof currentRaw === "string" ? currentRaw : "";
-        const { next, changed } = appendWindowsPath(current, shimsDir);
+        // 写入前重新读一次（不展开 %变量%，并读出注册表类型），其他条目原样保留
+        let current: string;
+        let kind: UserEnvKind;
+        try {
+          const env = await sys.readUserEnv("Path");
+          current = env.value;
+          // 用户 PATH 不存在时新建为 ExpandString（Windows 默认的类型）
+          kind = env.kind ?? "ExpandString";
+        } catch (e) {
+          results.push({ action, status: "failed", error: `读取用户 PATH 失败：${e instanceof Error ? e.message : String(e)}` });
+          continue;
+        }
+        const { next, changed } = appendWindowsPath(current, shimsDir, (n) => sys.env(n));
         if (!changed) {
           results.push({ action, status: "skipped" });
           continue;
         }
         const backupPath = joinFor("windows", plan.backupDir, `user-path-${stamp}.txt`);
-        await sys.writeFile(backupPath, `${current}\n`);
-
-        // 通过环境变量传值并用 .NET SetEnvironmentVariable 写入用户 PATH，避免 setx 1024 字符截断与转义问题
-        const res = await sys.exec(
-          "powershell",
+        await sys.writeFile(
+          backupPath,
           [
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "[Environment]::SetEnvironmentVariable('Path', $env:KITPORT_NEW_PATH, 'User')",
-          ],
-          { env: { KITPORT_NEW_PATH: next }, timeoutMs: 15000 },
+            "# kitport 备份：修改前的用户环境变量 Path",
+            `# 注册表类型：${kind}（${kind === "ExpandString" ? "REG_EXPAND_SZ" : "REG_SZ"}）`,
+            "# 恢复方法：在 PowerShell 中运行（把 <本文件> 换成这个文件的路径）",
+            `#   $v = (Get-Content '<本文件>' -Encoding UTF8)[-1]; [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true).SetValue('Path', $v, '${kind}')`,
+            current,
+            "",
+          ].join("\n"),
         );
-        if (res.exitCode !== 0) {
+
+        try {
+          await sys.writeUserEnv("Path", next, kind);
+          results.push({ action, status: "done", backupPath });
+        } catch (e) {
           results.push({
             action,
             status: "failed",
             backupPath,
-            error: res.stderr.trim() || `写入用户 PATH 失败（退出码 ${res.exitCode}）`,
+            error: `写入用户 PATH 失败：${e instanceof Error ? e.message : String(e)}`,
           });
-        } else {
-          results.push({ action, status: "done", backupPath });
         }
       } else {
         const zshrc = joinFor(plan.platform, sys.homeDir, ".zshrc");

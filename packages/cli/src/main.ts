@@ -38,8 +38,10 @@ const HELP = `kitport ${VERSION}
 export interface CliIO {
   out: (text: string) => void;
   err: (text: string) => void;
-  /** 交互式确认；未提供时从标准输入读取（非交互终端返回 false） */
+  /** 交互式确认；未提供时从标准输入读取 */
   confirm?: (prompt: string) => Promise<boolean>;
+  /** 能否向用户提问；未提供时视为可以（测试里注入 confirm 即可） */
+  isInteractive?: () => boolean;
 }
 
 async function defaultConfirm(prompt: string): Promise<boolean> {
@@ -57,6 +59,7 @@ const defaultIO: CliIO = {
   out: (text) => console.log(text),
   err: (text) => console.error(text),
   confirm: defaultConfirm,
+  isInteractive: () => process.stdin.isTTY === true,
 };
 
 async function loadManifestForCli(
@@ -151,6 +154,11 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
   if (depsPlan.actions.length > 0) {
     io.out(formatDepsPlan(depsPlan));
     if (!yes) {
+      // 脚本或 CI 里没法提问：明确报错，不要静默取消后返回 0（调用方会以为已经准备好了）
+      if (io.isInteractive && !io.isInteractive()) {
+        io.err(`当前不是交互终端，无法确认上面的改动。确认无误后请加 --yes 重新运行：\n  kp apply ${target} --yes`);
+        return 1;
+      }
       const confirmFn = io.confirm ?? defaultConfirm;
       const confirmed = await confirmFn("\n继续？[Y/n] ");
       if (!confirmed) {

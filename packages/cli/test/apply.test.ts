@@ -44,6 +44,24 @@ describe("CLI kp apply", () => {
     expect(sys.execCalls.some((c) => c.args[0] === "install")).toBe(false);
   });
 
+  test("非交互终端且没加 --yes 时报错返回 1，不提问也不改动电脑", async () => {
+    const filePath = resolve(process.cwd(), "team.kit.yaml");
+    const sys = createFakeSys({
+      platform: "windows",
+      env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
+      files: { [filePath]: 'schema_version: 1\nruntimes:\n  node: "22.11.0"\n' },
+      commands: { "winget --version": { exitCode: 0, stdout: "v1.9.0\n" } },
+    });
+    const { err, prompts, io } = captureIO(true);
+    const code = await runCli(["apply", "./team.kit.yaml"], sys, { ...io, isInteractive: () => false });
+    expect(code).toBe(1);
+    expect(prompts).toHaveLength(0);
+    expect(err.join("\n")).toContain("当前不是交互终端");
+    expect(err.join("\n")).toContain("kp apply ./team.kit.yaml --yes");
+    expect(sys.execCalls.some((c) => c.args[0] === "install")).toBe(false);
+    expect(sys.userEnvWrites).toEqual([]);
+  });
+
   test("不加 --dry-run 且带 --yes 时自动执行依赖准备并跳过确认", async () => {
     const filePath = resolve(process.cwd(), "team.kit.yaml");
     const sys = createFakeSys({

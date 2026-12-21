@@ -115,12 +115,52 @@ describe("detectDepsState + planDeps", () => {
 });
 
 describe("executeDepsPlan", () => {
-  test("Windows：安装依赖、备份原用户 PATH 并通过 PowerShell 写入新 PATH", async () => {
+  test("用户 PATH 是 REG_SZ 时写回仍用 REG_SZ；已有 %LOCALAPPDATA%\\mise\\shims 时认作已启用", async () => {
+    const sz = createFakeSys({
+      platform: "windows",
+      env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
+      registry: { [`${WINDOWS_USER_ENV_KEY}\\Path`]: "C:\\bin" },
+      userEnvKinds: { Path: "String" },
+      commands: () => ({ exitCode: 0, stdout: "", stderr: "" }),
+    });
+    const plan = planDeps(await detectDepsState(sz), { needMise: true, needGh: false }, sz.homeDir);
+    await executeDepsPlan(plan, sz);
+    expect(sz.userEnvWrites[0]?.kind).toBe("String");
+
+    const already = createFakeSys({
+      platform: "windows",
+      env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
+      registry: { [`${WINDOWS_USER_ENV_KEY}\\Path`]: "C:\\bin;%LOCALAPPDATA%\\mise\\shims" },
+      commands: () => ({ exitCode: 0, stdout: "", stderr: "" }),
+    });
+    const state = await detectDepsState(already);
+    expect(state.miseShimsEnabled).toBe(true);
+    expect(planDeps(state, { needMise: true, needGh: false }, already.homeDir).actions).toEqual([]);
+  });
+
+  test("读取用户 PATH 失败时不写入、不备份", async () => {
+    const sys = createFakeSys({ platform: "windows", commands: () => ({ exitCode: 0, stdout: "", stderr: "" }) });
+    sys.readUserEnv = async () => {
+      throw new Error("boom");
+    };
+    const result = await executeDepsPlan(
+      { platform: "windows", actions: [{ kind: "enable-mise-shims", label: "x", detail: "", shimsDir: "C:\\s" }], alreadyReady: [], conflictingManagers: [], backupDir: "C:\\b" },
+      sys,
+    );
+    expect(result.ok).toBe(false);
+    expect(result.results[0]?.error).toContain("读取用户 PATH 失败：boom");
+    expect(sys.userEnvWrites).toEqual([]);
+    expect([...sys.files.keys()]).toEqual([]);
+  });
+
+  test("Windows：安装依赖、备份原用户 PATH，写入时保留 %变量% 和注册表类型", async () => {
+    const original = "%USERPROFILE%\\AppData\\Local\\Microsoft\\WindowsApps;%NVM_HOME%;C:\\Users\\alice\\bin";
     const sys = createFakeSys({
       platform: "windows",
       homeDir: "C:\\Users\\alice",
-      env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
-      registry: { [`${WINDOWS_USER_ENV_KEY}\\Path`]: "C:\\Users\\alice\\bin" },
+      env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local", USERPROFILE: "C:\\Users\\alice" },
+      registry: { [`${WINDOWS_USER_ENV_KEY}\\Path`]: original },
+      userEnvKinds: { Path: "ExpandString" },
       commands: (cmd) => {
         if (cmd === "winget" || cmd === "powershell") return { exitCode: 0, stdout: "", stderr: "" };
         return { exitCode: -1, stdout: "", stderr: "", notFound: true };
@@ -143,15 +183,17 @@ describe("executeDepsPlan", () => {
     expect(wingetInstallCalls).toHaveLength(2);
     expect(wingetInstallCalls[0]?.options.env?.HTTPS_PROXY).toBe("http://127.0.0.1:7890");
 
-    // 确认备份文件包含原用户 PATH
+    // 备份文件：注明类型和恢复方法，最后一行是原值（未展开）
     const pathStep = execResult.results[2]!;
     expect(pathStep.backupPath).toContain("user-path-20261221-231000.txt");
-    expect(await sys.readFile(pathStep.backupPath!)).toBe("C:\\Users\\alice\\bin\n");
+    const backup = await sys.readFile(pathStep.backupPath!);
+    expect(backup).toContain("# 注册表类型：ExpandString（REG_EXPAND_SZ）");
+    expect(backup.trimEnd().split("\n").at(-1)).toBe(original);
 
-    // 确认 PowerShell 通过 KITPORT_NEW_PATH 写入，不用 setx
-    const psCall = sys.execCalls.find((c) => c.command === "powershell");
-    expect(psCall?.options.env?.KITPORT_NEW_PATH).toContain("C:\\Users\\alice\\bin;");
-    expect(psCall?.options.env?.KITPORT_NEW_PATH?.toLowerCase()).toContain("mise");
+    // 写回：%变量% 原样保留，类型仍是 ExpandString，shims 追加在末尾
+    expect(sys.userEnvWrites).toEqual([
+      { name: "Path", value: `${original};C:\\Users\\alice\\AppData\\Local\\mise\\shims`, kind: "ExpandString" },
+    ]);
 
     const text = formatDepsExecutionResult(execResult);
     expect(text).toContain("原配置已备份到");

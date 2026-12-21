@@ -45,6 +45,41 @@ export interface HttpResponse {
 
 export type RegistryValue = string | number;
 
+/** 用户环境变量在注册表里的类型：ExpandString 里的 %变量% 会在使用时展开，String 不会 */
+export type UserEnvKind = "String" | "ExpandString";
+
+export interface UserEnvValue {
+  /** 原始文字（不展开 %变量%）；变量不存在时为空字符串 */
+  value: string;
+  /** 变量不存在时为 undefined */
+  kind?: UserEnvKind;
+}
+
+// 读写 HKCU\Environment 用的 PowerShell 脚本。名称、值、类型都通过环境变量传入，避免转义问题；
+// 输出固定为 UTF-8（Windows PowerShell 默认按系统代码页输出，日文系统上非 ASCII 路径会乱码）。
+// KITPORT_REG_SUBKEY 固定传 Environment，只为测试时能对临时键运行同一段脚本。
+export const READ_USER_ENV_PS = [
+  "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
+  "$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($env:KITPORT_REG_SUBKEY)",
+  "$name = $env:KITPORT_ENV_NAME",
+  "if ($k -and ($k.GetValueNames() -contains $name)) {",
+  "  $v = $k.GetValue($name, '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)",
+  "  @{ value = [string]$v; kind = $k.GetValueKind($name).ToString() } | ConvertTo-Json -Compress",
+  "} else { @{ value = ''; kind = $null } | ConvertTo-Json -Compress }",
+].join("; ").replace("{;", "{").replace("; }", " }");
+
+export const WRITE_USER_ENV_PS = [
+  "$ErrorActionPreference = 'Stop'",
+  "$kind = [Microsoft.Win32.RegistryValueKind]::$env:KITPORT_ENV_KIND",
+  "if ($kind -ne 'String' -and $kind -ne 'ExpandString') { throw 'unsupported kind' }",
+  "$k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($env:KITPORT_REG_SUBKEY)",
+  "$k.SetValue($env:KITPORT_ENV_NAME, $env:KITPORT_ENV_VALUE, $kind)",
+  "$k.Close()",
+  // 通知系统环境变量已变（WM_SETTINGCHANGE），新打开的终端才能拿到新值。
+  // SetEnvironmentVariable 每次都会广播；删除一个不存在的变量没有其他副作用
+  "if ($env:KITPORT_REG_SUBKEY -eq 'Environment') { [Environment]::SetEnvironmentVariable('KITPORT_SETTINGCHANGE', $null, 'User') }",
+].join("; ");
+
 export interface Sys {
   readonly platform: Platform;
   readonly homeDir: string;
@@ -62,6 +97,10 @@ export interface Sys {
   readDir(path: string): Promise<string[]>;
   /** 读取 Windows 注册表单个键值；键/值不存在或非 Windows 时返回 undefined */
   readRegistryValue(keyPath: string, valueName: string): Promise<RegistryValue | undefined>;
+  /** 读取 Windows 用户环境变量的原始文字和注册表类型（非 Windows 时返回空） */
+  readUserEnv(name: string): Promise<UserEnvValue>;
+  /** 写入 Windows 用户环境变量并保留指定类型，写完通知系统；失败时抛异常 */
+  writeUserEnv(name: string, value: string, kind: UserEnvKind): Promise<void>;
   /** 发送 HTTP/HTTPS 请求；超时或网络错误不会抛异常，而是返回 ok: false */
   httpRequest(url: string, options?: HttpOptions): Promise<HttpResponse>;
 }
@@ -269,6 +308,26 @@ export function createRealSys(): Sys {
     },
     readDir: (path) => readdir(path),
     readRegistryValue,
+    readUserEnv: async (name) => {
+      if (platform !== "windows") return { value: "" };
+      const res = await exec("powershell", ["-NoProfile", "-NonInteractive", "-Command", READ_USER_ENV_PS], {
+        env: { KITPORT_REG_SUBKEY: "Environment", KITPORT_ENV_NAME: name },
+        timeoutMs: 15000,
+      });
+      if (res.exitCode !== 0) throw new Error(res.stderr.trim() || `读取用户环境变量失败（退出码 ${res.exitCode}）`);
+      const data = JSON.parse(res.stdout.trim().replace(/^\uFEFF/, "")) as { value?: string; kind?: string | null };
+      const kind = data.kind === "String" || data.kind === "ExpandString" ? data.kind : undefined;
+      if (data.kind && !kind) throw new Error(`用户环境变量 ${name} 的类型是 ${data.kind}，kitport 不会改动它`);
+      return { value: data.value ?? "", kind };
+    },
+    writeUserEnv: async (name, value, kind) => {
+      if (platform !== "windows") throw new Error("只有 Windows 有用户环境变量注册表");
+      const res = await exec("powershell", ["-NoProfile", "-NonInteractive", "-Command", WRITE_USER_ENV_PS], {
+        env: { KITPORT_REG_SUBKEY: "Environment", KITPORT_ENV_NAME: name, KITPORT_ENV_VALUE: value, KITPORT_ENV_KIND: kind },
+        timeoutMs: 15000,
+      });
+      if (res.exitCode !== 0) throw new Error(res.stderr.trim() || `写入用户环境变量失败（退出码 ${res.exitCode}）`);
+    },
     httpRequest,
   };
 }
