@@ -1,5 +1,6 @@
 // 在模拟电脑上运行真实的 kp：界面、按键、流程都是真的，电脑是内存里的，不会安装或删除任何东西。
 // 用法：bun run demo [场景]（new / nvm / fail / store-python），进入后输入 init、sync、apply、check、reset、exit
+import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { createFakeSys, type ExecOptions, type ExecResult, type FakeSys } from "../packages/core/src/index.ts";
@@ -49,6 +50,9 @@ const ok = (stdout = ""): ExecResult => ({ exitCode: 0, stdout, stderr: "" });
 const failed = (stderr: string): ExecResult => ({ exitCode: 1, stdout: "", stderr });
 const notFound: ExecResult = { exitCode: -1, stdout: "", stderr: "", notFound: true };
 
+/** 模拟的安装文件哈希：同一个软件每次都一样 */
+const installerSha = (id: string) => createHash("sha256").update(id.toLowerCase()).digest("hex");
+
 /** 假 GitHub 上的仓库；传同一个给两台模拟电脑，就能测「第二台电脑找到清单」 */
 export type FakeRepos = Map<string, { description: string; file?: string }>;
 
@@ -95,9 +99,30 @@ export function simulatedMachine(name: string, delay = 120, repos: FakeRepos = n
     if (args[0] === "export") {
       const Packages = [...packages].map((PackageIdentifier) => ({ PackageIdentifier }));
       await sys.writeFile(args[2]!, JSON.stringify({ Sources: [{ Packages }] }));
+    } else if (args[0] === "download") {
+      const value = (name: string) => args[args.indexOf(name) + 1]!;
+      const id = value("--id");
+      // 微软商店的软件不能提前下载，和真的一样
+      if (/^9[a-z0-9]{11}$/i.test(id)) return failed("无法下载此程序包");
+      await download(options);
+      const base = `${value("--download-directory")}\\${id}`;
+      await sys.writeFile(`${base}.exe`, `installer of ${id}`);
+      await sys.writeFile(`${base}.yaml`, [
+        `PackageIdentifier: ${id}`,
+        "PackageVersion: 1.0.0",
+        "Installers:",
+        "- InstallerType: exe",
+        `  InstallerSha256: ${installerSha(id)}`,
+        "",
+      ].join("\n"));
     } else if (args[0] === "install" || args[0] === "uninstall") {
       const id = args[args.indexOf("--id") + 1]!;
-      await download(options);
+      // 安装文件已经在 winget 的临时文件夹里：不再下载，用完删掉
+      const ready = `${sys.tempDir}\\WinGet\\${id}.1.0.0\\${installerSha(id)}`;
+      if (args[0] === "install" && (await sys.exists(ready))) {
+        await Bun.sleep(delay);
+        await sys.removeFile(ready);
+      } else await download(options);
       if (args[0] === "uninstall") packages.delete(id.toLowerCase());
       else if (id === s.fail) return failed("安装程序哈希不匹配");
       else packages.add(id.toLowerCase());

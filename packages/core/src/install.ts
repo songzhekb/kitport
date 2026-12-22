@@ -4,10 +4,12 @@
 // - 运行环境：mise install 装齐清单里的所有版本，再用 mise use -g 把第一个设为全局默认
 // - 命令行工具：mise use -g 安装并设为全局默认
 // - 一项失败不影响其他项；重新运行时会重新扫描，已经装好的自动跳过（中断后接着装）
-// 暂未做（要先在真机上实测 winget 的行为）：Windows 只授权一次、先并行下载再逐个安装。
+// - Windows 上装前面几项时就开始下载后面的软件（prefetch.ts）
+// 暂未做：Windows 只授权一次。
 import type { ApplyPlan } from "./apply.ts";
 import { backupStamp, failureReason, joinFor, platformLabel, shortSource, wingetFailure, wingetInstall, wingetInstallOk } from "./common.ts";
 import { proxyEnvFor } from "./network.ts";
+import { startPrefetch } from "./prefetch.ts";
 import { createProgressParser, InstallProgress, type ProgressSink } from "./progress.ts";
 import type { MachineState } from "./scan.ts";
 import type { InstalledRecord } from "./state.ts";
@@ -29,6 +31,9 @@ export interface InstallStepResult {
   error?: string;
   /** 这次真正装上的（不是本来就有的），记下来供 kp reset 使用 */
   fresh?: boolean;
+  /** 这一项用了多少毫秒，其中等下载用了多少 */
+  totalMs?: number;
+  waitMs?: number;
 }
 
 export interface InstallResult {
@@ -133,16 +138,26 @@ export async function executeInstallPlan(
     miseConfigBackup ??= (await backupMiseConfig(sys, backupDir, stamp)) ?? "";
   };
 
+  // 只有一项要装时没有可以重叠的时间，直接安装
+  const downloadIds =
+    plan.platform === "windows" && steps.length > 1
+      ? plan.packages.flatMap((p) => (p.status === "install" && p.installer?.kind === "winget" ? [p.installer.name] : []))
+      : [];
+  const prefetch = downloadIds.length > 0 && (await has("winget")) ? startPrefetch(sys, downloadIds, PACKAGE_TIMEOUT_MS) : undefined;
+
   const runStep = async (step: InstallStep): Promise<void> => {
     const onWindows = step.kind === "package" && plan.platform === "windows";
     progress.begin(
       stepLabel(step),
       onWindows ? "如果弹出管理员授权窗口，请选「是」" : undefined,
     );
+    const startedAt = Date.now();
+    let waitMs: number | undefined;
+    let downloaded: string | undefined;
     const parse = createProgressParser(step.kind === "runtime" ? step.detail.split(", ").length : 1);
-    const onOutput = (chunk: string) => progress.update(parse(chunk));
+    const onOutput = (chunk: string) => progress.update(downloaded ? 1 : parse(chunk));
     const finish = (status: "done" | "failed", error?: string, fresh = status === "done") => {
-      results.push({ step, status, error, fresh });
+      results.push({ step, status, error, fresh, totalMs: Date.now() - startedAt, waitMs });
       progress.end(status === "done" ? undefined : (error ?? "失败"));
     };
 
@@ -154,13 +169,21 @@ export async function executeInstallPlan(
         finish("failed", `找不到 ${command}`);
         return;
       }
+      if (prefetch && installer.kind === "winget") {
+        downloaded = await prefetch.wait(installer.name, (fraction) => progress.update(fraction));
+        waitMs = Date.now() - startedAt;
+        progress.update(downloaded ? 1 : undefined);
+      }
       // winget 不读 HTTPS_PROXY（用系统代理），传 proxyEnv 只对 brew 有效
       const execOptions = { env: proxyEnv, timeoutMs: PACKAGE_TIMEOUT_MS, onOutput };
       const res =
         installer.kind === "winget"
           ? await wingetInstall(sys, installer.name, execOptions)
           : await sys.exec("brew", installer.kind === "cask" ? ["install", "--cask", installer.name] : ["install", installer.name], execOptions);
-      if (installer.kind === "winget" ? wingetInstallOk(res) : res.exitCode === 0) finish("done", undefined, res.exitCode === 0);
+      const ok = installer.kind === "winget" ? wingetInstallOk(res) : res.exitCode === 0;
+      // winget 用过会自己删；没用上的（如已经有别的版本）这里删。失败时留着，重新运行不用再下载
+      if (ok && downloaded) await sys.removeFile(downloaded).catch(() => {});
+      if (ok) finish("done", undefined, res.exitCode === 0);
       else finish("failed", installer.kind === "winget" ? wingetFailure(res, PACKAGE_TIMEOUT_MS) : failureReason(res, PACKAGE_TIMEOUT_MS));
       return;
     }
