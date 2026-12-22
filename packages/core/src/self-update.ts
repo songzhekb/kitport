@@ -8,9 +8,9 @@ import type { Platform, Sys } from "./sys.ts";
 export const DEFAULT_DOWNLOAD_BASE = "https://github.com/songzhekb/kitport/releases/latest/download";
 
 export const INSTALL_COMMAND: Record<Platform, string> = {
-  windows: "irm kitport.kelvoid.com/install.ps1 | iex",
-  macos: "curl -fsSL kitport.kelvoid.com/install.sh | sh",
-  linux: "curl -fsSL kitport.kelvoid.com/install.sh | sh",
+  windows: "irm https://kitport.kelvoid.com/install.ps1 | iex",
+  macos: "curl -fsSL https://kitport.kelvoid.com/install.sh | sh",
+  linux: "curl -fsSL https://kitport.kelvoid.com/install.sh | sh",
 };
 
 export interface SelfUpdateOptions {

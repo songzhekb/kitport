@@ -37,7 +37,7 @@
 
 | 步骤 | 状态 | 现在的实现 / 差距 |
 |---|---|---|
-| ① 安装 kp（`irm … \| iex`、`curl … \| sh`） | 🟡🔍 | 脚本和 `kp self-update` 已写好并用本地模拟的发布文件实测（见 [install.md](../install.md)）：装到 `~/.kitport`，下载官方签名的 Bun 和 kp.js 并校验 SHA256，加进用户 PATH，Windows 上当前终端立即可用。**还差**：发布流程和 `kitport.kelvoid.com`（第 9 项）；结束页现在显示 `kp apply` / `kp check`，等 M2 做好再改成 `kp init` / `kp sync` |
+| ① 安装 kp（`irm … \| iex`、`curl … \| sh`） | 🟡🔍 | 脚本和 `kp self-update` 已写好并用本地模拟的发布文件实测（见 [install.md](../install.md)）：装到 `~/.kitport`，下载官方签名的 Bun 和 kp.js 并校验 SHA256，加进用户 PATH，Windows 上当前终端立即可用。**还差**：发布流程已写好，但还没开启 Pages、配置域名和发布第一个版本（第 9 项）；结束页现在显示 `kp apply` / `kp check`，等 M2 做好再改成 `kp init` / `kp sync` |
 | 2-0 检查 GitHub | ✅ | 见设计规矩 5。另外：读取环境变量 `HTTPS_PROXY` / `ALL_PROXY` 和 Windows 系统代理（注册表），PAC 只提示；socks 代理不支持时给出一行说明 |
 | 2-1 开场说明 | ⬜ | M2 |
 | 2-2 登录 GitHub | 🟡 | 新电脑运行 `kp apply github:…` 时：确认后用 winget / brew 装好 gh，然后**停下**，提示打开新终端、运行 `gh auth login`、再重新运行。kp 自己不调用 `gh auth login`，也还没有用途说明 |

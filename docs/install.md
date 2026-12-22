@@ -6,11 +6,11 @@
 
 ```powershell
 # Windows
-irm kitport.kelvoid.com/install.ps1 | iex
+irm https://kitport.kelvoid.com/install.ps1 | iex
 ```
 ```bash
 # macOS
-curl -fsSL kitport.kelvoid.com/install.sh | sh
+curl -fsSL https://kitport.kelvoid.com/install.sh | sh
 ```
 
 - 不需要管理员权限，全部装在用户目录。
@@ -55,6 +55,22 @@ Bun 运行时从 Bun 官方发布下载（`https://github.com/oven-sh/bun/releas
 用 `baseline` 版：不要求 CPU 支持 AVX2，老电脑和虚拟机上也能运行；kp 是命令行工具，对性能不敏感。
 
 **所有下载都校验 SHA256**，对不上就停止，不会写入任何文件。
+
+### 首次启用 GitHub Pages（一次性，按顺序做）
+
+1. **合并发布流程之前**：仓库 Settings → Pages，把 Source 设为 **GitHub Actions**。没开启时 `pages.yml` 会失败；已经失败的话，开启后在 Actions 页手动重新运行即可。
+2. 在 `kelvoid.com` 的 DNS 添加 CNAME：`kitport` → `songzhekb.github.io`。
+3. 仓库 Settings → Pages，在 **Custom domain** 填 `kitport.kelvoid.com` 并保存。用 GitHub Actions 部署时，产物里的 `CNAME` 文件不会让域名生效，必须在这里填。
+4. 等 DNS 检查通过、证书签发后，勾选 **Enforce HTTPS**。
+
+安装命令都写 `https://`：下载后直接执行的脚本，不能让第一次请求走明文 HTTP。
+
+### 发版操作步骤（第 9 项）
+
+1. 在 `packages/core/src/index.ts` 更新 `VERSION`（如需升级 Bun，同时更新 `scripts/build-release.ts` 中的 `TARGET_BUN_VERSION` 和 `.github/workflows/*.yml` 的 `bun-version`，测试会检查是否一致），提交并合并到 `main`。
+2. 打标签并推送：`git tag v0.1.0 && git push origin v0.1.0`。`release.yml` 会跑测试、校验标签与 `VERSION` 一致、打包并发布 GitHub Release（上传 `kp.js`、`release.json`、`SHASUMS256.txt`）。
+
+安装脚本不跟着标签走：`install/` 有改动合并到 `main` 时，`pages.yml` 自动部署 `install.ps1`（纯 ASCII）、`install.sh` 和 `index.html`。第一个 Release 发布之前，安装脚本会因为下载不到 `release.json` 而停止。
 
 ## 安装脚本做什么
 
