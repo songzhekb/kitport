@@ -1,5 +1,5 @@
 // kp reset：清空测试环境，方便从头再测一遍。
-// 每一项都有编号：输入 yes 删除有记录的「kitport 装的」全部，输入编号就只删选中的。不碰 nvm 等版本管理器，也不删 kp 本身和备份。
+// 在终端里勾选（默认勾选有记录的「kitport 装的」）；不是终端时按编号选。不碰 nvm 等版本管理器，也不删 kp 本身和备份。
 import { defaultFixFor, versionMatches } from "./apply.ts";
 import { backupStamp, failureReason, joinFor } from "./common.ts";
 import { removeShimsFromPath, restoreWindowsAppsOrder, type DepsState } from "./deps.ts";
@@ -86,6 +86,9 @@ const labels = (items: ResetItem[]) => items.filter((i) => !isPath(i)).map((i) =
 /** 可以按编号选择的一行；gh 和它的登录状态、mise 和它的 PATH 设置各合成一行 */
 export interface ResetChoice {
   label: string;
+  /** 分两列显示时用：名称和补充说明（版本等） */
+  name: string;
+  detail?: string;
   recorded: boolean;
   items: ResetItem[];
 }
@@ -99,13 +102,16 @@ export function resetChoices(items: ResetItem[]): ResetChoice[] {
     const [mise, gh, login] = [find("mise"), find("gh"), find("login")];
     const paths = group.filter(isPath);
     return group.flatMap((i): ResetChoice[] => {
-      if (i === mise) return [{ label: "mise（版本管理工具）", recorded, items: [...paths, i] }];
-      if (isPath(i)) return mise || i !== paths[0] ? [] : [{ label: "恢复用户 PATH", recorded, items: paths }];
+      if (i === mise) return [{ label: "mise（版本管理工具）", name: "mise", detail: "版本管理工具", recorded, items: [...paths, i] }];
+      if (isPath(i)) return mise || i !== paths[0] ? [] : [{ label: "恢复用户 PATH", name: "恢复用户 PATH", recorded, items: paths }];
       if (i === login && gh) return [];
-      if (i === gh && login) return [{ label: "gh（包括 GitHub 登录）", recorded, items: [login, gh] }];
+      if (i === gh && login) return [{ label: "gh（包括 GitHub 登录）", name: "gh", detail: "包括 GitHub 登录", recorded, items: [login, gh] }];
       // 不选它，也会因为 mise 被删而不能用
       const byMise = i.record.kind === "runtime" || i.record.kind === "tool";
-      return [{ label: byMise && !recorded && removesMise ? `${i.label}（由 mise 安装）` : i.label, recorded, items: [i] }];
+      const note = byMise && !recorded && removesMise ? "（由 mise 安装）" : "";
+      // npm:pnpm 只显示 pnpm
+      const columns = byMise ? { name: i.record.name!.replace(/^[^:]+:/, ""), detail: `${i.exactVersion}${note}` } : { name: i.label };
+      return [{ label: `${i.label}${note}`, ...columns, recorded, items: [i] }];
     });
   });
 }
@@ -133,11 +139,21 @@ export interface ResetResult {
 const UNINSTALL_TIMEOUT_MS = 10 * 60 * 1000;
 const ORDER: InstalledRecord["kind"][] = ["runtime", "tool", "path-order", "shims", "mise", "package", "login", "gh"];
 
+/** 按执行顺序排列（mise 要在它装的版本之后删） */
+export function inResetOrder<T>(list: T[], itemOf: (entry: T) => ResetItem): T[] {
+  return [...list].sort((a, b) => ORDER.indexOf(itemOf(a).record.kind) - ORDER.indexOf(itemOf(b).record.kind));
+}
+
 export async function executeReset(
   items: ResetItem[],
   sys: Sys,
   machine: MachineState,
-  options: { onProgress?: (text: string) => void; now?: Date } = {},
+  options: {
+    onProgress?: (text: string) => void;
+    onStart?: (item: ResetItem) => void;
+    onEnd?: (item: ResetItem, error?: string) => void;
+    now?: Date;
+  } = {},
 ): Promise<ResetResult[]> {
   const results: ResetResult[] = [];
   const stamp = backupStamp(options.now);
@@ -154,9 +170,10 @@ export async function executeReset(
       : run("brew", installer === "cask" ? ["uninstall", "--cask", name] : ["uninstall", name]);
   const native: ResetItem["installer"] = sys.platform === "windows" ? "winget" : "brew";
 
-  const ordered = [...items].sort((a, b) => ORDER.indexOf(a.record.kind) - ORDER.indexOf(b.record.kind));
+  const ordered = inResetOrder(items, (i) => i);
   for (const [i, item] of ordered.entries()) {
     options.onProgress?.(`[${i + 1}/${ordered.length}] 正在${isPath(item) ? "恢复用户 PATH" : `删除 ${item.label}`}…`);
+    options.onStart?.(item);
     const { kind, name } = item.record;
     let error: string | undefined;
     let backupPath: string | undefined;
@@ -199,17 +216,18 @@ export async function executeReset(
         break;
     }
     results.push({ item, error, backupPath });
+    options.onEnd?.(item, error);
   }
   return results;
 }
 
-/** retry：重新测试要运行的命令 */
-export function formatResetResult(results: ResetResult[], retry: string): string {
+/** retry：重新测试要运行的命令；listed：画面上已经逐项列出删了什么，不再重复 */
+export function formatResetResult(results: ResetResult[], retry: string, listed = false): string {
   const ok = results.filter((r) => !r.error).map((r) => r.item);
   const failed = results.filter((r) => r.error);
   const names = labels(ok);
   const lines: string[] = [];
-  if (names.length > 0) lines.push(`✓ 已删除：${names.join("、")}`);
+  if (names.length > 0 && !listed) lines.push(`✓ 已删除：${names.join("、")}`);
   if (ok.some(isPath) && !failed.some((r) => isPath(r.item))) lines.push("✓ 用户 PATH 已恢复原样");
   for (const r of failed) lines.push(`✗ ${r.item.label} 没有成功：${r.error}`);
   lines.push(failed.length > 0 ? "处理好后重新运行 kp reset，会继续处理剩下的。" : `打开新终端，运行 ${retry} 就可以重新测试。`);

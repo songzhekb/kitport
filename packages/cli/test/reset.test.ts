@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { createFakeSys } from "@kitport/core";
 import { runCli } from "../src/main.ts";
+import { fakeScreen } from "./fake-screen.ts";
 
 const HOME = "C:\\Users\\alice";
 const SHIMS = `${HOME}\\AppData\\Local\\mise\\shims`;
@@ -152,5 +153,109 @@ describe("kp reset", () => {
     expect(out).toContain("磁盘已满");
     // 没删掉的继续留着记录，下次还能删
     expect(JSON.parse(await fake.readFile(STATE)).installed).toEqual([RECORDS[0]]);
+  });
+});
+
+const [UP, DOWN, ESC] = ["\x1b[A", "\x1b[B", "\x1b"];
+
+async function runScreen(sys: ReturnType<typeof machine>, input: string, options: { rows?: number; args?: string[] } = {}) {
+  const fake = fakeScreen(input, options.rows);
+  const out: string[] = [];
+  const io = { out: (t: string) => out.push(t), err: (t: string) => out.push(t), isInteractive: () => true, screen: fake.screen };
+  const code = await runCli(["reset", ...(options.args ?? [])], sys, io);
+  const removed = sys.execCalls
+    .filter((c) => c.args.includes("uninstall") || c.args.includes("logout"))
+    .map((c) => `${c.command} ${c.args.slice(0, 3).join(" ")}`);
+  return { ...fake, code, removed, out: out.join("\n") };
+}
+
+describe("kp reset 的勾选画面", () => {
+  test("默认勾选 kitport 装的；回车后输入 yes 才删除；结束后每项留一行结果", async () => {
+    const { code, removed, frames, kept, out } = await runScreen(machine(RECORDS), "\ryes\r");
+    expect(code).toBe(0);
+    expect(frames[0]!.split("\n").map((l) => l.trimEnd())).toEqual([
+      "",
+      "  选择要删除的内容",
+      "",
+      "  kitport 装的",
+      "❯ ● node     22.11.0",
+      "  ● jq",
+      "  ● mise     版本管理工具",
+      "",
+      "  其他已有的",
+      "  ○ python   3.12.7（由 mise 安装）",
+      "  ○ git",
+      "  ○ gh       包括 GitHub 登录",
+      "",
+      "  已选 3 项",
+      "  ↑↓ 移动   空格 勾选   回车 下一步   Esc 取消",
+    ]);
+    expect(frames[1]).toContain("将删除 3 项，不能撤销");
+    expect(frames[1]).toContain("同时恢复用户 PATH");
+    expect(frames[1]).toContain("它装的 python 也不能用了");
+    expect(removed).toEqual(["mise uninstall node@22.11.0", "winget uninstall --id jdx.mise", "winget uninstall --id jqlang.jq"]);
+    expect(kept).toHaveLength(1);
+    expect(kept[0]!.trim().split("\n").map((l) => l.trim().split(/\s+/).slice(0, 2).join(" "))).toEqual(["✓ node", "✓ mise", "✓ jq"]);
+    // 画面上已经有了，不再重复
+    expect(out).not.toContain("已删除");
+    expect(out).toContain("用户 PATH 已恢复原样");
+  });
+
+  test("Esc、Ctrl+C、输入被关闭、没输入完整的 yes：都不删除", async () => {
+    for (const input of [ESC, "\x03", "", "\r", "\ry\r", "\r\r", `\ryes${ESC}`, "\ryes\x03", "yes"]) {
+      const sys = machine(RECORDS);
+      const { code, removed, out } = await runScreen(sys, input);
+      expect(code).toBe(0);
+      expect(removed).toEqual([]);
+      expect(sys.userEnvWrites).toEqual([]);
+      expect(out).toContain("已取消，本机没有做任何改动");
+    }
+  });
+
+  test("空格切换勾选；从确认页返回后勾选还在；↑ 从第一项到最后一项", async () => {
+    const onlyJq = await runScreen(machine(RECORDS), ` ${DOWN}${DOWN} \ry${ESC}\ryes\r`);
+    expect(onlyJq.removed).toEqual(["winget uninstall --id jqlang.jq"]);
+    const withGh = await runScreen(machine([RECORDS[1]!]), `${UP} \ryes\r`);
+    expect(withGh.removed).toEqual(["winget uninstall --id jqlang.jq", "gh auth logout --hostname", "winget uninstall --id GitHub.cli"]);
+  });
+
+  test("没有记录时什么都不勾选，不能直接往下走", async () => {
+    const { removed, frames } = await runScreen(machine([]), "\ryes\r");
+    expect(removed).toEqual([]);
+    expect(frames[0]).toContain("已选 0 项");
+    expect(frames[1]).toContain("还没有勾选");
+  });
+
+  test("窗口很矮时光标所在的行始终看得到，画面不超过窗口高度", async () => {
+    const { frames } = await runScreen(machine(RECORDS), `${DOWN.repeat(5)}${ESC}`, { rows: 11 });
+    for (const f of frames) {
+      expect(f).toContain("❯");
+      expect(f.split("\n").length).toBeLessThan(11);
+    }
+  });
+
+  test("退出 GitHub 登录前先擦掉动画，把终端让给 gh", async () => {
+    const sys = machine([{ kind: "login" }, { kind: "gh" }]);
+    const fake = fakeScreen("");
+    let before: string | undefined;
+    const original = sys.execInteractive;
+    sys.execInteractive = async (...args) => ((before = fake.events.at(-1)), original(...args));
+    const io = { out: () => {}, err: () => {}, isInteractive: () => true, screen: fake.screen };
+    expect(await runCli(["reset", "--yes"], sys, io)).toBe(0);
+    expect(before).toBe("clear");
+  });
+
+  test("删除失败的一项标 ✗，原因写在下面", async () => {
+    const fake = machine([RECORDS[0]!]);
+    const sys = Object.assign(Object.create(fake), {
+      writeFile: async (p: string, c: string) => {
+        if (p.includes("backups")) throw new Error("磁盘已满");
+        return fake.writeFile(p, c);
+      },
+    });
+    const { code, kept, out } = await runScreen(sys, "\ryes\r");
+    expect(code).toBe(1);
+    expect(kept[0]).toMatch(/✗ node .*没有成功/);
+    expect(out).toContain("磁盘已满");
   });
 });

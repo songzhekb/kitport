@@ -8,10 +8,20 @@ export interface ProgressOutput {
   status?: (text: string | undefined) => void;
 }
 
+/** 安装过程报告进度的接口；文字版是 InstallProgress，终端画面在 cli 里 */
+export interface ProgressSink {
+  begin(label: string, note?: string): void;
+  /** fraction：本项已下载的比例；还没有数据时为 undefined */
+  update(fraction: number | undefined): void;
+  /** 补充一行说明（不影响进度） */
+  note(text: string): void;
+  end(error?: string): void;
+}
+
 /** 下载占单项进度的比例，其余是解压和安装（没有数据，装完时一次加上） */
 const DOWNLOAD_SHARE = 0.9;
 
-export class InstallProgress {
+export class InstallProgress implements ProgressSink {
   private finished = 0;
   private label = "";
 
