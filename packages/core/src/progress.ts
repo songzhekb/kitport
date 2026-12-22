@@ -30,14 +30,15 @@ export class InstallProgress {
 
   begin(label: string, note?: string): void {
     this.label = label;
-    this.output.line?.(`${this.tag} 正在安装 ${label}…${note ? `（${note}）` : ""}`);
+    // 能在同一行更新时不另外输出开始行，装完只留一行结果
+    if (!this.output.status) this.output.line?.(`${this.tag} 正在安装 ${label}…${note ? `（${note}）` : ""}`);
     this.update(undefined);
   }
 
   /** fraction：本项已下载的比例；还没有数据时为 undefined */
   update(fraction: number | undefined): void {
-    const state = fraction === undefined ? "正在处理…" : fraction >= 1 ? "下载完成，正在安装…" : `已下载 ${Math.floor(fraction * 100)}%`;
-    this.output.status?.(`      ${state}  （总进度 ${this.percent(fraction)}%）`);
+    const state = fraction === undefined ? "" : fraction >= 1 ? "下载完成，正在安装" : `已下载 ${Math.floor(fraction * 100)}%`;
+    this.output.status?.(`${this.tag} 正在安装 ${this.label}… ${state}（总进度 ${this.percent(fraction)}%）`);
   }
 
   /** 补充一行说明（不影响进度） */
@@ -50,7 +51,8 @@ export class InstallProgress {
     const tag = this.tag;
     this.finished++;
     this.output.status?.(undefined);
-    this.output.line?.(`${tag} ${this.label} ${error === undefined ? "✓" : `✗ ${error}`}  （总进度 ${this.percent()}%）`);
+    const total = this.output.status ? "" : `  （总进度 ${this.percent()}%）`;
+    this.output.line?.(`${tag} ${this.label} ${error === undefined ? "✓" : `✗ ${error}`}${total}`);
   }
 }
 

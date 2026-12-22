@@ -163,7 +163,7 @@
     Say ''
     Say '按团队清单安装：  kp apply <清单地址>'
     Say '检查是否一致：    kp check <清单地址>'
-    Say '以后升级：        kp self-update'
+    Say '升级 kp 本身：    kp update'
     Say ''
     Say '还没有清单？参考示例写一份：https://github.com/songzhekb/kitport/blob/main/docs/manifest.md'
   } catch {

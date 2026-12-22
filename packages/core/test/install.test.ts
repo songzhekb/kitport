@@ -159,11 +159,17 @@ describe("安装结果判断", () => {
   });
 });
 
-describe("formatInstallSummary", () => {
-  test("没有要装的东西时只显示一行，不提示打开新终端", () => {
-    const plan = makePlan({});
-    const text = formatInstallSummary({ ok: true, results: [], alreadyInstalled: 3, unsupported: [] }, plan);
-    expect(text).toContain("✓ 不需要安装任何东西（另有 3 项本来就装好了）");
-    expect(text).not.toContain("新的终端窗口");
-  });
+test("formatInstallSummary：有失败时先说哪些没装好，仍写明能用的", () => {
+  const step = (name: string, error?: string) => ({ step: { kind: "tool" as const, name, detail: "" }, status: error ? ("failed" as const) : ("done" as const), error });
+  expect(formatInstallSummary({ results: [step("a"), step("b", "网络错误")] }, { usable: ["a 1.0.0"] })).toBe(
+    [
+      "✗ 1 项没装好，其余 1 项成功",
+      "  b：网络错误",
+      "  处理好后重新运行 kp apply，已经装好的会自动跳过。",
+      "",
+      "✓ 可以使用：a 1.0.0",
+      "",
+      "打开新终端就能用，再运行 kp check 确认。",
+    ].join("\n"),
+  );
 });

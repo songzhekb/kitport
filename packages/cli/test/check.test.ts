@@ -97,7 +97,7 @@ runtimes:
     expect(JSON.parse(await sys.readFile("C:\\Users\\test\\.kitport\\state.json"))).toMatchObject({ lastManifest: filePath });
     const { out, err, io } = captureIO();
     expect(await runCli(["check"], sys, io)).toBe(0);
-    expect(err[0]).toBe(`使用上次的清单：${filePath}`);
+    expect(err).toEqual(["正在检查本机环境…"]);
     expect(out.join("\n")).toContain("环境检查（清单：team.kit.yaml）");
   });
 

@@ -1,8 +1,9 @@
-// kp self-update：把 ~/.kitport/lib/kp.js 换成最新发布的版本（说明见 docs/install.md）。
+// kp update：把 ~/.kitport/lib/kp.js 换成最新发布的版本（说明见 docs/install.md）。
 // 只替换 kp.js；新版本要换 Bun 运行时时不在运行中替换（Windows 上正在运行的 bun.exe 不能覆盖），提示重新运行安装命令。
 import { createHash } from "node:crypto";
 import { posix, win32 } from "node:path";
-import { maskProxyCredentials } from "./network.ts";
+import { detectProxy, maskProxyCredentials } from "./network.ts";
+import type { UpdateCheck } from "./state.ts";
 import type { Platform, Sys } from "./sys.ts";
 
 export const DEFAULT_DOWNLOAD_BASE = "https://github.com/songzhekb/kitport/releases/latest/download";
@@ -124,12 +125,43 @@ export async function selfUpdate(sys: Sys, options: SelfUpdateOptions): Promise<
   return { kind: "updated", from: options.currentVersion, to: latest, path: target };
 }
 
+const CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * 查有没有新版本，供其他命令结束时提示。每天最多联网一次，其余时候用上次的结果；
+ * 查不到时不报错，也过一天再试（断网时不能拖慢每个命令）。checked 有值时由调用方保存。
+ */
+export async function findNewVersion(
+  sys: Sys,
+  last: UpdateCheck | undefined,
+  options: { currentVersion: string; downloadBase?: string; now?: number },
+): Promise<{ newer?: string; checked?: UpdateCheck }> {
+  const now = options.now ?? Date.now();
+  const newer = (v: string | undefined) => (v && compareVersions(v, options.currentVersion) > 0 ? v : undefined);
+  // 电脑时间被调回过去时，记录的时间会在将来：重新检查
+  if (last && now >= last.at && now - last.at < CHECK_INTERVAL_MS) return { newer: newer(last.latest) };
+
+  let latest: string | undefined;
+  try {
+    const { url: proxy } = await detectProxy(sys);
+    const base = (options.downloadBase ?? DEFAULT_DOWNLOAD_BASE).replace(/\/+$/, "");
+    const res = await sys.httpRequest(`${base}/release.json`, { timeoutMs: 3000, proxy });
+    const version = res.ok && res.status === 200 ? (JSON.parse(res.body ?? "") as { version?: unknown }).version : undefined;
+    // 会显示在终端里，只接受版本号的格式
+    if (typeof version === "string" && /^\d+(\.\d+)+[\w.+-]*$/.test(version)) latest = version;
+  } catch {
+    // 查不到就不提示
+  }
+  latest ??= last?.latest;
+  return { newer: newer(latest), checked: { at: now, latest } };
+}
+
 export function formatSelfUpdateResult(result: SelfUpdateResult, platform: Platform): string {
   switch (result.kind) {
     case "not-installed":
       return [
         `这个 kp 不是用安装脚本装的（${result.scriptPath}），不能自动升级。`,
-        "用安装命令安装后，就可以用 kp self-update 升级：",
+        "用安装命令安装后，就可以用 kp update 升级：",
         `  ${INSTALL_COMMAND[platform]}`,
       ].join("\n");
     case "up-to-date":

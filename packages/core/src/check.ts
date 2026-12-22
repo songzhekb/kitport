@@ -514,37 +514,14 @@ function pathFixSteps(failed: AnyItem[], warned: AnyItem[], offset = 0): { steps
   return { steps, managerStep };
 }
 
-/** 用户自己的版本管理器里切换到清单版本的命令；工具（如 sf）或不确定时不给 */
-function switchCommands(kind: ManagerPattern["kind"], item: AnyItem, platform: Platform): string[] {
-  const version = wantedOf(item);
-  const name = item.name.toLowerCase();
-  if (item.kind !== "runtime" || name !== (kind === "pyenv" ? "python" : "node")) return [];
-  switch (kind) {
-    case "nvm":
-      return [`nvm install ${version}`, platform === "windows" ? `nvm use ${version}` : `nvm alias default ${version}`];
-    case "fnm":
-      return [`fnm install ${version}`, `fnm default ${version}`];
-    case "volta":
-      return [`volta install node@${version}`];
-    case "pyenv":
-      return [`pyenv install ${version}`, `pyenv global ${version}`];
-  }
-}
-
-/** 由 nvm 等管理、版本和清单不同的项目：只提醒，不算不一致 */
-function managedNotice(items: AnyItem[], platform: Platform): string[] {
-  const lines: string[] = [];
-  for (const { kind, label } of VERSION_MANAGER_PATTERNS) {
-    const group = items.filter((i) => i.managedMismatch && i.origin?.kind === kind);
-    if (group.length === 0) continue;
-    if (lines.length > 0) lines.push("");
-    lines.push(`⚠ 提醒：${group.length} 项由 ${label} 管理，版本和清单不同`, "");
-    lines.push(...padRows(group.map((i): [string, string] => [i.displayName, `清单 ${wantedOf(i)}，实际 ${i.actualVersion}`])));
-    lines.push("", `  kitport 不会改动 ${label}，你可以继续用现在的版本。`);
-    const commands = group.flatMap((i) => switchCommands(kind, i, platform));
-    if (commands.length > 0) lines.push(`  想和清单一致时，用 ${label} 切换：`, ...commands.map((c) => `    ${c}`));
-  }
-  return lines;
+/** 由 nvm 等管理、版本和清单不同的项目：不算不一致，只告知情况（用户自己知道怎么切换） */
+function managedNotice(items: AnyItem[]): string[] {
+  return items
+    .filter((i) => i.managedMismatch)
+    .map((i) => {
+      const installed = i.kind === "runtime" ? (i as RuntimeCheckItem).miseHasDefault : (i as ToolCheckItem).miseHasWanted;
+      return `⚠ ${i.displayName} 正在用 ${i.origin?.label} 的 ${i.actualVersion}；清单的 ${wantedOf(i)} ${installed ? "已装好，但没有生效" : "还没有装"}`;
+    });
 }
 
 function allItems(report: CheckReport): AnyItem[] {
@@ -572,7 +549,7 @@ export function formatShadowedVersions(report: CheckReport): string | undefined 
       i.origin.kind !== "mise" &&
       (i.kind === "runtime" ? (i as RuntimeCheckItem).miseHasDefault : (i as ToolCheckItem).miseHasWanted),
   );
-  const notice = managedNotice(allItems(report), report.platform);
+  const notice = managedNotice(allItems(report));
   if (shadowed.length === 0) return notice.length > 0 ? notice.join("\n") : undefined;
   const steps = [...pathFixSteps(shadowed, []).steps, ...storeAliasFix(shadowed)];
   return [
@@ -739,7 +716,7 @@ export function formatCheckReport(report: CheckReport, options: FormatCheckOptio
   }
 
   // ---- ⚠ 可留意 ----
-  const managed = managedNotice(items, report.platform);
+  const managed = managedNotice(items);
   if (managed.length > 0) lines.push("", ...managed);
   if (warned.length > 0) {
     lines.push("");

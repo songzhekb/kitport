@@ -281,7 +281,7 @@ export function planDeps(state: DepsState, req: DepsRequirements, homeDir: strin
           state.platform === "windows"
             ? `把 ${state.miseShimsDir} 加入用户 PATH`
             : `在 ~/.zshrc 中加入 ${state.miseShimsDir}`,
-        detail: `改动前会先把原设置备份到 ${backupDir}（不会覆盖已有顺序）`,
+        detail: "让装好的命令可以直接使用",
         shimsDir: state.miseShimsDir,
       });
     }
@@ -290,7 +290,7 @@ export function planDeps(state: DepsState, req: DepsRequirements, homeDir: strin
       actions.push({
         kind: "unblock-python",
         label: "让 python 命令使用 kitport 安装的版本",
-        detail: "Windows 自带的占位程序会挡住它，需要调整 PATH 的顺序（只调整顺序，改动前先备份，可以恢复）",
+        detail: "避开 Windows 自带的假 python",
       });
     }
   }
@@ -548,21 +548,14 @@ export async function removeShimsFromPath(
   }
 }
 
-/** 准备工作的结果。装好的项目在进度里已经显示过，这里只列 PATH 改动和没成功的 */
-export function formatDepsExecutionResult(
-  execResult: DepsExecutionResult,
-  options: { newTerminalHint?: boolean } = {},
-): string {
-  const lines: string[] = [];
-  for (const r of execResult.results) {
-    if (r.status === "failed") lines.push(`  ✗ ${r.action.label}：${r.error ?? "失败"}`);
-    // 有 error 表示是因为前一步失败才跳过的，不是「已经设好了」
-    else if (r.status === "skipped" && r.error) lines.push(`  — ${r.action.label}：没有执行（${r.error}）`);
-    else if (r.status === "done" && !r.action.kind.startsWith("install-")) lines.push(`  ✓ 已${r.action.label}`);
-    if (r.backupPath) lines.push(`      原设置已备份到：${r.backupPath}`);
-  }
-  if (execResult.needNewTerminal && options.newTerminalHint !== false) {
-    lines.push("", "⚠ 请打开一个新的终端窗口，新装的命令才能使用。");
-  }
-  return lines.join("\n");
+/** 准备工作里没成功的项目；都成功时为空（安装结果在进度里已经显示过） */
+export function formatDepsProblems(execResult: DepsExecutionResult): string {
+  return execResult.results
+    .flatMap((r) => {
+      if (r.status === "failed") return [`✗ ${r.action.label}：${r.error ?? "失败"}`];
+      // 有 error 表示是因为前一步失败才跳过的，不是「已经设好了」
+      if (r.status === "skipped" && r.error) return [`— ${r.action.label}：没有执行（${r.error}）`];
+      return [];
+    })
+    .join("\n");
 }

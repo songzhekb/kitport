@@ -6,7 +6,7 @@ import {
   createFakeSys,
   findSha256,
   formatSelfUpdateResult,
-  selfUpdate,
+  findNewVersion, selfUpdate,
   sha256,
 } from "../src/index.ts";
 
@@ -116,4 +116,16 @@ describe("发布用的 install.ps1", () => {
     expect(out).not.toMatch(/[^\x00-\x7f]/);
     expect(out).toContain("function D(");
   });
+});
+
+test("findNewVersion：满一天才重新检查；查不到时沿用上次的结果；时钟调回过去时重新检查", async () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const last = { at: 10 * DAY, latest: "2.0.0" };
+  const sys = createFakeSys({ http: () => ({ ok: false, error: "offline", errorKind: "network" }) });
+  const at = (now: number) => findNewVersion(sys, last, { currentVersion: "1.0.0", now });
+  expect(await at(11 * DAY - 1)).toEqual({ newer: "2.0.0" });
+  expect(sys.httpCalls).toHaveLength(0);
+  expect(await at(11 * DAY)).toEqual({ newer: "2.0.0", checked: { at: 11 * DAY, latest: "2.0.0" } });
+  await at(DAY);
+  expect(sys.httpCalls).toHaveLength(2);
 });

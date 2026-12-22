@@ -23,7 +23,7 @@ describe("createProgressParser", () => {
   });
 });
 
-test("InstallProgress：每项开始和结束各一行，百分比连续，失败也计入", () => {
+test("InstallProgress：在终端里每项只留一行结果，百分比在同一行更新", () => {
   const lines: string[] = [];
   const status: (string | undefined)[] = [];
   const p = new InstallProgress(2, { line: (t) => lines.push(t), status: (t) => status.push(t) });
@@ -32,14 +32,16 @@ test("InstallProgress：每项开始和结束各一行，百分比连续，失�
   p.end();
   p.begin("node 22");
   p.end("网络错误");
-  expect(lines).toEqual([
-    "[1/2] 正在安装 mise…",
-    "[1/2] mise ✓  （总进度 50%）",
-    "[2/2] 正在安装 node 22…",
-    "[2/2] node 22 ✗ 网络错误  （总进度 100%）",
-  ]);
-  expect(status[1]).toBe("      已下载 50%  （总进度 22%）");
+  expect(lines).toEqual(["[1/2] mise ✓", "[2/2] node 22 ✗ 网络错误"]);
+  expect(status[1]).toBe("[1/2] 正在安装 mise… 已下载 50%（总进度 22%）");
   expect(status.at(-1)).toBeUndefined();
+
+  // 输出到文件时不能在同一行更新：开始和结束各一行，写明总进度
+  const plain: string[] = [];
+  const q = new InstallProgress(2, { line: (t) => plain.push(t) });
+  q.begin("mise");
+  q.end();
+  expect(plain).toEqual(["[1/2] 正在安装 mise…", "[1/2] mise ✓  （总进度 50%）"]);
 });
 
 test("伪终端输出：去掉控制码和进度条后仍能取到失败原因", () => {

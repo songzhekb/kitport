@@ -73,9 +73,9 @@ describe("Windows 自带的假 python", () => {
     const { code, prompts, out } = await run(sys, ["apply", MANIFEST]);
     expect(code).toBe(0);
     expect(prompts).toHaveLength(1);
-    expect(out).toContain("让 python 命令使用 kitport 安装的版本");
+    expect(out).toContain("会修改用户 PATH");
     expect(sys.userEnvWrites.at(-1)!.value).toBe(`%NVM_HOME%;C:\\bin;${SHIMS};${RAW_APPS}`);
-    expect(out).toContain("✓ 已确认可以使用：python 3.12.16");
+    expect(out).toContain("✓ 完成，可以使用：python 3.12.16");
     expect(out).not.toContain("kp check");
     // 改了两次 PATH：两份备份都在，最早的那份是原始内容
     const backups = [...sys.files.keys()].filter((k) => k.includes("user-path-")).sort((a, b) => a.length - b.length);
@@ -92,7 +92,7 @@ describe("Windows 自带的假 python", () => {
     expect(before.code).toBe(1);
     expect(before.out).toContain(`运行 kp apply ${MANIFEST} 让 python 命令使用 kitport 安装的版本`);
     expect(before.out).not.toContain("应用执行别名");
-    expect((await run(sys, ["apply"])).out).toContain("✓ 已确认可以使用：python 3.12.16");
+    expect((await run(sys, ["apply"])).out).toContain("✓ 完成，可以使用：python 3.12.16");
     expect((await run(sys, ["check"])).code).toBe(0);
   });
 
@@ -119,7 +119,56 @@ describe("Windows 自带的假 python", () => {
   test("真从微软商店装的 python：不调整顺序", async () => {
     const sys = pc({ store: "real" });
     const { out } = await run(sys, ["apply", MANIFEST]);
-    expect(out).not.toContain("让 python 命令使用");
+    expect(out).not.toContain("假 python");
     expect(sys.userEnvWrites.map((w) => w.value)).toEqual([`${RAW_APPS};%NVM_HOME%;C:\\bin;${SHIMS}`]);
   });
+});
+
+test("真机场景：nvm + 假 python，只装 python。整个输出逐字对照，防止又变长", async () => {
+  const shims = `${RAW_APPS};${SHIMS}`;
+  const base = pc({ user: shims });
+  let python = false;
+  const sys = Object.assign(Object.create(base), {
+    exec: async (cmd: string, args: string[] = [], o = {}) => {
+      if (cmd === "winget" && args[0] === "export") await base.writeFile(args[2]!, JSON.stringify({ Sources: [] }));
+      if (cmd === "node") return { exitCode: 0, stdout: "v24.22.1\n", stderr: "" };
+      if (cmd === "where" && args[0] === "node") return { exitCode: 0, stdout: "C:\\nvm4w\\nodejs\\node.exe\r\n", stderr: "" };
+      if (cmd === "mise" && args[0] === "install") python = true;
+      if (cmd === "mise" && args[0] === "ls") {
+        const v = (version: string) => [{ version, installed: true, active: true }];
+        return { exitCode: 0, stdout: JSON.stringify({ node: v("22.11.0"), ...(python ? { python: v("3.12.16") } : {}) }), stderr: "" };
+      }
+      return base.exec(cmd, args, o);
+    },
+  });
+  await sys.writeFile(MANIFEST, 'schema_version: 1\nruntimes:\n  node: "22.11.0"\n  python: "3.12"\n');
+  const lines: string[] = [];
+  const io = {
+    out: (t: string) => lines.push(t),
+    err: (t: string) => lines.push(t),
+    status: () => {},
+    ask: async (p: string) => (lines.push(p), ""),
+  };
+  expect(await runCli(["apply", MANIFEST], sys, io)).toBe(0);
+  expect(lines.join("\n")).toBe(
+    [
+      "清单：team.kit.yaml",
+      "",
+      "要安装：",
+      "   1  python 3.12",
+      "",
+      "会修改用户 PATH",
+      "",
+      "回车安装，n 取消：",
+      "",
+      "[1/1] python 3.12 ✓",
+      "",
+      "✓ 完成，可以使用：python 3.12.16",
+      "",
+      "⚠ node 正在用 nvm 的 24.22.1；清单的 22.11.0 已装好，但没有生效",
+      "",
+      "打开新终端就能用。",
+      `改动前的设置备份在 ${HOME}\\.kitport\\backups`,
+    ].join("\n"),
+  );
 });
