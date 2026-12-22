@@ -209,6 +209,20 @@ describe("executeDepsPlan", () => {
     expect([...sys.files.keys()]).toEqual([]);
   });
 
+  test("备份用户 PATH 失败时不修改 PATH", async () => {
+    const fake = createFakeSys({ platform: "windows", registry: { "HKCU\\Environment\\Path": "C:\\a" } });
+    const sys = { ...fake, writeFile: async () => { throw new Error("拒绝访问"); } };
+    const plan = planDeps(
+      { ...(await detectDepsState(sys)), miseInstalled: true },
+      { needMise: true, needGh: false },
+      sys.homeDir,
+    );
+    const result = await executeDepsPlan(plan, sys);
+    expect(result.ok).toBe(false);
+    expect(result.results[0]!.error).toBe("备份用户 PATH 失败，没有修改：拒绝访问");
+    expect(fake.userEnvWrites).toEqual([]);
+  });
+
   test("Windows：安装依赖、备份原用户 PATH，写入时保留 %变量% 和注册表类型", async () => {
     const original = "%USERPROFILE%\\AppData\\Local\\Microsoft\\WindowsApps;%NVM_HOME%;C:\\Users\\alice\\bin";
     const sys = createFakeSys({

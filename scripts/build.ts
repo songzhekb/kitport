@@ -4,23 +4,28 @@
 // 用法：bun run build
 import { mkdir } from "node:fs/promises";
 
-const OUT = "dist/kp.js";
-await mkdir("dist", { recursive: true });
+export const KP_JS = "dist/kp.js";
 
-const started = performance.now();
-const result = await Bun.build({
-  entrypoints: ["packages/cli/src/main.ts"],
-  target: "bun",
-  minify: true,
-  outdir: "dist",
-  naming: "kp.js",
-});
-
-if (!result.success) {
-  for (const log of result.logs) console.error(log);
-  console.error("✗ 打包失败");
-  process.exit(1);
+/** 打包 dist/kp.js；失败时抛异常 */
+export async function buildKpJs(): Promise<void> {
+  await mkdir("dist", { recursive: true });
+  const result = await Bun.build({
+    entrypoints: ["packages/cli/src/main.ts"],
+    target: "bun",
+    minify: true,
+    outdir: "dist",
+    naming: "kp.js",
+    throw: false,
+  });
+  if (!result.success) {
+    for (const log of result.logs) console.error(log);
+    throw new Error("打包 kp.js 失败");
+  }
 }
 
-const size = Bun.file(OUT).size / 1024;
-console.log(`✓ ${OUT}  ${size.toFixed(1)} KB  ${((performance.now() - started) / 1000).toFixed(2)}s`);
+if (import.meta.main) {
+  const started = performance.now();
+  await buildKpJs();
+  const size = Bun.file(KP_JS).size / 1024;
+  console.log(`✓ ${KP_JS}  ${size.toFixed(1)} KB  ${((performance.now() - started) / 1000).toFixed(2)}s`);
+}

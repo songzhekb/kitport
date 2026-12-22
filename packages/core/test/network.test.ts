@@ -125,7 +125,7 @@ describe("checkGitHub", () => {
       http: {
         "https://github.com": { ok: true, status: 200, body: "" },
         "https://api.github.com": { ok: true, status: 200, body: "" },
-        "https://objects.githubusercontent.com": { ok: true, status: 404, body: "" },
+        "https://release-assets.githubusercontent.com": { ok: true, status: 404, body: "" },
       },
     });
 
@@ -134,7 +134,7 @@ describe("checkGitHub", () => {
     expect(res.endpoints.map((e) => e.host)).toEqual([
       "github.com",
       "api.github.com",
-      "objects.githubusercontent.com",
+      "release-assets.githubusercontent.com",
     ]);
     expect(sys.httpCalls.every((c) => c.options.method === "HEAD" && c.options.timeoutMs === 5000)).toBe(true);
   });
@@ -145,7 +145,7 @@ describe("checkGitHub", () => {
       http: {
         "https://github.com": { ok: true, status: 200, body: "" },
         "https://api.github.com": { ok: true, status: 200, body: "" },
-        "https://objects.githubusercontent.com": { ok: true, status: 404, body: "" },
+        "https://release-assets.githubusercontent.com": { ok: true, status: 404, body: "" },
         "https://ghcr.io/v2/": { ok: true, status: 401, body: "" },
       },
     });
@@ -155,7 +155,7 @@ describe("checkGitHub", () => {
     expect(res.endpoints.map((e) => e.host)).toEqual([
       "github.com",
       "api.github.com",
-      "objects.githubusercontent.com",
+      "release-assets.githubusercontent.com",
       "ghcr.io",
     ]);
   });
@@ -170,7 +170,7 @@ describe("checkGitHub", () => {
       http: {
         "https://github.com": { ok: true, status: 200, body: "" },
         "https://api.github.com": { ok: true, status: 200, body: "" },
-        "https://objects.githubusercontent.com": { ok: true, status: 200, body: "" },
+        "https://release-assets.githubusercontent.com": { ok: true, status: 200, body: "" },
       },
     });
 
@@ -185,7 +185,7 @@ describe("checkGitHub", () => {
       http: {
         "https://github.com": { ok: false, error: "The operation timed out.", errorKind: "timeout" },
         "https://api.github.com": { ok: true, status: 200, body: "" },
-        "https://objects.githubusercontent.com": {
+        "https://release-assets.githubusercontent.com": {
           ok: false,
           error: "self signed certificate (DEPTH_ZERO_SELF_SIGNED_CERT)",
           errorKind: "tls",

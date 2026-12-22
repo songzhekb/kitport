@@ -27,7 +27,7 @@ function captureIO(confirmResult = true) {
 const GITHUB_OK_HTTP = {
   "https://github.com": { ok: true, status: 200, body: "" },
   "https://api.github.com": { ok: true, status: 200, body: "" },
-  "https://objects.githubusercontent.com": { ok: true, status: 200, body: "" },
+  "https://release-assets.githubusercontent.com": { ok: true, status: 200, body: "" },
 };
 
 describe("CLI kp apply", () => {
@@ -79,7 +79,7 @@ describe("CLI kp apply", () => {
       http: {
         "https://github.com": { ok: false, error: "timed out", errorKind: "timeout" },
         "https://api.github.com": { ok: true, status: 200, body: "" },
-        "https://objects.githubusercontent.com": { ok: true, status: 200, body: "" },
+        "https://release-assets.githubusercontent.com": { ok: true, status: 200, body: "" },
       },
       files: { [filePath]: 'schema_version: 1\nruntimes:\n  node: "22.11.0"\n' },
       commands: { "winget --version": { exitCode: 0, stdout: "v1.9.0\n" } },
@@ -432,7 +432,7 @@ runtimes:
       http: {
         "https://github.com": { ok: false, error: "timed out", errorKind: "timeout" },
         "https://api.github.com": { ok: true, status: 200, body: "" },
-        "https://objects.githubusercontent.com": { ok: true, status: 200, body: "" },
+        "https://release-assets.githubusercontent.com": { ok: true, status: 200, body: "" },
       },
     });
 
@@ -449,7 +449,7 @@ runtimes:
       http: {
         "https://github.com": { ok: true, status: 200, body: "" },
         "https://api.github.com": { ok: true, status: 200, body: "" },
-        "https://objects.githubusercontent.com": { ok: true, status: 200, body: "" },
+        "https://release-assets.githubusercontent.com": { ok: true, status: 200, body: "" },
       },
       commands: async (cmd, args) => {
         if (cmd === "gh" && args[0] === "api") {
@@ -482,7 +482,7 @@ runtimes:
       http: {
         "https://github.com": { ok: false, error: "timed out", errorKind: "timeout" },
         "https://api.github.com": { ok: true, status: 200, body: "" },
-        "https://objects.githubusercontent.com": { ok: true, status: 200, body: "" },
+        "https://release-assets.githubusercontent.com": { ok: true, status: 200, body: "" },
       },
     });
 
@@ -533,5 +533,47 @@ runtimes:
     expect(text).toContain("⚠ 无法读取已安装的运行环境和工具（mise ls 失败，退出码 1：mise ERROR config file is broken）");
     expect(text).toContain("以下结果可能不准确");
     expect(text).not.toContain("需要先安装 mise");
+  });
+});
+
+describe("CLI kp apply：计划与提示", () => {
+  const MISE_READY = JSON.stringify({ node: [{ version: "20.1.0", installed: true, active: true }] });
+
+  test("macOS：mise 已装好、没有软件要用 brew 装时，不要求装 Homebrew", async () => {
+    const filePath = resolve(process.cwd(), "team.kit.yaml");
+    const sys = createFakeSys({
+      platform: "macos",
+      env: { PATH: "/Users/test/.local/share/mise/shims" },
+      http: { ...GITHUB_OK_HTTP, "https://ghcr.io/v2/": { ok: true, status: 401, body: "" } },
+      files: { [filePath]: 'schema_version: 1\npackages:\n  git: { winget: Git.Git }\nruntimes:\n  node: "22"\n' },
+      commands: { "mise --version": {}, "mise ls --json": { stdout: MISE_READY } },
+    });
+    const { out, prompts, io } = captureIO(false);
+    await runCli(["apply", "./team.kit.yaml"], sys, io);
+    expect(out.join("\n")).not.toContain("Homebrew");
+    expect(prompts[0]).toContain("将安装 1 项，继续？");
+  });
+
+  test("有软件要装但没有 winget：确认前就说明；地址含空格时提示的命令加引号", async () => {
+    const filePath = resolve(process.cwd(), "my kit.yaml");
+    const sys = createFakeSys({
+      platform: "windows",
+      http: GITHUB_OK_HTTP,
+      files: { [filePath]: "schema_version: 1\npackages:\n  git: { winget: Git.Git }\n" },
+    });
+    const { out, err, io } = captureIO();
+    const code = await runCli(["apply", "my kit.yaml"], sys, { ...io, isInteractive: () => false });
+    expect(code).toBe(1);
+    expect(out.join("\n")).toContain("本机未检测到 winget");
+    expect(err.join("\n")).toContain('kp apply "my kit.yaml" --yes');
+  });
+
+  test("没预料到的错误显示一行原因并返回 1，不抛出堆栈", async () => {
+    const filePath = resolve(process.cwd(), "team.kit.yaml");
+    const fake = createFakeSys({ platform: "windows", files: { [filePath]: "schema_version: 1\n" } });
+    const sys = { ...fake, readUserEnv: async () => { throw new Error("读不了注册表"); } };
+    const { err, io } = captureIO();
+    expect(await runCli(["apply", "./team.kit.yaml"], sys, io)).toBe(1);
+    expect(err.at(-1)).toBe("✗ 出错了：读不了注册表");
   });
 });

@@ -117,6 +117,48 @@ describe("executeInstallPlan", () => {
   });
 });
 
+describe("安装结果判断", () => {
+  const zed = makePlan({
+    packages: [{ id: "zed", status: "install", installer: { kind: "winget", name: "ZedIndustries.Zed" } }] as ApplyPlan["packages"],
+  });
+  const node = makePlan({ runtimes: [{ name: "node", wanted: ["22"], status: "install" }] as ApplyPlan["runtimes"] });
+
+  test("winget 说已经装好（退出码低 8 位为 0x2B / 0x61）算成功，其他非 0 算失败", async () => {
+    for (const [exitCode, status] of [[0x2b, "done"], [0x61, "done"], [-1978335189, "done"], [1, "failed"], [-1, "failed"]] as const) {
+      const sys = createFakeSys({
+        platform: "windows",
+        commands: (_, args) => ({ exitCode: args[0] === "install" ? exitCode : 0, stdout: "", stderr: "" }),
+      });
+      const result = await executeInstallPlan(zed, sys);
+      expect({ exitCode, status: result.results[0]!.status }).toEqual({ exitCode, status });
+    }
+  });
+
+  test("mise 失败时显示真正的原因，不是末尾的「Run with --verbose」", async () => {
+    const stderr =
+      "mise ERROR Failed to install core:node@99: HTTP 404\nmise ERROR Version: 2026.12.10 windows-x64 (2026-12-16)\nmise ERROR Run with --verbose or MISE_VERBOSE=1 for more information\n";
+    const sys = createFakeSys({
+      platform: "windows",
+      commands: (_, args) => (args[0] === "install" ? { exitCode: 1, stdout: "", stderr } : { exitCode: 0, stdout: "", stderr: "" }),
+    });
+    const result = await executeInstallPlan(node, sys);
+    expect(result.results[0]!.error).toBe("mise ERROR Failed to install core:node@99: HTTP 404（退出码 1）");
+  });
+
+  test("备份 mise 全局配置失败时不改配置，只记为这一项失败", async () => {
+    const fake = createFakeSys({
+      platform: "windows",
+      homeDir: "C:\\Users\\a",
+      files: { "C:\\Users\\a\\.config\\mise\\config.toml": "[tools]\n" },
+      commands: () => ({ exitCode: 0, stdout: "", stderr: "" }),
+    });
+    const sys = { ...fake, writeFile: async () => { throw new Error("磁盘已满"); } };
+    const result = await executeInstallPlan(node, sys);
+    expect(result.results[0]!.error).toBe("备份运行环境的全局配置失败，没有改动：磁盘已满");
+    expect(fake.execCalls.some((c) => c.args[0] === "use" || c.args[0] === "install")).toBe(false);
+  });
+});
+
 describe("formatInstallSummary", () => {
   test("没有要装的东西时只显示一行，不提示打开新终端", () => {
     const plan = makePlan({});

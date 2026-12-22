@@ -45,12 +45,18 @@ export function asciiPowerShell(source: string): string {
   return result;
 }
 
-if (import.meta.main) {
-  await mkdir("dist", { recursive: true });
+/** 把发布用的安装脚本写到指定目录 */
+export async function writeInstallers(outDir: string): Promise<{ ps1: string; sh: string }> {
+  await mkdir(outDir, { recursive: true });
   const ps1 = asciiPowerShell(await readFile("install/install.ps1", "utf8"));
-  await writeFile("dist/install.ps1", ps1, "ascii");
   const sh = (await readFile("install/install.sh", "utf8")).replace(/\r\n/g, "\n");
-  await writeFile("dist/install.sh", sh, "utf8");
+  await writeFile(`${outDir}/install.ps1`, ps1, "ascii");
+  await writeFile(`${outDir}/install.sh`, sh, "utf8");
+  return { ps1, sh };
+}
+
+if (import.meta.main) {
+  const { ps1, sh } = await writeInstallers("dist");
   console.log(`✓ dist/install.ps1  ${(ps1.length / 1024).toFixed(1)} KB`);
   console.log(`✓ dist/install.sh  ${(sh.length / 1024).toFixed(1)} KB`);
 }

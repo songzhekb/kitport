@@ -67,6 +67,7 @@ export interface ApplyPlan {
  * - `"3.12"` 匹配 `"3.12.7"`，不匹配 `"3.120.0"` 或 `"3.1.0"`
  * - `"zulu-21"` 匹配 `"zulu-21.0.13.1"`
  * - `"2"` 匹配 `"2.162.7"`
+ * - `"temurin-21.0.5"` 匹配 `"temurin-21.0.5+11.0.LTS"`（+ 后面是构建号）
  * - `"latest"` 匹配任意已安装版本
  */
 export function versionMatches(wanted: string, entry: InstalledMiseEntry): boolean {
@@ -74,7 +75,7 @@ export function versionMatches(wanted: string, entry: InstalledMiseEntry): boole
   if (wanted === "latest") return true;
   if (entry.requestedVersion === wanted) return true;
   if (entry.version === wanted) return true;
-  return entry.version.startsWith(`${wanted}.`) || entry.version.startsWith(`${wanted}-`);
+  return [".", "-", "+"].some((sep) => entry.version.startsWith(wanted + sep));
 }
 
 /** 对比合并后的清单与本机扫描状态，生成安装计划 */
@@ -194,7 +195,7 @@ export function planApply(manifest: ResolvedManifest, state: MachineState): Appl
 /** 把安装计划整理成面向用户的中文输出 */
 export function formatApplyPlan(
   plan: ApplyPlan,
-  /** hidePrep：依赖准备另外展示时（kp apply 真正安装），不重复列「需要准备」 */
+  /** hidePrep：依赖准备另外展示时（kp apply 真正安装），不重复列其中的 Homebrew、mise；winget 要用户自己装，始终提示 */
   options: { dryRun?: boolean; hidePrep?: boolean } = {},
 ): string {
   const lines: string[] = [];
@@ -212,9 +213,9 @@ export function formatApplyPlan(
 
   const prep: string[] = [];
   if (plan.needWinget) prep.push("本机未检测到 winget，请先从 Microsoft Store 安装「应用安装程序」");
-  if (plan.needBrew) prep.push("需要先安装 Homebrew（macOS 软件包管理器）");
-  if (plan.needMise) prep.push("需要先安装 mise（运行环境管理工具）");
-  if (prep.length > 0 && !options.hidePrep) {
+  if (plan.needBrew && !options.hidePrep) prep.push("需要先安装 Homebrew（macOS 软件包管理器）");
+  if (plan.needMise && !options.hidePrep) prep.push("需要先安装 mise（运行环境管理工具）");
+  if (prep.length > 0) {
     lines.push("");
     lines.push("需要准备：");
     for (const item of prep) lines.push(`  · ${item}`);

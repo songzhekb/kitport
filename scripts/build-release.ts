@@ -9,9 +9,10 @@
 //
 // 用法：bun run build:release [-- --tag v0.1.0]
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { VERSION } from "../packages/core/src/index.ts";
-import { asciiPowerShell } from "./build-installer.ts";
+import { writeInstallers } from "./build-installer.ts";
+import { buildKpJs, KP_JS } from "./build.ts";
 
 /** 安装脚本默认下载的官方 Bun 运行时版本（需要升级 Bun 时改这里） */
 export const TARGET_BUN_VERSION = "1.5.0";
@@ -72,35 +73,18 @@ const INDEX_HTML = `<!doctype html>
 if (import.meta.main) {
   assertTagMatchesVersion(parseTagArg(process.argv.slice(2)), VERSION);
 
-  await mkdir("dist/pages", { recursive: true });
-
   // 1. 打包 kp.js
-  const built = await Bun.build({
-    entrypoints: ["packages/cli/src/main.ts"],
-    target: "bun",
-    minify: true,
-    outdir: "dist",
-    naming: "kp.js",
-  });
-  if (!built.success) {
-    for (const log of built.logs) console.error(log);
-    console.error("✗ 打包 kp.js 失败");
-    process.exit(1);
-  }
+  await buildKpJs();
 
   // 2. 生成 release.json 与 SHASUMS256.txt
-  const kpJsBytes = await readFile("dist/kp.js");
+  const kpJsBytes = await readFile(KP_JS);
   const { releaseJson, shasums } = buildReleaseMetadata(VERSION, TARGET_BUN_VERSION, kpJsBytes);
   await writeFile("dist/release.json", releaseJson, "utf8");
   await writeFile("dist/SHASUMS256.txt", shasums, "utf8");
 
   // 3. 生成 GitHub Pages 产物
-  const ps1 = asciiPowerShell(await readFile("install/install.ps1", "utf8"));
-  const sh = (await readFile("install/install.sh", "utf8")).replace(/\r\n/g, "\n");
-  await writeFile("dist/install.ps1", ps1, "ascii");
-  await writeFile("dist/install.sh", sh, "utf8");
-  await writeFile("dist/pages/install.ps1", ps1, "ascii");
-  await writeFile("dist/pages/install.sh", sh, "utf8");
+  await writeInstallers("dist");
+  await writeInstallers("dist/pages");
   await writeFile("dist/pages/CNAME", `${PAGES_DOMAIN}\n`, "ascii");
   await writeFile("dist/pages/index.html", INDEX_HTML, "utf8");
 

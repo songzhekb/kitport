@@ -16,7 +16,8 @@ export interface EndpointSpec {
 export const GITHUB_ENDPOINTS: readonly EndpointSpec[] = [
   { host: "github.com", url: "https://github.com" },
   { host: "api.github.com", url: "https://api.github.com" },
-  { host: "objects.githubusercontent.com", url: "https://objects.githubusercontent.com" },
+  // Releases 的文件实际从这里下载（以前是 objects.githubusercontent.com）
+  { host: "release-assets.githubusercontent.com", url: "https://release-assets.githubusercontent.com" },
 ];
 
 export const GHCR_ENDPOINT: EndpointSpec = {
@@ -66,6 +67,11 @@ export interface GitHubCheckResult {
 export function maskProxyCredentials(text: string): string {
   // 密码里可能有 @ 和 /：一直遮到主机名前最后一个 @
   return text.replace(/([a-z][a-z0-9+.-]*:\/\/[^\s:/@]+):\S*@(?=[^\s@/]+(?:[:/]|\s|$))/gi, "$1:***@");
+}
+
+/** 传给子进程（gh、brew、mise）的代理环境变量 */
+export function proxyEnvFor(proxyUrl: string | undefined): Record<string, string> | undefined {
+  return proxyUrl ? { HTTPS_PROXY: proxyUrl, https_proxy: proxyUrl } : undefined;
 }
 
 /** Bun 的 fetch 只支持 http/https 代理 */
