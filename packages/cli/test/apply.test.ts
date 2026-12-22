@@ -5,7 +5,9 @@ import { runCli } from "../src/main.ts";
 
 const SCANNING = "正在扫描本机已安装的软件和运行环境…";
 
-function captureIO(confirmResult = true) {
+/** answer：每次提问的回答，按顺序取，用完后重复最后一个；true / false 相当于回车 / n */
+function captureIO(answer: boolean | string[] = true) {
+  const answers = Array.isArray(answer) ? [...answer] : [answer ? "" : "n"];
   const out: string[] = [];
   const err: string[] = [];
   const prompts: string[] = [];
@@ -16,9 +18,9 @@ function captureIO(confirmResult = true) {
     io: {
       out: (text: string) => out.push(text),
       err: (text: string) => err.push(text),
-      confirm: async (prompt: string) => {
+      ask: async (prompt: string) => {
         prompts.push(prompt);
-        return confirmResult;
+        return answers.length > 1 ? answers.shift()! : answers[0]!;
       },
     },
   };
@@ -46,7 +48,7 @@ describe("CLI kp apply", () => {
     const code = await runCli(["apply", "./team.kit.yaml"], sys, io);
     expect(code).toBe(0);
     expect(prompts).toHaveLength(1);
-    expect(out.join("\n")).toContain("即将准备以下依赖");
+    expect(out.join("\n")).toContain("准备工作（安装下面的内容要用到）");
     expect(out.join("\n")).toContain("已取消，本机没有做任何改动");
     expect(sys.execCalls.some((c) => c.args[0] === "install")).toBe(false);
   });
@@ -121,7 +123,7 @@ describe("CLI kp apply", () => {
     const miseCalls = sys.execCalls.filter((c) => c.command === "mise" && ["install", "use"].includes(c.args[0]!)).map((c) => c.args.join(" "));
     expect(miseCalls).toEqual(["install node@22.11.0", "use --global node@22.11.0"]);
     const text = out.join("\n");
-    expect(text).toContain("原配置已备份到");
+    expect(text).toContain("原设置已备份到");
     expect(text).toContain("✓ 完成：1 项全部装好");
     expect(text).toContain("请打开一个新的终端窗口");
     expect(text).toContain("然后运行 kp check ./team.kit.yaml");
@@ -153,19 +155,18 @@ describe("CLI kp apply", () => {
     // 还没按清单准备完，返回 1
     expect(code).toBe(1);
     expect(ghInstalled).toBe(true);
-    // 只问了一次（只确认装 gh），没有去读清单，也没有装 mise
+    // 只问了一次（只确认装 gh），也没有装 mise
     expect(prompts).toHaveLength(1);
-    expect(sys.execCalls.some((c) => c.command === "gh" && c.args[0] === "api")).toBe(false);
     expect(sys.execCalls.some((c) => c.args.includes("jdx.mise"))).toBe(false);
     const text = out.join("\n");
-    expect(text).toContain("✓ 安装 GitHub CLI (gh)");
+    expect(text).toContain("要登录 GitHub，需要先安装");
     expect(text).toContain("  2. 运行 gh auth login 登录 GitHub");
     expect(text).toContain("  3. 重新运行 kp apply github:acme/team-env");
     // 不重复显示通用的「打开新终端」提示，也不误报「未安装 gh」
     expect(text).not.toContain("请打开一个新的终端窗口");
     expect(err.join("\n")).not.toContain("未安装 GitHub CLI");
     // GitHub 连通性只检查了一次（3 个地址）
-    expect(sys.httpCalls).toHaveLength(3);
+    expect(sys.httpCalls.filter((c) => !c.url.includes("/repos/"))).toHaveLength(3);
   });
 
   test("所有依赖已就绪时直接跳过且不提问", async () => {
@@ -197,7 +198,7 @@ describe("CLI kp apply", () => {
     expect(sys.execCalls.some((c) => c.args[0] === "install" || c.args[0] === "use")).toBe(false);
   });
 
-  test("依赖已就绪时：一次确认后按 软件 → 运行环境 → 工具 的顺序安装，并备份 mise 全局配置", async () => {
+  test("依赖已就绪时：一次确认后按 运行环境 → 工具 → 软件 的顺序安装，并备份 mise 全局配置", async () => {
     const filePath = resolve(process.cwd(), "team.kit.yaml");
     const miseConfig = "C:\\Users\\alice\\.config\\mise\\config.toml";
     const sys = createFakeSys({
@@ -235,15 +236,16 @@ describe("CLI kp apply", () => {
     const { out, err, prompts, io } = captureIO(true);
     const code = await runCli(["apply", "./team.kit.yaml"], sys, io);
     expect(code).toBe(0);
-    expect(prompts).toEqual(["\n将安装 3 项，继续？[Y/n] "]);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain("回车  全部安装");
     const installs = sys.execCalls
       .filter((c) => ["install", "use"].includes(c.args[0]!))
       .map((c) => `${c.command} ${c.args.slice(0, 3).join(" ")}`);
     expect(installs).toEqual([
-      "winget install --id ZedIndustries.Zed",
       "mise install java@zulu-21 java@zulu-17",
       "mise use --global java@zulu-21",
       "mise use --global npm:pnpm@9",
+      "winget install --id ZedIndustries.Zed",
     ]);
     const backups = [...sys.files.keys()].filter((k) => k.includes("mise-config-"));
     expect(backups).toHaveLength(1);
@@ -251,7 +253,7 @@ describe("CLI kp apply", () => {
     const text = out.join("\n");
     expect(text).toContain("✓ 完成：3 项全部装好（另有 1 项本来就装好了，1 项不适用于 Windows）");
     expect(text).toContain("已备份运行环境的全局配置");
-    expect(err.join("\n")).toContain("[1/3] 正在安装 zed（winget: ZedIndustries.Zed）…");
+    expect(err.join("\n")).toContain("[1/3] 正在安装 java zulu-21, zulu-17…");
   });
 
   test("一项失败不影响其他项；完成页列出原因并提示重新运行，退出码 1", async () => {
@@ -306,7 +308,7 @@ describe("CLI kp apply", () => {
     const code = await runCli(["apply", "./team.kit.yaml"], sys, io);
     expect(code).toBe(0);
     expect(sys.httpCalls).toEqual([]);
-    expect(prompts).toEqual(["\n将准备上述依赖，继续？[Y/n] "]);
+    expect(prompts).toEqual(["\n继续？[Y/n] "]);
     const text = out.join("\n");
     expect(text).toContain("请打开一个新的终端窗口");
     expect(text).not.toContain("不需要安装任何东西");
@@ -343,7 +345,7 @@ describe("CLI kp apply", () => {
     const code = await runCli(["apply", "./team.kit.yaml", "--yes"], sys, io);
     expect(code).toBe(0);
     const text = out.join("\n");
-    expect(text).toContain("需切换默认版本");
+    expect(text).toContain("已装好，只需设为默认版本");
     expect(sys.execCalls.some((c) => c.command === "mise" && c.args.join(" ") === "use --global node@22.11.0")).toBe(true);
   });
 
@@ -370,7 +372,7 @@ describe("CLI kp apply", () => {
     expect(code).toBe(1);
     expect(sys.execCalls.some((c) => c.args.includes("ZedIndustries.Zed"))).toBe(true);
     const text = out.join("\n");
-    expect(text).toContain("✗ node：运行环境管理工具没装成功（见上方），这一项没有安装");
+    expect(text).toContain("✗ node：mise 没装成功（见上方），这一项没有安装");
     expect(text).not.toContain("如果刚装好");
   });
 
@@ -423,10 +425,9 @@ runtimes:
     expect(code).toBe(0);
     expect(err).toEqual([SCANNING]);
     const text = out.join("\n");
-    expect(text).toContain("✓ git  已安装");
-    expect(text).toContain("+ zed  要安装");
-    expect(text).toContain("需要先安装 mise");
-    expect(text).toContain("+ node 22.11.0  要安装");
+    expect(text).toContain("已经装好，不用处理：git");
+    expect(text).toContain("   1  node 22.11.0\n");
+    expect(text).toContain("   2  zed（ZedIndustries.Zed）\n");
   });
 
   test("github: 清单先检查 GitHub 连通性，不通时立即停止", async () => {
@@ -474,7 +475,7 @@ runtimes:
     expect(code).toBe(0);
     expect(err).toEqual([SCANNING]);
     expect(out.join("\n")).toContain("github:acme/team-env/kit.yaml");
-    expect(out.join("\n")).toContain("+ git  要安装");
+    expect(out.join("\n")).toContain("   1  git（Git.Git）\n");
   });
 
   test("本地清单 extends GitHub 清单时，也先检查 GitHub 连通性", async () => {
@@ -553,7 +554,8 @@ describe("CLI kp apply：计划与提示", () => {
     const { out, prompts, io } = captureIO(false);
     await runCli(["apply", "./team.kit.yaml"], sys, io);
     expect(out.join("\n")).not.toContain("Homebrew");
-    expect(prompts[0]).toContain("将安装 1 项，继续？");
+    expect(out.join("\n")).toContain("共安装 1 项：node");
+    expect(prompts).toHaveLength(1);
   });
 
   test("有软件要装但没有 winget：确认前就说明；地址含空格时提示的命令加引号", async () => {
@@ -658,10 +660,13 @@ describe("CLI kp apply：计划与提示", () => {
     expect(text).toContain("✓ 已登录 GitHub");
     expect(text).toContain("✓ 本机已经和清单一致");
     expect(text).not.toContain("新终端");
-    expect(JSON.parse(await sys.readFile("C:\\Users\\alice\\.kitport\\state.json"))).toEqual({ lastManifest: "github:acme/team-env" });
+    expect(JSON.parse(await sys.readFile("C:\\Users\\alice\\.kitport\\state.json"))).toEqual({
+      lastManifest: "github:acme/team-env",
+      installed: [{ kind: "gh" }, { kind: "login" }],
+    });
   });
 
-  test("登录没完成，或不是交互终端：说明怎么手动登录，返回 1，不读清单", async () => {
+  test("登录没完成，或不是交互终端：说明怎么手动登录，返回 1，不继续安装", async () => {
     for (const interactive of [true, false]) {
       const sys = newPc(false);
       const { err, io } = captureIO();
@@ -669,7 +674,80 @@ describe("CLI kp apply：计划与提示", () => {
       expect(code).toBe(1);
       expect(err.join("\n")).toContain("请先运行 gh auth login 登录 GitHub，再重新运行 kp apply github:acme/team-env");
       expect(sys.execCalls.some((c) => c.args[1] === "login")).toBe(interactive);
-      expect(sys.execCalls.some((c) => c.args[0] === "api")).toBe(false);
+      expect(sys.execCalls.some((c) => c.args.includes("jdx.mise"))).toBe(false);
     }
+  });
+
+  /** mise 已就绪，要装 1 个运行环境和 2 个软件 */
+  const mixed = () => {
+    const sys = createFakeSys({
+      platform: "windows",
+      homeDir: "C:\\Users\\alice",
+      env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
+      http: GITHUB_OK_HTTP,
+      registry: { "HKCU\\Environment\\Path": "C:\\Users\\alice\\AppData\\Local\\mise\\shims" },
+      files: {
+        [resolve(process.cwd(), "team.kit.yaml")]:
+          'schema_version: 1\npackages:\n  git: { winget: Git.Git }\n  zed: { winget: ZedIndustries.Zed }\nruntimes:\n  node: "22"\n',
+      },
+      commands: async (cmd, args) => {
+        if (cmd === "winget" && args[0] === "export") await sys.writeFile(args[2]!, JSON.stringify({ Sources: [] }));
+        if (cmd === "mise" && args[0] === "ls") return { exitCode: 0, stdout: "{}", stderr: "" };
+        // Git.Git：winget 说本来就装好了
+        if (args[0] === "install" && args.includes("Git.Git")) return { exitCode: 0x2b, stdout: "", stderr: "" };
+        if (cmd === "winget" || cmd === "mise") return { exitCode: 0, stdout: "", stderr: "" };
+        return { exitCode: -1, stdout: "", stderr: "", notFound: true };
+      },
+    });
+    return sys;
+  };
+  const installed = (sys: ReturnType<typeof mixed>) =>
+    sys.execCalls.filter((c) => c.args[0] === "install").map((c) => (c.command === "mise" ? c.args[1] : c.args[2]));
+  const records = async (sys: ReturnType<typeof mixed>) =>
+    JSON.parse(await sys.readFile("C:\\Users\\alice\\.kitport\\state.json")).installed;
+
+  test("审阅时输入编号跳过、输入 s 只装开发工具；看不懂时重新问，不会当作确认", async () => {
+    const byNumber = mixed();
+    const first = captureIO(["9", "abc", "3"]);
+    expect(await runCli(["apply", "./team.kit.yaml"], byNumber, first.io)).toBe(0);
+    expect(first.prompts).toHaveLength(3);
+    expect(first.out.join("\n")).toContain("跳过：zed\n将安装：node、git");
+    expect(installed(byNumber)).toEqual(["node@22", "Git.Git"]);
+
+    for (const [args, answers] of [[[], ["s"]], [["--dev-only"], [""]]] as const) {
+      const sys = mixed();
+      expect(await runCli(["apply", "./team.kit.yaml", ...args], sys, captureIO([...answers]).io)).toBe(0);
+      expect(installed(sys)).toEqual(["node@22"]);
+    }
+
+    const confused = mixed();
+    expect(await runCli(["apply", "./team.kit.yaml"], confused, captureIO(["abc"]).io)).toBe(0);
+    expect(installed(confused)).toEqual([]);
+  });
+
+  test("只记录真正装上的：winget 说本来就有的不记，避免 kp reset 误删", async () => {
+    const sys = mixed();
+    const { err, io } = captureIO();
+    expect(await runCli(["apply", "./team.kit.yaml"], sys, io)).toBe(0);
+    expect(await records(sys)).toEqual([
+      { kind: "runtime", name: "node", version: "22" },
+      { kind: "package", name: "ZedIndustries.Zed" },
+    ]);
+    expect(err).toContain("[1/3] node 22 ✓  （总进度 33%）");
+    expect(err).toContain("[3/3] zed ✓  （总进度 100%）");
+    expect(err.join("\n")).not.toMatch(/\d+ 秒/);
+  });
+
+  test("公开仓库的清单不需要 gh；owner/repo 可以省略 github:", async () => {
+    const url = "https://api.github.com/repos/acme/team-env/contents/kit.yaml";
+    const sys = createFakeSys({
+      platform: "windows",
+      http: { ...GITHUB_OK_HTTP, [url]: { ok: true, status: 200, body: "schema_version: 1\n" } },
+    });
+    const { out, prompts, io } = captureIO();
+    expect(await runCli(["apply", "acme/team-env"], sys, io)).toBe(0);
+    expect(prompts).toEqual([]);
+    expect(out.join("\n")).toContain("清单：github:acme/team-env/kit.yaml");
+    expect(sys.execCalls.some((c) => c.args[0] === "install")).toBe(false);
   });
 });

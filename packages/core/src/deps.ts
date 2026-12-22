@@ -1,7 +1,8 @@
 // M1 第 6 项：准备底层依赖（mise、gh、macOS Homebrew）并启用 mise（将 shims 目录加入用户 PATH）。
 // 改动前先备份原 PATH / 配置文件，所有系统操作均通过 Sys 接口完成。
-import { backupStamp, detectConflictingManagers, failureReason, joinFor, wingetInstallOk, withElapsed } from "./common.ts";
+import { backupStamp, detectConflictingManagers, failureReason, joinFor, wingetInstall, wingetInstallOk } from "./common.ts";
 import { proxyEnvFor } from "./network.ts";
+import { createProgressParser, InstallProgress } from "./progress.ts";
 import type { ExecResult, Platform, Sys, UserEnvKind } from "./sys.ts";
 
 export const WINDOWS_USER_ENV_KEY = "HKCU\\Environment";
@@ -57,6 +58,8 @@ export interface DepsStepResult {
   status: "done" | "skipped" | "failed";
   error?: string;
   backupPath?: string;
+  /** 这次真正装上的（不是本来就有的），记下来供 kp reset 使用 */
+  fresh?: boolean;
 }
 
 export interface DepsExecutionResult {
@@ -196,7 +199,7 @@ export function planDeps(state: DepsState, req: DepsRequirements, homeDir: strin
     } else {
       actions.push({
         kind: "install-brew",
-        label: "安装 Homebrew（macOS 软件包管理器）",
+        label: "Homebrew（macOS 软件包管理器）",
         detail: "首次安装需下载 Xcode 命令行工具，约 10～20 分钟，中途会请你输入一次电脑密码",
       });
     }
@@ -208,8 +211,8 @@ export function planDeps(state: DepsState, req: DepsRequirements, homeDir: strin
     } else {
       actions.push({
         kind: "install-gh",
-        label: "安装 GitHub CLI (gh)",
-        detail: `约 15～30 秒（用于登录 GitHub 与读取私有清单）${state.platform === "windows" ? "，可能会弹出管理员授权窗口" : ""}`,
+        label: "gh（GitHub 官方命令行工具）",
+        detail: `用于登录 GitHub、读取私有清单${state.platform === "windows" ? "；一般不需要管理员权限，需要时会先提示再弹出授权窗口" : ""}`,
       });
     }
   }
@@ -220,8 +223,8 @@ export function planDeps(state: DepsState, req: DepsRequirements, homeDir: strin
     } else {
       actions.push({
         kind: "install-mise",
-        label: "安装运行环境管理工具 (mise)",
-        detail: "约 15～30 秒（用于安装和固定 Node / Java / Python 等版本）",
+        label: "mise（管理 Node、Java、Python 等版本的工具）",
+        detail: state.platform === "windows" ? "一般不需要管理员权限，需要时会先提示再弹出授权窗口" : "用 Homebrew 安装",
       });
     }
 
@@ -255,10 +258,14 @@ function errorText(e: unknown): string {
 
 export interface ExecuteDepsOptions {
   proxyUrl?: string;
-  onProgress?: (message: string) => void;
-  /** 安装过程中每秒更新的已用时间；undefined 表示清除 */
-  onTick?: (text: string | undefined) => void;
+  /** 和后面的安装共用一个进度，编号和百分比才是连续的；不传时不显示 */
+  progress?: InstallProgress;
   now?: Date;
+}
+
+/** 准备工作里要安装的项数（改 PATH 不算） */
+export function countInstallActions(plan: DepsPlan): number {
+  return plan.actions.filter((a) => a.kind !== "enable-mise-shims").length;
 }
 
 /** 按计划顺序执行依赖准备 */
@@ -270,27 +277,29 @@ export async function executeDepsPlan(
   const results: DepsStepResult[] = [];
   const proxyEnv = proxyEnvFor(options.proxyUrl);
   const stamp = backupStamp(options.now);
-  const exec: Sys["exec"] = (...args) => withElapsed(options.onTick, () => sys.exec(...args));
+  const progress = options.progress ?? new InstallProgress(countInstallActions(plan));
   let miseInstallFailed = false;
 
   for (const action of plan.actions) {
-    options.onProgress?.(`正在准备：${action.label}…`);
-
     if (action.kind === "install-brew") {
       // 未在真机验证（暂无 Mac）。安装脚本需要输入电脑密码，而这里 stdin 是关闭的：
       // 设 NONINTERACTIVE=1 让它在需要交互时直接失败，而不是一直卡住。第 8 项再改成在终端里交互运行
-      const res = await exec(
+      progress.begin("Homebrew", "约 10～20 分钟");
+      const res = await sys.exec(
         "/bin/bash",
         // 先下载到变量再交给 bash 执行（没有外层 shell，不能直接写 $(curl …) 当命令）
         ["-c", 'script="$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" && /bin/bash -c "$script"'],
         { env: { ...proxyEnv, NONINTERACTIVE: "1" }, timeoutMs: 25 * 60 * 1000 },
       );
       if (res.exitCode !== 0) {
-        results.push({ action, status: "failed", error: failureReason(res, 25 * 60 * 1000) });
+        const error = failureReason(res, 25 * 60 * 1000);
+        progress.end(error);
+        results.push({ action, status: "failed", error });
         // Homebrew 失败时，后续依赖 brew 的步骤也无法继续
         break;
       }
-      results.push({ action, status: "done" });
+      progress.end();
+      results.push({ action, status: "done", fresh: true });
       // Apple 芯片上 /opt/homebrew/bin 不在当前进程的 PATH 里，刷新后接下来的 brew install 才能找到 brew
       await sys.refreshPath();
       continue;
@@ -298,37 +307,30 @@ export async function executeDepsPlan(
 
     if (action.kind === "install-gh" || action.kind === "install-mise") {
       const isGh = action.kind === "install-gh";
+      const timeoutMs = 5 * 60 * 1000;
+      progress.begin(isGh ? "gh" : "mise");
+      const parse = createProgressParser();
+      const onOutput = (chunk: string) => progress.update(parse(chunk));
       // winget 不读 HTTPS_PROXY（用系统代理），传 proxyEnv 只对 brew 有效
       const res =
         plan.platform === "windows"
-          ? await exec(
-              "winget",
-              [
-                "install",
-                "--id",
-                isGh ? "GitHub.cli" : "jdx.mise",
-                "-e",
-                "--silent",
-                "--accept-package-agreements",
-                "--accept-source-agreements",
-              ],
-              { env: proxyEnv, timeoutMs: 5 * 60 * 1000 },
-            )
-          : await exec("brew", ["install", isGh ? "gh" : "mise"], {
+          ? await wingetInstall(sys, isGh ? "GitHub.cli" : "jdx.mise", {
+              userScope: true,
+              onElevate: () => progress.note("需要管理员权限：接下来会弹出 Windows 授权窗口，请选「是」"),
+              onOutput,
               env: proxyEnv,
-              timeoutMs: 5 * 60 * 1000,
-            });
+              timeoutMs,
+            })
+          : await sys.exec("brew", ["install", isGh ? "gh" : "mise"], { env: proxyEnv, timeoutMs, onOutput });
 
-      const ok = plan.platform === "windows" ? wingetInstallOk(res) : res.exitCode === 0;
-      if (!ok) {
-        if (!isGh) miseInstallFailed = true;
-        results.push({
-          action,
-          status: "failed",
-          error: failureReason(res, 5 * 60 * 1000),
-        });
+      if (plan.platform === "windows" ? wingetInstallOk(res) : res.exitCode === 0) {
+        progress.end();
+        results.push({ action, status: "done", fresh: res.exitCode === 0 });
       } else {
-        results.push({ action, status: "done" });
+        if (!isGh) miseInstallFailed = true;
+        const error = failureReason(res, timeoutMs);
+        progress.end(error);
+        results.push({ action, status: "failed", error });
       }
       continue;
     }
@@ -359,17 +361,7 @@ export async function executeDepsPlan(
         }
         const backupPath = joinFor("windows", plan.backupDir, `user-path-${stamp}.txt`);
         try {
-          await sys.writeFile(
-            backupPath,
-            [
-              "# kitport 备份：修改前的用户环境变量 Path",
-              `# 注册表类型：${kind}（${kind === "ExpandString" ? "REG_EXPAND_SZ" : "REG_SZ"}）`,
-              "# 恢复方法：在 PowerShell 中运行（把 <本文件> 换成这个文件的路径）",
-              `#   $v = (Get-Content '<本文件>' -Encoding UTF8)[-1]; [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true).SetValue('Path', $v, '${kind}')`,
-              current,
-              "",
-            ].join("\n"),
-          );
+          await backupUserPath(sys, backupPath, current, kind);
         } catch (e) {
           // 备份不了就不改
           results.push({ action, status: "failed", error: `备份用户 PATH 失败，没有修改：${errorText(e)}` });
@@ -378,7 +370,7 @@ export async function executeDepsPlan(
 
         try {
           await sys.writeUserEnv("Path", next, kind);
-          results.push({ action, status: "done", backupPath });
+          results.push({ action, status: "done", backupPath, fresh: true });
         } catch (e) {
           results.push({
             action,
@@ -405,7 +397,7 @@ export async function executeDepsPlan(
           const line = `export PATH="${shimsDir}:$PATH" # added by kitport`;
           const next = current.endsWith("\n") || current === "" ? `${current}${line}\n` : `${current}\n${line}\n`;
           await sys.writeFile(zshrc, next);
-          results.push({ action, status: "done", backupPath });
+          results.push({ action, status: "done", backupPath, fresh: true });
         } catch (e) {
           results.push({ action, status: "failed", backupPath, error: `修改 ~/.zshrc 失败：${errorText(e)}` });
         }
@@ -418,62 +410,70 @@ export async function executeDepsPlan(
   return { ok, results, needNewTerminal };
 }
 
-/** 格式化依赖准备计划，用于在确认前展示给用户 */
-export function formatDepsPlan(plan: DepsPlan): string {
-  const lines: string[] = [];
-  if (plan.blocker) {
-    lines.push(`✗ ${plan.blocker}`);
-    return lines.join("\n");
-  }
-  if (plan.actions.length === 0) {
-    lines.push(`✓ 依赖已就绪（${plan.alreadyReady.join("、")}），跳过准备步骤。`);
-    return lines.join("\n");
-  }
-
-  lines.push("即将准备以下依赖：");
-  for (const action of plan.actions) {
-    lines.push(`  · ${action.label}`);
-    lines.push(`    ${action.detail}`);
-  }
-
-  if (plan.alreadyReady.length > 0) {
-    lines.push("");
-    lines.push(`已就绪（跳过）：${plan.alreadyReady.join("、")}`);
-  }
-
-  if (plan.conflictingManagers.length > 0) {
-    lines.push("");
-    lines.push(
-      `提示：本机已有 ${plan.conflictingManagers.join("、")}，kitport 不会改动它。装完后会检查实际用到的版本，和清单不同时会提醒你。`,
-    );
-  }
-
-  return lines.join("\n");
+/** 备份用户 PATH，文件里写明恢复方法；PATH 原文在最后一行 */
+async function backupUserPath(sys: Sys, backupPath: string, value: string, kind: UserEnvKind): Promise<void> {
+  await sys.writeFile(
+    backupPath,
+    [
+      "# kitport 备份：修改前的用户环境变量 Path",
+      `# 注册表类型：${kind}（${kind === "ExpandString" ? "REG_EXPAND_SZ" : "REG_SZ"}）`,
+      "# 恢复方法：在 PowerShell 中运行（把 <本文件> 换成这个文件的路径）",
+      `#   $v = (Get-Content '<本文件>' -Encoding UTF8)[-1]; [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true).SetValue('Path', $v, '${kind}')`,
+      value,
+      "",
+    ].join("\n"),
+  );
 }
 
-/** 格式化依赖准备的执行结果 */
+/** 从用户 PATH（macOS：~/.zshrc 里 kitport 加的那一行）去掉 mise shims 目录，改动前先备份；其他内容原样保留 */
+export async function removeShimsFromPath(
+  sys: Sys,
+  backupDir: string,
+  stamp: string,
+): Promise<{ error?: string; backupPath?: string }> {
+  const shimsDir = resolveMiseShimsDir(sys);
+  let backupPath: string | undefined;
+  try {
+    if (sys.platform === "windows") {
+      const { value, kind } = await sys.readUserEnv("Path");
+      const next = value.split(";").filter((entry) => !pathContainsDir(entry, shimsDir, (n) => sys.env(n))).join(";");
+      if (!kind || next === value) return {};
+      const target = joinFor("windows", backupDir, `user-path-${stamp}.txt`);
+      await backupUserPath(sys, target, value, kind);
+      backupPath = target;
+      await sys.writeUserEnv("Path", next, kind);
+    } else {
+      const zshrc = joinFor(sys.platform, sys.homeDir, ".zshrc");
+      if (!(await sys.exists(zshrc))) return {};
+      const current = await sys.readFile(zshrc);
+      const next = current.split("\n").filter((l) => !(l.includes(shimsDir) && l.includes("# added by kitport"))).join("\n");
+      if (next === current) return { error: "~/.zshrc 里没有 kitport 加的设置，请手动检查" };
+      const target = joinFor(sys.platform, backupDir, `zshrc-${stamp}.bak`);
+      await sys.writeFile(target, current);
+      backupPath = target;
+      await sys.writeFile(zshrc, next);
+    }
+    return { backupPath };
+  } catch (e) {
+    return { backupPath, error: errorText(e) };
+  }
+}
+
+/** 准备工作的结果。装好的项目在进度里已经显示过，这里只列 PATH 改动和没成功的 */
 export function formatDepsExecutionResult(
   execResult: DepsExecutionResult,
   options: { newTerminalHint?: boolean } = {},
 ): string {
   const lines: string[] = [];
   for (const r of execResult.results) {
-    if (r.status === "done") {
-      lines.push(`  ✓ ${r.action.label}`);
-      if (r.backupPath) lines.push(`      原配置已备份到：${r.backupPath}`);
-    } else if (r.status === "skipped") {
-      // 有 error 表示是因为前一步失败才跳过的，不是「已经设好了」
-      lines.push(r.error ? `  — ${r.action.label}：没有执行（${r.error}）` : `  — ${r.action.label}（已存在，跳过）`);
-    } else {
-      lines.push(`  ✗ ${r.action.label}：${r.error ?? "失败"}`);
-      if (r.backupPath) lines.push(`      原配置已备份到：${r.backupPath}`);
-    }
+    if (r.status === "failed") lines.push(`  ✗ ${r.action.label}：${r.error ?? "失败"}`);
+    // 有 error 表示是因为前一步失败才跳过的，不是「已经设好了」
+    else if (r.status === "skipped" && r.error) lines.push(`  — ${r.action.label}：没有执行（${r.error}）`);
+    else if (r.status === "done" && r.action.kind === "enable-mise-shims") lines.push(`  ✓ 已${r.action.label}`);
+    if (r.backupPath) lines.push(`      原设置已备份到：${r.backupPath}`);
   }
-
   if (execResult.needNewTerminal && options.newTerminalHint !== false) {
-    lines.push("");
-    lines.push("⚠ 已更新安装或环境路径，请打开一个新的终端窗口使新命令生效。");
+    lines.push("", "⚠ 请打开一个新的终端窗口，新装的命令才能使用。");
   }
-
   return lines.join("\n");
 }

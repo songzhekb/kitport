@@ -1,36 +1,50 @@
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import {
+  addInstalled,
   checkGitHub,
   checkMachine,
   createManifestReader,
+  countInstallActions,
   createRealSys,
   detectDepsState,
   detectProxy,
   executeDepsPlan,
   executeInstallPlan,
-  formatApplyPlan,
+  executeReset,
   formatCheckReport,
   formatDepsExecutionResult,
-  formatDepsPlan,
   formatError,
   formatGitHubCheckResult,
   formatInstallSummary,
+  formatResetPlan,
+  formatResetResult,
+  formatReview,
   formatSelfUpdateResult,
   formatShadowedVersions,
+  installedRecords,
+  InstallProgress,
   isGitHubRef,
   listInstallSteps,
   loadManifest,
   maskProxyCredentials,
   planApply,
+  parseNumbers,
+  parseReviewAnswer,
   planDeps,
+  planReset,
   proxyEnvFor,
+  readInstalled,
   readLastManifest,
+  removeInstalled,
   rescanMise,
+  reviewNames,
   saveLastManifest,
   scanMachine,
+  suggestGitHubRef,
+  withoutSteps,
   selfUpdate,
-  type DepsState,
+  type ResetItem,
   type CheckReport,
   type GitHubCheckResult,
   type MachineState,
@@ -45,37 +59,45 @@ const MANIFEST_GUIDE = "https://github.com/songzhekb/kitport/blob/main/docs/mani
 const HELP = `kitport ${VERSION}
 
 用法：
-  kp apply [地址] [--dry-run] [--yes]   按清单准备依赖并安装（加 --dry-run 仅预览）
+  kp apply [地址]                       列出要安装的内容，确认后安装
+           --dry-run                    只预览，不安装
+           --dev-only                   只装开发工具（运行环境和命令行工具），不装软件
+           --yes                        不提问，全部安装
   kp check [地址]                       检查本机是否与清单一致
   kp self-update                        升级 kp 到最新版本
 
-  [地址] 是本地清单路径，或 github:<owner>/<repo>[/<路径>]；不写时使用上次的地址
+  [地址] 可以是：
+    本地文件         team.kit.yaml
+    GitHub 仓库      owner/repo（读仓库根目录的 kit.yaml）
+    仓库里的其他文件 github:owner/repo/路径
+    不写             使用上次的地址
   还没有清单？参考示例写一份：${MANIFEST_GUIDE}
+
+测试用：
+  kp reset                              删除 kitport 装过的内容，方便从头再测一遍
 
 开发中（还不能用）：
   kp init     在这台电脑上建立你的清单（第一次使用）
   kp sync     按清单安装，或在多台电脑之间保持一致`;
 
 const NOT_YET = (cmd: string) =>
-  `kp ${cmd} 还在开发中，暂时不能用。\n现在可以用 kp apply <地址> 按清单安装，kp check <地址> 检查本机是否与清单一致。`;
+  `kp ${cmd} 还在开发中，暂时不能用。\n现在可以用 kp apply [地址] 按清单安装，kp check [地址] 检查本机是否与清单一致。`;
 
 export interface CliIO {
   out: (text: string) => void;
   err: (text: string) => void;
-  /** 交互式确认；未提供时从标准输入读取 */
-  confirm?: (prompt: string) => Promise<boolean>;
-  /** 能否向用户提问；未提供时视为可以（测试里注入 confirm 即可） */
+  /** 向用户提问并返回输入的文字；未提供时从标准输入读取 */
+  ask?: (prompt: string) => Promise<string>;
+  /** 能否向用户提问；未提供时视为可以（测试里注入 ask 即可） */
   isInteractive?: () => boolean;
   /** 在同一行更新的状态（如已用时间）；undefined 表示清除。未提供时不显示 */
   status?: (text: string | undefined) => void;
 }
 
-async function defaultConfirm(prompt: string): Promise<boolean> {
-  if (!process.stdin.isTTY) return false;
+async function defaultAsk(prompt: string): Promise<string> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
-    const answer = (await rl.question(prompt)).trim().toLowerCase();
-    return answer === "" || answer === "y" || answer === "yes";
+    return await rl.question(prompt);
   } finally {
     rl.close();
   }
@@ -84,7 +106,7 @@ async function defaultConfirm(prompt: string): Promise<boolean> {
 const defaultIO: CliIO = {
   out: (text) => console.log(text),
   err: (text) => console.error(text),
-  confirm: defaultConfirm,
+  ask: defaultAsk,
   isInteractive: () => process.stdin.isTTY === true,
   // 只在终端里显示；输出到文件时会留下一堆控制符
   status: process.stderr.isTTY ? (text) => process.stderr.write(`\r\x1b[2K${text ?? ""}`) : undefined,
@@ -92,7 +114,11 @@ const defaultIO: CliIO = {
 
 /** 没写地址时用上次的清单；都没有时说明怎么写 */
 async function resolveTarget(target: string | undefined, usage: string, sys: Sys, io: CliIO): Promise<string | undefined> {
-  if (target) return target;
+  if (target) {
+    // owner/repo 或 GitHub 网址：本机没有同名文件时，当作 GitHub 仓库
+    if (isGitHubRef(target) || (await sys.exists(resolve(target)))) return target;
+    return suggestGitHubRef(target) ?? target;
+  }
   const last = await readLastManifest(sys);
   if (last) {
     io.err(`使用上次的清单：${last}`);
@@ -112,22 +138,29 @@ function quoteArg(arg: string): string {
   return /[\s&|;<>()$`'"]/.test(arg) ? `"${arg}"` : arg;
 }
 
-/** 改动电脑前确认一次 */
-async function confirmChanges(
-  prompt: string,
-  target: string,
-  yes: boolean,
-  io: CliIO,
-): Promise<"yes" | "cancelled" | "failed"> {
-  if (yes) return "yes";
-  // 脚本或 CI 里没法提问：明确报错，不要静默取消后返回 0（调用方会以为已经准备好了）
-  if (io.isInteractive && !io.isInteractive()) {
-    io.err(`当前不是交互终端，无法确认上面的改动。确认无误后请加 --yes 重新运行：\n  kp apply ${quoteArg(target)} --yes`);
-    return "failed";
+/** 能不能向用户提问；不能时说明要加 --yes（不静默取消后返回 0，调用方会以为已经准备好了） */
+function canAsk(command: string, io: CliIO): boolean {
+  if (!io.isInteractive || io.isInteractive()) return true;
+  io.err(`当前不是交互终端，无法确认上面的改动。确认无误后请加 --yes 重新运行：\n  ${command} --yes`);
+  return false;
+}
+
+/** 看不懂回答时重新问，最多 3 次；仍看不懂就当作取消 */
+async function askUntilValid<T>(prompt: string, parse: (answer: string) => T | undefined, io: CliIO): Promise<T | undefined> {
+  for (let i = 0; i < 3; i++) {
+    const answer = await (io.ask ?? defaultAsk)(prompt);
+    const parsed = parse(answer);
+    if (parsed !== undefined) return parsed;
+    io.err(`没看懂「${answer.trim()}」。`);
   }
-  if (await (io.confirm ?? defaultConfirm)(prompt)) return "yes";
-  io.out("已取消，本机没有做任何改动。");
-  return "cancelled";
+  return undefined;
+}
+
+const CANCELLED = "已取消，本机没有做任何改动。";
+
+async function confirm(prompt: string, io: CliIO): Promise<boolean> {
+  const parse = (a: string) => (/^(y|yes)?$/i.test(a.trim()) ? true : /^(n|no)$/i.test(a.trim()) ? false : undefined);
+  return (await askUntilValid(prompt, parse, io)) ?? false;
 }
 
 interface NetCheckMemo {
@@ -158,12 +191,20 @@ async function loadManifestForCli(
   sys: Sys,
   io: CliIO,
   memo: NetCheckMemo = {},
-): Promise<{ resolved?: ResolvedManifest; proxyUrl?: string }> {
+  /** 为 true 时，需要登录才能读的清单不报错，由调用方引导登录后重试 */
+  canLogin = false,
+): Promise<{ resolved?: ResolvedManifest; proxyUrl?: string; loginRequired?: boolean }> {
   if (memo.proxyUrl === undefined) {
     const proxy = await detectProxy(sys);
     memo.proxyUrl = proxy.url;
   }
-  const baseReader = createManifestReader(sys, { proxyUrl: memo.proxyUrl });
+  let loginRequired = false;
+  const baseReader = createManifestReader(sys, {
+    proxyUrl: memo.proxyUrl,
+    onLoginRequired: () => {
+      loginRequired = true;
+    },
+  });
 
   // 第一次要读 GitHub 上的清单时（入口清单，或本地清单 extends 的 GitHub 清单）先检查连通性，不通即停
   const reader: ManifestReader = async (ref, from) => {
@@ -179,6 +220,7 @@ async function loadManifestForCli(
     io.err(formatGitHubCheckResult(memo.failure, retryCommand));
     return {};
   }
+  if (!loaded.resolved && loginRequired && canLogin) return { loginRequired };
   if (!loaded.resolved) {
     for (const e of loaded.errors) io.err(formatError(e));
     return {};
@@ -205,9 +247,51 @@ async function checkActualVersions(
 }
 
 /**
- * 确保 gh 已登录（读取私有清单要用）：没登录时直接在当前终端运行 gh auth login，登录后接着往下走。
- * 刷新 PATH 后仍找不到 gh、不能交互或登录没完成时，说明怎么手动处理并返回 false。
+ * 清单可能在私有仓库里：没有 gh 就先装（事先说明并确认），再在当前终端登录，之后接着读清单。
+ * 不能继续时说明原因或手动步骤，返回退出码；可以继续时返回 undefined。
  */
+async function setUpGitHubAccess(ref: string, yes: boolean, memo: NetCheckMemo, sys: Sys, io: CliIO): Promise<number | undefined> {
+  let deps = await detectDepsState(sys);
+  if (!deps.ghInstalled) {
+    const plan = planDeps(deps, { needMise: false, needGh: true, needBrew: false }, sys.homeDir);
+    if (plan.blocker) {
+      io.err(`✗ ${plan.blocker}`);
+      return 1;
+    }
+    io.out(
+      [
+        "没有登录 GitHub，读取不到这份清单：地址可能写错了，或者是私有仓库。",
+        "",
+        "要登录 GitHub，需要先安装：",
+        ...plan.actions.flatMap((a) => [`   ·  ${a.label}`, `      ${a.detail}`]),
+        "",
+        "登录后会先列出清单里的全部内容，由你确认后再安装。",
+      ].join("\n"),
+    );
+    if (!yes) {
+      if (!canAsk(`kp apply ${ref}`, io)) return 1;
+      if (!(await confirm("\n安装 gh 并登录？[Y/n] ", io))) {
+        io.out(CANCELLED);
+        return 0;
+      }
+    }
+    const progress = new InstallProgress(countInstallActions(plan), { line: io.err, status: io.status });
+    const result = await executeDepsPlan(plan, sys, { proxyUrl: memo.proxyUrl, progress });
+    if (!result.ok) return 1;
+    if (result.results.some((r) => r.action.kind === "install-gh" && r.fresh)) await addInstalled(sys, [{ kind: "gh" }]);
+    // winget 改的是注册表里的 PATH，刷新后当前进程才能找到刚装好的 gh
+    await sys.refreshPath();
+    deps = await detectDepsState(sys);
+  }
+  return (await ensureGitHubLogin(deps.ghInstalled, ref, memo.proxyUrl, sys, io)) ? undefined : 1;
+}
+
+async function isGhLoggedIn(sys: Sys, proxyUrl?: string): Promise<boolean> {
+  const res = await sys.exec("gh", ["auth", "status", "--hostname", "github.com"], { env: proxyEnvFor(proxyUrl), timeoutMs: 15000 });
+  return res.exitCode === 0;
+}
+
+/** 没登录时直接在当前终端运行 gh auth login；找不到 gh、不能交互或登录没完成时，说明怎么手动处理并返回 false */
 async function ensureGitHubLogin(
   ghInstalled: boolean,
   ref: string,
@@ -227,10 +311,7 @@ async function ensureGitHubLogin(
     );
     return false;
   }
-  const env = proxyEnvFor(proxyUrl);
-  const loggedIn = async () =>
-    (await sys.exec("gh", ["auth", "status", "--hostname", "github.com"], { env, timeoutMs: 15000 })).exitCode === 0;
-  if (await loggedIn()) return true;
+  if (await isGhLoggedIn(sys, proxyUrl)) return true;
 
   const manual = `请先运行 gh auth login 登录 GitHub，再重新运行 kp apply ${ref}`;
   if (io.isInteractive && !io.isInteractive()) {
@@ -246,8 +327,11 @@ async function ensureGitHubLogin(
       "",
     ].join("\n"),
   );
-  await sys.execInteractive("gh", ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"], { env });
-  if (await loggedIn()) {
+  await sys.execInteractive("gh", ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"], {
+    env: proxyEnvFor(proxyUrl),
+  });
+  if (await isGhLoggedIn(sys, proxyUrl)) {
+    await addInstalled(sys, [{ kind: "login" }]);
     io.out("✓ 已登录 GitHub\n");
     return true;
   }
@@ -258,96 +342,74 @@ async function ensureGitHubLogin(
 async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number> {
   let input: string | undefined;
   let dryRun = false;
+  let devOnly = false;
   let yes = false;
 
   for (const arg of args) {
     if (arg === "--dry-run") {
       dryRun = true;
+    } else if (arg === "--dev-only") {
+      devOnly = true;
     } else if (arg === "--yes" || arg === "-y") {
       yes = true;
     } else if (arg === "-h" || arg === "--help") {
-      io.out("用法：kp apply <本地路径或 github:<owner>/<repo>[/<路径>]> [--dry-run] [--yes]");
+      io.out("用法：kp apply [地址] [--dry-run] [--dev-only] [--yes]");
       return 0;
     } else if (arg.startsWith("-")) {
-      io.err(`未知选项：${arg}\n用法：kp apply <地址> [--dry-run] [--yes]`);
+      io.err(`未知选项：${arg}\n用法：kp apply [地址] [--dry-run] [--dev-only] [--yes]`);
       return 1;
     } else if (input === undefined) {
       input = arg;
     } else {
-      io.err(`参数过多：${arg}\n用法：kp apply <地址> [--dry-run] [--yes]`);
+      io.err(`参数过多：${arg}\n用法：kp apply [地址] [--dry-run] [--dev-only] [--yes]`);
       return 1;
     }
   }
 
-  const target = await resolveTarget(input, "kp apply <地址> [--dry-run] [--yes]", sys, io);
+  const target = await resolveTarget(input, "kp apply [地址] [--dry-run] [--dev-only] [--yes]", sys, io);
   if (!target) return 1;
 
   const ref = quoteArg(target);
-  const retryCommand = dryRun ? `kp apply ${ref} --dry-run` : `kp apply ${ref}`;
+  const retryCommand = `kp apply ${ref}${devOnly ? " --dev-only" : ""}${dryRun ? " --dry-run" : ""}`;
   const memo: NetCheckMemo = {};
 
-  // 新电脑运行 kp apply github:... 时，还没装 gh 就无法读远程清单：先检查网络并按需安装 gh
-  let depsState: DepsState | undefined;
-  if (!dryRun && isGitHubRef(target)) {
-    if (!(await ensureGitHubReachable(sys, memo, sys.platform === "macos"))) {
-      io.err(formatGitHubCheckResult(memo.failure!, retryCommand));
-      return 1;
-    }
-    depsState = await detectDepsState(sys);
-    if (!depsState.ghInstalled) {
-      const ghPlan = planDeps(
-        depsState,
-        { needMise: false, needGh: true, needBrew: sys.platform === "macos" },
-        sys.homeDir,
-      );
-      if (ghPlan.blocker) {
-        io.err(formatDepsPlan(ghPlan));
-        return 1;
-      }
-      io.out(formatDepsPlan(ghPlan));
-      const answer = await confirmChanges("\n继续？[Y/n] ", target, yes, io);
-      if (answer !== "yes") return answer === "cancelled" ? 0 : 1;
-      const ghResult = await executeDepsPlan(ghPlan, sys, { proxyUrl: memo.proxyUrl, onProgress: (msg) => io.err(msg), onTick: io.status });
-      io.out(formatDepsExecutionResult(ghResult, { newTerminalHint: false }));
-      if (!ghResult.ok) return 1;
-      // winget 改的是注册表里的 PATH，刷新后当前进程才能找到刚装好的 gh
-      await sys.refreshPath();
-      depsState = await detectDepsState(sys);
-    }
-    if (!(await ensureGitHubLogin(depsState.ghInstalled, ref, memo.proxyUrl, sys, io))) return 1;
+  let loaded = await loadManifestForCli(target, retryCommand, sys, io, memo, !dryRun);
+  if (loaded.loginRequired) {
+    const exitCode = await setUpGitHubAccess(ref, yes, memo, sys, io);
+    if (exitCode !== undefined) return exitCode;
+    loaded = await loadManifestForCli(target, retryCommand, sys, io, memo);
   }
+  if (!loaded.resolved) return 1;
+  const { proxyUrl } = loaded;
+  let manifest = loaded.resolved;
+  if (devOnly) manifest = { ...manifest, packages: {} };
+  // 清单能读到就记住；取消安装后可以直接运行 kp check
+  await rememberTarget(target, sys);
 
-  const { resolved, proxyUrl } = await loadManifestForCli(target, retryCommand, sys, io, memo);
-  if (!resolved) return 1;
+  // 第一次运行 winget 时可能要十几秒（更新软件源），先告诉用户在做什么
+  io.err("正在扫描本机已安装的软件和运行环境…");
+  const [deps, machine] = await Promise.all([detectDepsState(sys), scanMachine(sys)]);
+  const makePlans = (resolved: ResolvedManifest) => {
+    const plan = planApply(resolved, machine);
+    const needMise = Object.keys(resolved.runtimes).length + Object.keys(resolved.tools).length > 0;
+    // 有软件要用 brew 装时才需要 Homebrew；要用它装 mise 的情况由 planDeps 判断。gh 只在读私有清单时才装，这里不需要
+    return { plan, depsPlan: planDeps(deps, { needMise, needGh: false, needBrew: plan.needBrew }, sys.homeDir) };
+  };
+  let { plan, depsPlan } = makePlans(manifest);
 
   if (dryRun) {
-    // 第一次运行 winget 时可能要十几秒（更新软件源），先告诉用户在做什么
-    io.err("正在扫描本机已安装的软件和运行环境…");
-    const state = await scanMachine(sys);
-    const plan = planApply(resolved, state);
-    io.out(formatApplyPlan(plan, { dryRun: true }));
+    io.out(formatReview(plan, depsPlan, { dryRun: true }));
+    if (depsPlan.blocker) io.out(`\n⚠ ${depsPlan.blocker}`);
     return 0;
   }
-
-  // 非 --dry-run：依赖准备 + 按清单安装，合成一份计划，只确认一次
-  io.err("正在扫描本机已安装的软件和运行环境…");
-  const [deps, machine] = await Promise.all([depsState ?? detectDepsState(sys), scanMachine(sys)]);
-  const needMise = Object.keys(resolved.runtimes).length > 0 || Object.keys(resolved.tools).length > 0;
-  // 只有清单来自 GitHub（或 extends 了 GitHub 上的清单）时才需要 gh；纯本地清单不因为缺 gh / winget 被拦下
-  const needGh = resolved.sources.some((src) => isGitHubRef(src));
-  const plan = planApply(resolved, machine);
-  // 有软件要用 brew 装时才需要 Homebrew；要用它装 mise、gh 的情况由 planDeps 判断
-  const depsPlan = planDeps(deps, { needMise, needGh, needBrew: plan.needBrew }, sys.homeDir);
-  const steps = listInstallSteps(plan);
-
   if (depsPlan.blocker) {
-    io.err(formatDepsPlan(depsPlan));
+    io.err(`✗ ${depsPlan.blocker}`);
     return 1;
   }
-  if (depsPlan.actions.length === 0 && steps.length === 0) {
-    await rememberTarget(target, sys);
-    io.out(formatApplyPlan(plan, { hidePrep: true }));
-    const report = await checkActualVersions(resolved, machine, deps.miseShimsDir, sys, io);
+
+  io.out(formatReview(plan, depsPlan));
+  if (depsPlan.actions.length === 0 && listInstallSteps(plan).length === 0) {
+    const report = await checkActualVersions(manifest, machine, deps.miseShimsDir, sys, io);
     const shadowed = report && formatShadowedVersions(report);
     if (shadowed) io.out(`\n✓ 清单里的内容都已经装好，不需要再安装。\n\n${shadowed}`);
     else if (!report || report.ok) io.out("\n✓ 本机已经和清单一致，不需要安装任何东西。");
@@ -355,51 +417,163 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
     return 0;
   }
 
+  if (!yes) {
+    if (!canAsk(retryCommand, io)) return 1;
+    const steps = listInstallSteps(plan);
+    if (steps.length === 0) {
+      if (!(await confirm("\n继续？[Y/n] ", io))) {
+        io.out(CANCELLED);
+        return 0;
+      }
+    } else {
+      const hasBoth = steps.some((s) => s.kind === "package") && steps.some((s) => s.kind !== "package");
+      const prompt = [
+        "",
+        "  回车  全部安装",
+        "  编号  跳过这些项，其余安装（如 1 3 或 2-4）",
+        ...(hasBoth ? ["  s     跳过所有软件，只装开发工具"] : []),
+        "  n     取消",
+        "请选择：",
+      ].join("\n");
+      const answer = await askUntilValid(
+        prompt,
+        (text) => {
+          const parsed = parseReviewAnswer(text, steps);
+          return parsed.kind === "invalid" ? undefined : parsed;
+        },
+        io,
+      );
+      if (!answer || answer.kind === "cancel" || (answer.kind === "skip" && answer.steps.length === steps.length)) {
+        io.out(CANCELLED);
+        return 0;
+      }
+      if (answer.kind === "skip") {
+        manifest = withoutSteps(manifest, answer.steps);
+        ({ plan, depsPlan } = makePlans(manifest));
+        io.out(`\n跳过：${answer.steps.map((s) => s.name).join("、")}\n将安装：${reviewNames(plan, depsPlan).join("、")}`);
+      }
+    }
+  }
+
   // 只有需要从网上下载东西时才检查 GitHub 连通性（纯修改本地 PATH 不需要联网）
-  const needsNetwork = steps.length > 0 || depsPlan.actions.some((a) => a.kind !== "enable-mise-shims");
-  if (needsNetwork && !(await ensureGitHubReachable(sys, memo, sys.platform === "macos"))) {
+  const steps = listInstallSteps(plan);
+  const total = countInstallActions(depsPlan) + steps.length;
+  if (total > 0 && !(await ensureGitHubReachable(sys, memo, sys.platform === "macos"))) {
     io.err(formatGitHubCheckResult(memo.failure!, retryCommand));
     return 1;
   }
 
-  if (depsPlan.actions.length > 0) io.out(formatDepsPlan(depsPlan) + "\n");
-  io.out(formatApplyPlan(plan, { hidePrep: true }));
-  const prompt =
-    steps.length === 0
-      ? "\n将准备上述依赖，继续？[Y/n] "
-      : `\n将安装 ${steps.length} 项${depsPlan.actions.length > 0 ? "（先准备依赖）" : ""}，继续？[Y/n] `;
-  const answer = await confirmChanges(prompt, target, yes, io);
-  if (answer !== "yes") return answer === "cancelled" ? 0 : 1;
-
-  await rememberTarget(target, sys);
-
+  io.out("");
+  const progress = new InstallProgress(total, { line: io.err, status: io.status });
   let depsOk = true;
   let miseUnavailable: string | undefined;
   if (depsPlan.actions.length > 0) {
-    const depsResult = await executeDepsPlan(depsPlan, sys, { proxyUrl, onProgress: (msg) => io.err(msg), onTick: io.status });
-    io.out(formatDepsExecutionResult(depsResult, { newTerminalHint: steps.length === 0 }));
+    const depsResult = await executeDepsPlan(depsPlan, sys, { proxyUrl, progress });
+    const text = formatDepsExecutionResult(depsResult, { newTerminalHint: steps.length === 0 });
+    if (text) io.out(text);
     depsOk = depsResult.ok;
+    const fresh = (kind: string) => depsResult.results.some((r) => r.action.kind === kind && r.fresh);
+    await addInstalled(sys, [
+      ...(fresh("install-mise") ? [{ kind: "mise" as const }] : []),
+      ...(fresh("enable-mise-shims") ? [{ kind: "shims" as const }] : []),
+    ]);
     if (depsResult.results.some((r) => r.action.kind === "install-mise" && r.status === "failed")) {
-      miseUnavailable = "运行环境管理工具没装成功（见上方），这一项没有安装";
+      miseUnavailable = "mise 没装成功（见上方），这一项没有安装";
     }
-    // 刚装的 mise、gh 在当前进程里还找不到：刷新 PATH，接下来的安装才能用上
+    // 刚装的 mise 在当前进程里还找不到：刷新 PATH，接下来的安装才能用上
     if (depsResult.needNewTerminal) await sys.refreshPath();
   }
 
   if (steps.length === 0) return depsOk ? 0 : 1;
 
-  const installResult = await executeInstallPlan(plan, sys, {
-    proxyUrl,
-    miseUnavailable,
-    onProgress: (line) => io.err(line),
-    onTick: io.status,
-  });
+  const installResult = await executeInstallPlan(plan, sys, { proxyUrl, miseUnavailable, progress });
+  // 扫描出错时分不清是不是本来就有的，不记软件，避免 kp reset 误删
+  const records = installedRecords(plan, installResult);
+  await addInstalled(sys, machine.warnings.length > 0 ? [] : records);
   const report = miseUnavailable
     ? undefined
-    : await checkActualVersions(resolved, await rescanMise(sys, machine), deps.miseShimsDir, sys, io);
+    : await checkActualVersions(manifest, await rescanMise(sys, machine), deps.miseShimsDir, sys, io);
   const shadowed = report && formatShadowedVersions(report);
   io.out("\n" + formatInstallSummary(installResult, plan, { manifestRef: ref, notice: shadowed }));
   return depsOk && installResult.ok ? 0 : 1;
+}
+
+/** 清空测试环境：默认只删有记录的「kitport 装的」，其他的要用户按编号指定，删除前必须输入 yes */
+async function handleReset(args: string[], sys: Sys, io: CliIO): Promise<number> {
+  const yes = args.includes("--yes") || args.includes("-y");
+  const unknown = args.filter((a) => a !== "--yes" && a !== "-y");
+  if (unknown.length > 0) {
+    io.err(`未知参数：${unknown.join(" ")}\n用法：kp reset [--yes]`);
+    return 1;
+  }
+
+  io.err("正在扫描本机已安装的软件和运行环境…");
+  const last = await readLastManifest(sys);
+  // 上次的清单读不到也能继续，只是列不出其中本机已有的软件
+  const quiet: CliIO = { ...io, err: () => {}, out: () => {} };
+  const [deps, machine, installed, ghLoggedIn, loaded] = await Promise.all([
+    detectDepsState(sys),
+    scanMachine(sys),
+    readInstalled(sys),
+    isGhLoggedIn(sys),
+    last ? loadManifestForCli(last, "", sys, quiet) : Promise.resolve(undefined),
+  ]);
+  for (const w of machine.warnings) io.err(`⚠ ${w}，下面的列表可能不完整。`);
+  const items = planReset({ deps, machine, ghLoggedIn, installed, manifest: loaded?.resolved });
+  if (items.length === 0) {
+    await saveLastManifest(sys, undefined);
+    io.out("没有需要删除的内容，已经是干净的环境。");
+    return 0;
+  }
+  io.out(formatResetPlan(items));
+
+  const recorded = items.filter((i) => i.recorded);
+  let picked: ResetItem[] = recorded;
+  if (yes) {
+    if (recorded.length === 0) {
+      io.err("没有记录是 kitport 装的内容，--yes 不会删除其他内容。请不加 --yes 运行，按编号选择。");
+      return 1;
+    }
+  } else {
+    if (recorded.length === 0 && io.isInteractive && !io.isInteractive()) {
+      io.err("没有记录是 kitport 装的内容。要删除其他内容，请在终端里运行 kp reset，按编号选择。");
+      return 1;
+    }
+    if (!canAsk("kp reset", io)) return 1;
+    const prompt = [
+      "",
+      ...(recorded.length > 0 ? [`  a     删除 kitport 装的（1～${recorded.length}）`] : []),
+      "  编号  只删除这些项（如 1 3 或 2-4）",
+      "  回车  取消",
+      "请选择：",
+    ].join("\n");
+    const chosen = await askUntilValid(
+      prompt,
+      (text) => {
+        const t = text.trim().toLowerCase();
+        if (t === "" || t === "n") return [];
+        if (t === "a" && recorded.length > 0) return recorded;
+        return parseNumbers(t, items.length)?.map((n) => items[n - 1]!);
+      },
+      io,
+    );
+    if (!chosen || chosen.length === 0) {
+      io.out(CANCELLED);
+      return 0;
+    }
+    picked = chosen;
+    const answer = await (io.ask ?? defaultAsk)(`\n将删除 ${picked.length} 项：${picked.map((i) => i.label).join("、")}\n删除后不能撤销，确认请输入 yes：`);
+    if (answer.trim().toLowerCase() !== "yes") {
+      io.out(CANCELLED);
+      return 0;
+    }
+  }
+
+  const results = await executeReset(picked, sys, machine, { onProgress: io.err });
+  await removeInstalled(sys, results.filter((r) => !r.error).map((r) => r.item.record));
+  await saveLastManifest(sys, undefined);
+  io.out("\n" + formatResetResult(results));
+  return results.every((r) => !r.error) ? 0 : 1;
 }
 
 async function handleCheck(args: string[], sys: Sys, io: CliIO): Promise<number> {
@@ -407,20 +581,20 @@ async function handleCheck(args: string[], sys: Sys, io: CliIO): Promise<number>
 
   for (const arg of args) {
     if (arg === "-h" || arg === "--help") {
-      io.out("用法：kp check <本地路径或 github:<owner>/<repo>[/<路径>]>");
+      io.out("用法：kp check [地址]");
       return 0;
     } else if (arg.startsWith("-")) {
-      io.err(`未知选项：${arg}\n用法：kp check <地址>`);
+      io.err(`未知选项：${arg}\n用法：kp check [地址]`);
       return 1;
     } else if (input === undefined) {
       input = arg;
     } else {
-      io.err(`参数过多：${arg}\n用法：kp check <地址>`);
+      io.err(`参数过多：${arg}\n用法：kp check [地址]`);
       return 1;
     }
   }
 
-  const target = await resolveTarget(input, "kp check <地址>", sys, io);
+  const target = await resolveTarget(input, "kp check [地址]", sys, io);
   if (!target) return 1;
 
   const { resolved } = await loadManifestForCli(target, `kp check ${quoteArg(target)}`, sys, io);
@@ -483,6 +657,8 @@ async function dispatch(argv: string[], sys: Sys, io: CliIO): Promise<number> {
       return handleApply(rest, sys, io);
     case "check":
       return handleCheck(rest, sys, io);
+    case "reset":
+      return handleReset(rest, sys, io);
     case "self-update":
       return handleSelfUpdate(rest, sys, io);
     case "init":

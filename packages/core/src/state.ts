@@ -1,26 +1,74 @@
-// kitport 自己的记录：~/.kitport/state.json。只记上次使用的清单地址，不含凭据。
+// kitport 自己的记录：~/.kitport/state.json。
+// 只记上次使用的清单地址，以及 kitport 装过什么（kp reset 靠它区分「kitport 装的」和「本来就有的」）；不含凭据。
 import { joinFor } from "./common.ts";
 import type { Sys } from "./sys.ts";
+
+export type InstalledKind = "runtime" | "tool" | "package" | "mise" | "gh" | "shims" | "login";
+
+export interface InstalledRecord {
+  kind: InstalledKind;
+  /** 运行环境 / 工具：mise 名称；软件：winget ID 或 brew 名称；其他为空 */
+  name?: string;
+  /** 运行环境 / 工具：清单里写的版本 */
+  version?: string;
+}
+
+interface KitportState {
+  lastManifest?: string;
+  installed: InstalledRecord[];
+}
 
 function statePath(sys: Sys): string {
   return joinFor(sys.platform, sys.homeDir, ".kitport", "state.json");
 }
 
-/** 上次成功使用的清单地址（本地清单是绝对路径）；没有记录或记录损坏时返回 undefined */
-export async function readLastManifest(sys: Sys): Promise<string | undefined> {
+/** 没有记录或记录损坏时返回空 */
+async function readState(sys: Sys): Promise<KitportState> {
   try {
-    const data = JSON.parse(await sys.readFile(statePath(sys))) as { lastManifest?: unknown };
-    return typeof data?.lastManifest === "string" && data.lastManifest !== "" ? data.lastManifest : undefined;
+    const data = JSON.parse(await sys.readFile(statePath(sys))) as { lastManifest?: unknown; installed?: unknown };
+    return {
+      lastManifest: typeof data?.lastManifest === "string" && data.lastManifest !== "" ? data.lastManifest : undefined,
+      installed: Array.isArray(data?.installed) ? data.installed.filter((r) => typeof r?.kind === "string") : [],
+    };
   } catch {
-    return undefined;
+    return { installed: [] };
   }
 }
 
-/** 记住这次的清单地址；写不进去不影响命令本身 */
-export async function saveLastManifest(sys: Sys, ref: string): Promise<void> {
+/** 写不进去不影响命令本身 */
+async function writeState(sys: Sys, state: KitportState): Promise<void> {
   try {
-    await sys.writeFile(statePath(sys), JSON.stringify({ lastManifest: ref }, null, 2) + "\n");
+    await sys.writeFile(statePath(sys), JSON.stringify(state, null, 2) + "\n");
   } catch {
-    // 下次需要重新输入地址而已
+    // 最坏情况：下次要重新输入地址，kp reset 把这次装的当作「不确定」
   }
+}
+
+const sameRecord = (a: InstalledRecord, b: InstalledRecord) =>
+  a.kind === b.kind && (a.name ?? "").toLowerCase() === (b.name ?? "").toLowerCase() && a.version === b.version;
+
+/** 上次使用的清单地址（本地清单是绝对路径） */
+export async function readLastManifest(sys: Sys): Promise<string | undefined> {
+  return (await readState(sys)).lastManifest;
+}
+
+/** ref 为 undefined 时清除 */
+export async function saveLastManifest(sys: Sys, ref: string | undefined): Promise<void> {
+  await writeState(sys, { ...(await readState(sys)), lastManifest: ref });
+}
+
+export async function readInstalled(sys: Sys): Promise<InstalledRecord[]> {
+  return (await readState(sys)).installed;
+}
+
+export async function addInstalled(sys: Sys, records: InstalledRecord[]): Promise<void> {
+  if (records.length === 0) return;
+  const state = await readState(sys);
+  const added = records.filter((r) => !state.installed.some((x) => sameRecord(x, r)));
+  await writeState(sys, { ...state, installed: [...state.installed, ...added] });
+}
+
+export async function removeInstalled(sys: Sys, records: InstalledRecord[]): Promise<void> {
+  const state = await readState(sys);
+  await writeState(sys, { ...state, installed: state.installed.filter((r) => !records.some((x) => sameRecord(x, r))) });
 }

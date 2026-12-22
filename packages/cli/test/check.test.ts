@@ -85,7 +85,7 @@ runtimes:
     const code = await runCli(["check", "./team.kit.yaml"], sys, io);
     expect(code).toBe(1);
     const text = out.join("\n");
-    expect(text).toContain("node   要求 22.11.0，实际 24.22.1（单独安装）");
+    expect(text).toContain("node   要求 22.11.0，现在用的是 24.22.1（电脑上原来装的）");
     // 修复步骤里用的是用户输入的清单地址
     expect(text).toContain("运行 kp apply ./team.kit.yaml 补装 node 22.11.0。");
   });
@@ -94,7 +94,7 @@ runtimes:
     const filePath = resolve(process.cwd(), "team.kit.yaml");
     const sys = createFakeSys({ platform: "windows", files: { [filePath]: "schema_version: 1\n" } });
     expect(await runCli(["check", "./team.kit.yaml"], sys, captureIO().io)).toBe(0);
-    expect(JSON.parse(await sys.readFile("C:\\Users\\test\\.kitport\\state.json"))).toEqual({ lastManifest: filePath });
+    expect(JSON.parse(await sys.readFile("C:\\Users\\test\\.kitport\\state.json"))).toMatchObject({ lastManifest: filePath });
     const { out, err, io } = captureIO();
     expect(await runCli(["check"], sys, io)).toBe(0);
     expect(err[0]).toBe(`使用上次的清单：${filePath}`);

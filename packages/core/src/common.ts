@@ -3,7 +3,7 @@ import { basename, posix, win32 } from "node:path";
 import { isGitHubRef } from "./manifest-reader.ts";
 import { maskProxyCredentials } from "./network.ts";
 import type { InstalledMiseEntry } from "./scan.ts";
-import type { ExecResult, Platform } from "./sys.ts";
+import type { ExecResult, Platform, Sys } from "./sys.ts";
 
 export function shortSource(source: string): string {
   if (isGitHubRef(source)) return source;
@@ -63,20 +63,30 @@ export function detectConflictingManagers(pathValue: string | undefined): string
   return found;
 }
 
-/** 运行耗时较长的操作时每秒报告一次已用时间，结束后用 undefined 清除 */
-export async function withElapsed<T>(onTick: ((text: string | undefined) => void) | undefined, run: () => Promise<T>): Promise<T> {
-  if (!onTick) return run();
-  const started = performance.now();
-  const timer = setInterval(() => {
-    const secs = Math.round((performance.now() - started) / 1000);
-    onTick(`      已用 ${secs < 60 ? `${secs} 秒` : `${Math.floor(secs / 60)} 分 ${secs % 60} 秒`}`);
-  }, 1000);
-  try {
-    return await run();
-  } finally {
-    clearInterval(timer);
-    onTick(undefined);
+/** 去掉终端控制码：颜色、光标移动（CSI），以及标题、进度信号（OSC） */
+export function stripAnsi(text: string): string {
+  return text.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+}
+
+export interface WingetInstallOptions {
+  /** 装到当前用户，不需要管理员权限；没有这种安装包时自动改用默认方式，改用前调用 onElevate */
+  userScope?: boolean;
+  onElevate?: () => void;
+  onOutput?: (chunk: string) => void;
+  env?: Record<string, string>;
+  timeoutMs: number;
+}
+
+/** 用 winget 安装一个软件。winget 只在终端里显示下载进度，所以在伪终端里运行 */
+export async function wingetInstall(sys: Sys, id: string, options: WingetInstallOptions): Promise<ExecResult> {
+  const args = ["install", "--id", id, "-e", "--silent", "--accept-package-agreements", "--accept-source-agreements"];
+  const execOptions = { env: options.env, timeoutMs: options.timeoutMs, pty: true, onOutput: options.onOutput };
+  if (options.userScope) {
+    const res = await sys.exec("winget", [...args, "--scope", "user"], execOptions);
+    if (wingetInstallOk(res) || res.timedOut || res.notFound) return res;
+    options.onElevate?.();
   }
+  return sys.exec("winget", args, execOptions);
 }
 
 /**
@@ -96,11 +106,11 @@ const MISE_ERROR_FOOTER = /^mise ERROR (Version: |Run with --verbose)/;
 /** 命令失败时取最有用的一行（winget、mise 都把原因写在最后几行），并去掉进度条/ANSI 控制码、遮住代理密码 */
 export function failureReason(res: ExecResult, timeoutMs: number): string {
   if (res.timedOut) return `超过 ${Math.round(timeoutMs / 60000)} 分钟没有完成`;
-  const lines = `${res.stderr}\n${res.stdout}`
-    .replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "")
-    .split(/\r?\n/)
+  const lines = stripAnsi(`${res.stderr}\n${res.stdout}`)
+    .split(/[\r\n]+/)
     .map((l) => l.trim())
-    .filter((l) => l !== "" && !/^[-\\|/█░▒▓ ]+$/.test(l) && !MISE_ERROR_FOOTER.test(l)); // 去掉 winget 的进度条与旋转字符
+    // 去掉 winget 的进度条（含「1024 KB / 14.9 MB」）、旋转字符和 mise 的固定结尾
+    .filter((l) => l !== "" && !/^[-\\|/█░▒▓ ]+([\d.]+ [KMG]?B \/ [\d.]+ [KMG]?B|\d+%)?$/.test(l) && !MISE_ERROR_FOOTER.test(l));
   const last = lines.at(-1);
   return maskProxyCredentials(last ? `${last.slice(0, 200)}（退出码 ${res.exitCode}）` : `退出码 ${res.exitCode}`);
 }

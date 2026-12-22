@@ -267,3 +267,26 @@ describe("createRealSys", () => {
     expect(String(value).toLowerCase()).toContain("appdata");
   });
 });
+
+describe("exec 的实时输出", () => {
+  const sys = createRealSys();
+  test("普通方式和伪终端方式都能边运行边收到输出，退出码正确", async () => {
+    for (const pty of [false, true]) {
+      const chunks: string[] = [];
+      const res = await sys.exec(process.execPath, ["-e", 'console.log("第一行"); setTimeout(() => { console.log("第二行"); process.exit(3); }, 400)'], {
+        pty,
+        onOutput: (c) => chunks.push(c),
+      });
+      expect(res.exitCode).toBe(3);
+      expect(res.stdout).toContain("第一行");
+      expect(res.stdout).toContain("第二行");
+      expect(chunks.length).toBeGreaterThanOrEqual(2);
+    }
+  });
+
+  test("伪终端方式：超时和找不到命令的结果与普通方式一致", async () => {
+    const slow = await sys.exec(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { pty: true, timeoutMs: 700 });
+    expect(slow.timedOut).toBe(true);
+    expect((await sys.exec("no-such-command-kitport", [], { pty: true })).notFound).toBe(true);
+  });
+});

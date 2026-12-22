@@ -1,0 +1,13 @@
+# 示例清单：kp apply songzhekb/kitport
+# 照着它写一份自己的，放在仓库根目录并命名为 kit.yaml。格式说明见 docs/manifest.md
+schema_version: 1
+
+runtimes:
+  node: "22.11.0"
+  python: "3.12"
+
+tools:
+  "npm:pnpm": "9"
+
+packages:
+  jq: { winget: jqlang.jq, brew: jq }

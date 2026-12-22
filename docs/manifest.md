@@ -37,7 +37,7 @@ tools:
 | 字段 | 必填 | 说明 |
 |---|---|---|
 | `schema_version` | 是 | 目前只能是 `1` |
-| `extends` | 否 | 继承的清单。写法：相对路径（`./team.kit.yaml`）或 `github:<owner>/<repo>`（可加 `/<路径>`，默认读仓库根目录的 `kit.yaml`） |
+| `extends` | 否 | 继承的清单。写法：相对路径（`./team.kit.yaml`）或 `github:<owner>/<repo>`（可加 `/<路径>`，默认读仓库根目录的 `kit.yaml`）。命令行里可以直接写 `kp apply <owner>/<repo>` |
 | `packages` | 否 | 软件。键：小写字母、数字、`-`，以字母或数字开头 |
 | `packages.<id>.winget` | 至少写一个 | Windows：winget 包 ID |
 | `packages.<id>.brew` | 至少写一个 | macOS：Homebrew formula（命令行软件） |

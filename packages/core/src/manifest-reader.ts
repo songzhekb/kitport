@@ -56,6 +56,8 @@ export interface CreateManifestReaderOptions {
   cwd?: string;
   /** 传递给 gh 子进程的代理地址（如检测到 Windows 系统代理） */
   proxyUrl?: string;
+  /** 没有 gh 或没登录、匿名也读不到时调用：清单可能在私有仓库里，登录后可以再试 */
+  onLoginRequired?: () => void;
 }
 
 export function createManifestReader(sys: Sys, options: CreateManifestReaderOptions = {}): ManifestReader {
@@ -69,17 +71,25 @@ export function createManifestReader(sys: Sys, options: CreateManifestReaderOpti
       env: proxyEnv,
       timeoutMs: 15000,
     });
-    if (res.notFound) {
-      throw new Error("未安装 GitHub CLI（gh），无法读取 GitHub 上的清单（请先安装 gh 并运行 gh auth login）");
+    const noLogin = res.notFound || (res.exitCode !== 0 && !res.timedOut && /not logged|auth login|401|bad credentials/i.test(res.stderr));
+    if (noLogin) {
+      // 公开仓库不需要登录
+      const open = await sys.httpRequest(`https://api.github.com/${apiPath}`, {
+        headers: { Accept: "application/vnd.github.raw+json", "User-Agent": "kitport" },
+        timeoutMs: 15000,
+        proxy: options.proxyUrl,
+      });
+      if (open.ok && open.status === 200) return { text: open.body ?? "", source: formatGitHubSource(parsed) };
+      options.onLoginRequired?.();
+      throw new Error(
+        `没有登录 GitHub，读取不到 ${parsed.owner}/${parsed.repo} 里的 ${parsed.path}：地址可能写错了，或者是私有仓库（私有仓库要先${res.notFound ? "安装 gh，再" : ""}运行 gh auth login）`,
+      );
     }
     if (res.timedOut) {
       throw new Error("读取 GitHub 清单超时，请检查网络或代理设置");
     }
     if (res.exitCode !== 0) {
       const err = res.stderr.trim();
-      if (/not logged|auth login|401|bad credentials/i.test(err)) {
-        throw new Error("尚未登录 GitHub，请先运行 gh auth login");
-      }
       if (/404|not found/i.test(err)) {
         throw new Error(`在仓库 ${parsed.owner}/${parsed.repo} 中找不到 ${parsed.path}（或当前账号没有访问权限）`);
       }

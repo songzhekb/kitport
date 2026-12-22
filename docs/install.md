@@ -27,7 +27,7 @@ curl -fsSL https://kitport.kelvoid.com/install.sh | sh
   lib/kp.js                     kp 本体
   bin/kp.cmd 或 bin/kp          启动脚本：bun --use-system-ca kp.js 参数…
   backups/                      改用户 PATH / shell 配置前的备份（永不自动删除）
-  state.json                    上次使用的清单地址（kp apply / kp check 不写地址时用）
+  state.json                    上次使用的清单地址，以及 kitport 装过什么（kp reset 用）
 ```
 
 - 启动脚本带 `--use-system-ca`：使用系统证书库，公司网络用自签名证书解密 HTTPS 时，只要证书装进了系统，kp 就能正常访问 GitHub（问题 3）。
@@ -110,6 +110,13 @@ $k.SetValue('Path', $new, $k.GetValueKind('Path')); $k.Dispose()
 然后删除 `~/.kitport` 文件夹。里面的 `backups/` 是修改 PATH 和 mise 配置前的备份，可能还要用的话先复制出来。
 
 运行环境由 mise 管理。不想再用这些版本时，再另外卸载 mise（Windows：`winget uninstall jdx.mise`；macOS：`brew uninstall mise`），并从 PATH 里删掉 `mise\shims`（macOS 在 `~/.zshrc` 里）。
+
+## 清空测试环境（`kp reset`）
+
+想从头再测一遍时用。它列出可以删除的内容并编号：输入 `a` 删除 kitport 装的，或输入编号只删指定的；最后要输入 `yes` 才会删除，不能撤销。
+
+- v0.0.2 及以前没有记录装过什么，那时装的会列在「没有记录」里，要按编号选择。
+- 不会删除 kp 本身、备份和 nvm 等版本管理器。软件的个人设置是否保留由各软件的卸载程序决定。
 
 ## 测试用的环境变量
 
