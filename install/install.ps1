@@ -1,0 +1,175 @@
+﻿# kitport 安装脚本（Windows）：irm kitport.kelvoid.com/install.ps1 | iex
+# 这是源文件。发布的 dist/install.ps1 由 scripts/build-installer.ts 生成：去掉注释，
+# 把单引号里的中文转成 Base64（irm 可能按错误的编码解码中文），保证文件只含 ASCII。
+# 中文只能写在单引号字符串里，需要插值时用 -f。
+# 说明见 docs/install.md。
+
+& {
+  Set-StrictMode -Version 2
+  $ErrorActionPreference = 'Stop'
+  # PowerShell 5.1 默认不启用 TLS 1.2，连不上 GitHub
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  # 5.1 的下载进度条会让下载慢几十倍
+  $ProgressPreference = 'SilentlyContinue'
+
+  function D([string]$b64) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64)) }
+  function Say([string]$text) { Write-Host $text }
+  function Fail([string]$text) {
+    Write-Host ''
+    Write-Host ('✗ {0}' -f $text) -ForegroundColor Red
+    Write-Host '本机 PATH 没有被修改。处理好后重新运行安装命令即可。'
+    throw 'kitport-install-failed'
+  }
+
+  $kpHome = if ($env:KITPORT_HOME) { $env:KITPORT_HOME } else { Join-Path $HOME '.kitport' }
+  $downloadBase = if ($env:KITPORT_DOWNLOAD_BASE) { $env:KITPORT_DOWNLOAD_BASE.TrimEnd('/') } else { 'https://github.com/songzhekb/kitport/releases/latest/download' }
+  $bunBase = if ($env:KITPORT_BUN_BASE) { $env:KITPORT_BUN_BASE.TrimEnd('/') } else { 'https://github.com/oven-sh/bun/releases/download' }
+  $envKey = if ($env:KITPORT_ENV_KEY) { $env:KITPORT_ENV_KEY } else { 'HKCU:\Environment' }
+  $modifyPath = $env:KITPORT_NO_MODIFY_PATH -ne '1'
+
+  $binDir = Join-Path $kpHome 'bin'
+  $libDir = Join-Path $kpHome 'lib'
+  $runtimeDir = Join-Path $kpHome 'runtime'
+  $backupDir = Join-Path $kpHome 'backups'
+  $tmp = Join-Path ([IO.Path]::GetTempPath()) ('kitport-install-' + [Guid]::NewGuid().ToString('N'))
+
+  function Get-Text([string]$url) {
+    try {
+      $res = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 60
+    } catch {
+      Fail ('下载失败：{0}（{1}）' -f $url, $_.Exception.Message)
+    }
+    # 按 UTF-8 解码，不依赖服务器返回的编码
+    $bytes = $res.RawContentStream.ToArray()
+    return [Text.Encoding]::UTF8.GetString($bytes)
+  }
+
+  function Get-File([string]$url, [string]$path) {
+    try {
+      Invoke-WebRequest -Uri $url -UseBasicParsing -OutFile $path -TimeoutSec 600
+    } catch {
+      Fail ('下载失败：{0}（{1}）' -f $url, $_.Exception.Message)
+    }
+  }
+
+  function Find-Hash([string]$sums, [string]$name) {
+    foreach ($line in ($sums -split "`r?`n")) {
+      $parts = $line.Trim() -split '\s+'
+      if ($parts.Count -ge 2 -and $parts[1].TrimStart('*') -eq $name) { return $parts[0].ToLower() }
+    }
+    Fail ('校验文件里没有 {0}，无法确认下载的文件是否完整' -f $name)
+  }
+
+  function Assert-Hash([string]$path, [string]$expected, [string]$name) {
+    $actual = (Get-FileHash -Algorithm SHA256 -Path $path).Hash.ToLower()
+    if ($actual -ne $expected) {
+      Fail ('{0} 校验失败：下载的文件不完整或被替换了（应为 {1}，实际 {2}）' -f $name, $expected, $actual)
+    }
+  }
+
+  try {
+    New-Item -ItemType Directory -Force -Path $tmp, $binDir, $libDir, $runtimeDir | Out-Null
+
+    # 1. 读发布信息
+    $releaseText = Get-Text "$downloadBase/release.json"
+    try { $release = $releaseText | ConvertFrom-Json } catch { Fail ('发布信息格式不对：{0}/release.json' -f $downloadBase) }
+    $version = if ($release.PSObject.Properties['version']) { [string]$release.version } else { '' }
+    $bunVersion = if ($release.PSObject.Properties['bun']) { [string]$release.bun } else { '' }
+    if (-not $version -or -not $bunVersion) { Fail ('发布信息缺少 version 或 bun：{0}/release.json' -f $downloadBase) }
+    Say ('正在安装 kitport {0}…' -f $version)
+
+    # 2. Bun 运行时（已经是这个版本就跳过）
+    $bunExe = Join-Path $runtimeDir 'bun.exe'
+    $haveBun = $null
+    if (Test-Path $bunExe) {
+      try { $haveBun = (& $bunExe --version 2>$null | Select-Object -First 1) } catch { $haveBun = $null }
+    }
+    if ($haveBun -eq $bunVersion) {
+      Say ('  ✓ 运行时 Bun {0}（已有，跳过）' -f $bunVersion)
+    } else {
+      $zipName = 'bun-windows-x64-baseline.zip'
+      $zipPath = Join-Path $tmp $zipName
+      Say ('  正在下载运行时 Bun {0}（约 40 MB）…' -f $bunVersion)
+      $sums = Get-Text "$bunBase/bun-v$bunVersion/SHASUMS256.txt"
+      Get-File "$bunBase/bun-v$bunVersion/$zipName" $zipPath
+      Assert-Hash $zipPath (Find-Hash $sums $zipName) $zipName
+      $extractDir = Join-Path $tmp 'bun'
+      Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+      $found = Get-ChildItem -Path $extractDir -Recurse -Filter 'bun.exe' | Select-Object -First 1
+      if (-not $found) { Fail ('{0} 里没有 bun.exe' -f $zipName) }
+      try {
+        Copy-Item -Path $found.FullName -Destination $bunExe -Force
+      } catch {
+        Fail ('无法替换 {0}：kp 可能正在运行，请关掉正在运行的 kp 后重试' -f $bunExe)
+      }
+      Say ('  ✓ 运行时 Bun {0}' -f $bunVersion)
+    }
+
+    # 3. kp.js：先写临时文件，校验通过后再替换
+    $kpTmp = Join-Path $tmp 'kp.js'
+    $kpSums = Get-Text "$downloadBase/SHASUMS256.txt"
+    Get-File "$downloadBase/kp.js" $kpTmp
+    Assert-Hash $kpTmp (Find-Hash $kpSums 'kp.js') 'kp.js'
+    Move-Item -Path $kpTmp -Destination (Join-Path $libDir 'kp.js') -Force
+    Say ('  ✓ kp {0}' -f $version)
+
+    # 4. 启动脚本：只是「运行时 kp.js 参数」，不是我们自己编译的 exe
+    $cmd = "@`"%~dp0..\runtime\bun.exe`" --use-system-ca `"%~dp0..\lib\kp.js`" %*`r`n"
+    [IO.File]::WriteAllText((Join-Path $binDir 'kp.cmd'), $cmd, (New-Object Text.ASCIIEncoding))
+
+    # 5. 把 bin 加到用户 PATH 末尾（保留注册表类型和 %变量%，改前备份）
+    $pathNote = $null
+    if ($modifyPath) {
+      if (-not (Test-Path $envKey)) { New-Item -Path $envKey -Force | Out-Null }
+      $key = Get-Item -Path $envKey
+      $old = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+      $kind = if ($key.GetValueNames() -contains 'Path') { $key.GetValueKind('Path') } else { [Microsoft.Win32.RegistryValueKind]::ExpandString }
+      if ($kind -ne [Microsoft.Win32.RegistryValueKind]::String -and $kind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) {
+        Fail ('用户 PATH 的注册表类型是 {0}，kitport 不敢修改。请手动把 {1} 加进 PATH' -f $kind, $binDir)
+      }
+      $norm = { param($p) ([Environment]::ExpandEnvironmentVariables($p.Trim().Trim('"'))).TrimEnd('\', '/').ToLower() }
+      $target = & $norm $binDir
+      $present = $false
+      foreach ($entry in ($old -split ';')) { if ($entry.Trim() -and (& $norm $entry) -eq $target) { $present = $true } }
+      if ($present) {
+        $pathNote = '已在用户 PATH 里'
+      } else {
+        New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
+        $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+        $backup = Join-Path $backupDir "user-path-$stamp.txt"
+        [IO.File]::WriteAllText($backup, "$kind`r`n$old", (New-Object Text.UTF8Encoding($false)))
+        $new = if ($old.Trim()) { $old.TrimEnd(';') + ';' + $binDir } else { $binDir }
+        $key.Dispose()
+        $writable = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(($envKey -replace '^HKCU:\\', ''), $true)
+        $writable.SetValue('Path', $new, $kind)
+        $writable.Dispose()
+        # 通知已打开的程序环境变量变了（新开的终端才能看到）。
+        # 不用 Add-Type（会调用 csc.exe 生成临时未签名 DLL，公司电脑可能拦截）；删除一个不存在的变量即可广播 WM_SETTINGCHANGE
+        if ($envKey -eq 'HKCU:\Environment') {
+          try { [Environment]::SetEnvironmentVariable('KITPORT_SETTINGCHANGE', $null, 'User') } catch {}
+        }
+        $pathNote = ('已加入用户 PATH（原设置备份在 {0}）' -f $backup)
+      }
+      # 当前终端也能直接用（irm | iex 在当前会话里运行）
+      $sessionHas = $false
+      foreach ($entry in ($env:Path -split ';')) { if ($entry.Trim() -and (& $norm $entry) -eq $target) { $sessionHas = $true } }
+      if (-not $sessionHas) { $env:Path = $env:Path.TrimEnd(';') + ';' + $binDir }
+    }
+
+    Say ''
+    Say ('✓ kitport {0} 已安装到 {1}' -f $version, $kpHome)
+    if ($pathNote) { Say ('  {0}' -f $pathNote) }
+    if (-not $modifyPath) { Say ('  没有修改 PATH（KITPORT_NO_MODIFY_PATH=1），请用完整路径运行：{0}' -f (Join-Path $binDir 'kp.cmd')) }
+    Say ''
+    Say '按团队清单安装：  kp apply <清单地址>'
+    Say '检查是否一致：    kp check <清单地址>'
+    Say '以后升级：        kp self-update'
+  } catch {
+    if ($_.Exception.Message -ne 'kitport-install-failed') {
+      Write-Host ''
+      Write-Host ('✗ 安装失败：{0}' -f $_.Exception.Message) -ForegroundColor Red
+    }
+  } finally {
+    if (Test-Path $tmp) { Remove-Item -Recurse -Force -Path $tmp -ErrorAction SilentlyContinue }
+  }
+}

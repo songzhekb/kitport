@@ -97,3 +97,15 @@ export {
   miseGlobalConfigPath,
 } from "./install.ts";
 export type { ExecuteInstallOptions, InstallResult, InstallStep, InstallStepKind, InstallStepResult } from "./install.ts";
+
+export {
+  compareVersions,
+  DEFAULT_DOWNLOAD_BASE,
+  findSha256,
+  formatSelfUpdateResult,
+  INSTALL_COMMAND,
+  locateInstall,
+  selfUpdate,
+  sha256,
+} from "./self-update.ts";
+export type { SelfUpdateOptions, SelfUpdateResult } from "./self-update.ts";

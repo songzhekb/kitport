@@ -3,7 +3,7 @@
 //   - 运行时用 createRealSys()（Bun / Node 专有 API 只出现在本文件，方便以后换成 Go）
 //   - 测试时用 createFakeSys()，无需真实软件或网络即可测试
 import { existsSync } from "node:fs";
-import { access, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname } from "node:path";
 
@@ -114,6 +114,8 @@ export interface Sys {
   writeFile(path: string, content: string): Promise<void>;
   /** 删除文件；文件不存在时不报错 */
   removeFile(path: string): Promise<void>;
+  /** 改名（目标已存在时覆盖），用于「先写临时文件再替换」 */
+  renameFile(from: string, to: string): Promise<void>;
   exists(path: string): Promise<boolean>;
   readDir(path: string): Promise<string[]>;
   /** 读取 Windows 注册表单个键值；键/值不存在或非 Windows 时返回 undefined */
@@ -321,6 +323,7 @@ export function createRealSys(): Sys {
       await mkdir(dirname(path), { recursive: true });
       await writeFile(path, content, "utf8");
     },
+    renameFile: (from, to) => rename(from, to),
     removeFile: async (path) => {
       await rm(path, { force: true });
     },

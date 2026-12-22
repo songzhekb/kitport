@@ -135,6 +135,14 @@ export function createFakeSys(options: FakeSysOptions = {}): FakeSys {
     files.delete(normalizePath(path));
   };
 
+  const renameFile = async (from: string, to: string): Promise<void> => {
+    const key = normalizePath(from);
+    const content = files.get(key);
+    if (content === undefined) throw new Error(`ENOENT: ${from}`);
+    files.delete(key);
+    files.set(normalizePath(to), content);
+  };
+
   const exists = async (path: string): Promise<boolean> => {
     const target = normalizePath(path);
     if (files.has(target)) return true;
@@ -211,6 +219,7 @@ export function createFakeSys(options: FakeSysOptions = {}): FakeSys {
     readFile,
     writeFile,
     removeFile,
+    renameFile,
     exists,
     readDir,
     readRegistryValue,
