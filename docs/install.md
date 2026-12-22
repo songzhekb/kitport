@@ -124,6 +124,25 @@ $k.SetValue('Path', $new, $k.GetValueKind('Path')); $k.Dispose()
 - 会恢复 kitport 调整过的 PATH 顺序（见 PLAN.md「Windows 自带的假 python」）。
 - 不会删除 kp 本身、备份和 nvm 等版本管理器。软件的个人设置是否保留由各软件的卸载程序决定。
 
+## 在模拟电脑上测试（`bun run demo`）
+
+改界面或流程时，不用发版，也不用真的安装：
+
+```
+bun run demo new
+```
+
+进入后输入 `apply`、`check`、`reset`，`exit` 退出。kp 的画面和按键都是真的，电脑是内存里的，不会安装或删除任何东西；退出后重新开始。
+
+| 场景 | 模拟的情况 |
+|---|---|
+| `new` | 全新电脑（默认） |
+| `nvm` | 已经用 nvm 装了 node 20 |
+| `fail` | 安装 jq 时失败 |
+| `store-python` | Windows 自带的假 python 排在前面 |
+
+测不出 winget、mise 的真实行为、管理员授权窗口和 GitHub 登录，这些仍要在真机上测。加场景：改 `scripts/demo.ts` 的 `SCENARIOS`。
+
 ## 测试用的环境变量
 
 只用于开发测试（在临时目录里装一遍，不改动真实的 PATH）：

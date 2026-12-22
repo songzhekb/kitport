@@ -6,6 +6,7 @@
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit -p tsconfig.json",
+    "demo": "bun run scripts/demo.ts",
     "dev": "bun run packages/cli/src/main.ts",
     "build": "bun run scripts/build.ts",
     "build:installer": "bun run scripts/build-installer.ts",
