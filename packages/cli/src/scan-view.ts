@@ -1,5 +1,5 @@
 // kp init 的画面：扫描结果列表、选择软件、选择运行环境。
-import { appName, describeApp, findApp, type AppCategory, type AppScan, type AppSettings, type RuntimeScan, type ScannedApp, type ScannedRuntime, type ScannedTool, type SettingsScan } from "@kitport/core";
+import { describeApp, findApp, settingsLabel, type AppCategory, type AppScan, type AppSettings, type KitItem, type RuntimeScan, type ScannedApp, type ScannedRuntime, type ScannedTool, type SettingsScan } from "@kitport/core";
 import { bold, gray, padTo, yellow, type Screen } from "./screen.ts";
 import { columnWidth, createPickList, type Note, type PickListOptions, type PickRow } from "./views.ts";
 
@@ -72,7 +72,7 @@ function joinItems(items: string[], width: number): string[] {
   return lines;
 }
 
-export const settingsName = (a: { app: string; vault?: string }) => `${appName(a.app)}${a.vault === undefined ? "" : `（笔记库 ${a.vault}）`}`;
+export const settingsName = settingsLabel;
 
 /** 预览里的软件设置：每个软件同步哪些、不同步哪些、用到什么字体 */
 export function settingsLines({ apps, warnings }: SettingsScan, columns: number): string[] {
@@ -86,7 +86,7 @@ export function settingsLines({ apps, warnings }: SettingsScan, columns: number)
       joinItems(items, room).map((l, n) => `    ${gray(padTo(n === 0 ? labels[i]! : "", width))}${l}`),
     ),
   ]);
-  return [`  ${bold("软件设置")}${gray("  其他电脑还不会还原，正在开发")}`, ...lines, ...warnings.map((w) => `  ${yellow("!")} ${w}`)];
+  return [`  ${bold("软件设置")}`, ...lines, ...warnings.map((w) => `  ${yellow("!")} ${w}`)];
 }
 
 async function pick<T extends PickRow>(screen: Screen, options: PickListOptions<T>): Promise<T[] | undefined> {
@@ -106,34 +106,55 @@ async function pick<T extends PickRow>(screen: Screen, options: PickListOptions<
 
 const warn = (text: string): Note => ({ text, warn: true });
 
-/** 开发工具和工具软件默认选中，其他软件默认不选；取消时返回 undefined */
-export async function pickApps(scan: AppScan, env: RuntimeScan, screen: Screen): Promise<ScannedApp[] | undefined> {
-  const rows = appRows(scan.apps);
-  const more = optionalRows(scan);
-  if (rows.length + more.length === 0) return [];
-  const notes = [...scan.warnings, ...manualText(scan), ...unusedText(scan, env)].map(warn);
-  const picked = new Set(rows.filter((r) => r.category !== "other"));
-  const chosen = await pick(screen, { title: "选择要同步的软件", rows, picked, enter: "下一步", long: true, more, notes: () => notes });
-  return chosen?.map((r) => r.app);
+/** 选中的；dropped 是默认选中、被用户取消勾选的，仓库里有时要删除 */
+export interface Picked<T> {
+  chosen: T;
+  dropped: T;
 }
 
-export async function pickVersions(env: RuntimeScan, screen: Screen): Promise<{ runtimes: ScannedRuntime[]; tools: ScannedTool[] } | undefined> {
+async function pickWithDropped<T extends PickRow>(screen: Screen, options: PickListOptions<T>): Promise<Picked<T[]> | undefined> {
+  const before = [...options.picked];
+  const chosen = await pick(screen, options);
+  return chosen && { chosen, dropped: before.filter((r) => !chosen.includes(r)) };
+}
+
+/** 开发工具和工具软件默认选中，其他软件默认不选；取消时返回 undefined */
+export async function pickApps(scan: AppScan, env: RuntimeScan, screen: Screen): Promise<Picked<ScannedApp[]> | undefined> {
+  const rows = appRows(scan.apps);
+  const more = optionalRows(scan);
+  if (rows.length + more.length === 0) return { chosen: [], dropped: [] };
+  const notes = [...scan.warnings, ...manualText(scan), ...unusedText(scan, env)].map(warn);
+  const picked = new Set(rows.filter((r) => r.category !== "other"));
+  const result = await pickWithDropped(screen, { title: "选择要同步的软件", rows, picked, enter: "下一步", long: true, more, notes: () => notes });
+  return result && { chosen: result.chosen.map((r) => r.app), dropped: result.dropped.map((r) => r.app) };
+}
+
+interface Versions {
+  runtimes: ScannedRuntime[];
+  tools: ScannedTool[];
+}
+
+export async function pickVersions(env: RuntimeScan, screen: Screen): Promise<Picked<Versions> | undefined> {
   const rows = versionRows(env);
-  if (rows.length === 0) return { runtimes: [], tools: [] };
+  const split = (list: VersionRow[]): Versions => ({ runtimes: list.flatMap((r) => r.runtime ?? []), tools: list.flatMap((r) => r.tool ?? []) });
+  if (rows.length === 0) return { chosen: split([]), dropped: split([]) };
   const notes = [{ text: "本机现有的安装不变" }, ...env.warnings.map(warn)];
-  const chosen = await pick(screen, { title: "其他电脑也装这些版本？", rows, picked: new Set(rows), enter: "下一步", long: true, notes: () => notes });
-  return chosen && { runtimes: chosen.flatMap((r) => r.runtime ?? []), tools: chosen.flatMap((r) => r.tool ?? []) };
+  const result = await pickWithDropped(screen, { title: "其他电脑也装这些版本？", rows, picked: new Set(rows), enter: "下一步", long: true, notes: () => notes });
+  return result && { chosen: split(result.chosen), dropped: split(result.dropped) };
 }
 
 /** 选择要同步哪些软件的设置；没选中的软件不列。没有可以同步的设置时返回空列表 */
-export async function pickSettings({ apps, warnings }: SettingsScan, scan: AppScan, chosen: ScannedApp[], screen: Screen): Promise<AppSettings[] | undefined> {
+export async function pickSettings({ apps, warnings }: SettingsScan, scan: AppScan, picks: Picked<ScannedApp[]>, screen: Screen): Promise<Picked<AppSettings[]> | undefined> {
   const keyOf = (a: ScannedApp) => findApp(a.source, a.id)?.key;
-  const picked = new Set(chosen.map(keyOf));
+  const picked = new Set(picks.chosen.map(keyOf));
   const dropped = new Set([...scan.apps, ...scan.optional].map(keyOf).filter((k) => !picked.has(k)));
   const rows = apps
     .filter((a) => !dropped.has(a.app) && a.synced.length > 0)
     .map((settings) => ({ settings, name: settingsName(settings), detail: `${settings.synced.length} 项`, group: "软件设置" }));
-  if (rows.length === 0) return [];
+  // 软件本身被取消勾选的，设置也不要了
+  const droppedApps = new Set(picks.dropped.map(keyOf));
+  const withApp = apps.filter((a) => droppedApps.has(a.app));
+  if (rows.length === 0) return { chosen: [], dropped: withApp };
   const selected = new Set(rows);
   const notes = () => {
     const skipped = rows.filter((r) => selected.has(r) && r.settings.skipped.length > 0);
@@ -142,6 +163,17 @@ export async function pickSettings({ apps, warnings }: SettingsScan, scan: AppSc
       ...warnings.map(warn),
     ];
   };
-  const result = await pick(screen, { title: "一起同步这些软件的设置？", rows, picked: selected, enter: "下一步", long: true, notes });
-  return result?.map((r) => r.settings);
+  const result = await pickWithDropped(screen, { title: "一起同步这些软件的设置？", rows, picked: selected, enter: "下一步", long: true, notes });
+  return result && { chosen: result.chosen.map((r) => r.settings), dropped: [...withApp, ...result.dropped.map((r) => r.settings)] };
+}
+
+const KIND_LABEL: Record<KitItem["kind"], string> = { packages: "软件", runtimes: "运行环境", tools: "命令行工具", settings: "软件设置" };
+
+/** 从清单里删除：仓库里有、这次没选的（多半是其他电脑存的）。before 是上次选的；取消时返回 undefined */
+export async function pickRemovals(items: KitItem[], before: KitItem[], screen: Screen): Promise<KitItem[] | undefined> {
+  const rows = items.map((item) => ({ item, name: item.name, detail: item.detail, group: KIND_LABEL[item.kind] }));
+  const picked = new Set(rows.filter((r) => before.some((b) => b.kind === r.item.kind && b.key === r.item.key)));
+  const notes = () => [{ text: "以后的新电脑不再同步这些，已经装好的不会卸载" }];
+  const result = await pick(screen, { title: "勾选要从清单里删除的内容", rows, picked, enter: "确定", long: true, notes });
+  return result?.map((r) => r.item);
 }

@@ -15,6 +15,19 @@ describe("kp init 的草稿", () => {
     expect(await readInitDraft(sys)).toEqual({ kit: "清单", settings: "设置" });
   });
 
+  test("取消勾选的也一起存；看不懂时当作没有，保存完成后删掉", async () => {
+    const sys = createFakeSys();
+    const dropped = { kit: { packages: { zed: { winget: "Z.Z" } }, runtimes: {}, tools: {} }, settings: [{ app: "zed" }] };
+    await saveInitDraft(sys, { kit: "清单", dropped });
+    expect(await readInitDraft(sys)).toEqual({ kit: "清单", dropped });
+    for (const bad of ["{", "{}", "null"]) {
+      await sys.writeFile(`${DIR}/init-draft-dropped.json`, bad);
+      expect(await readInitDraft(sys)).toEqual({ kit: "清单" });
+    }
+    await saveInitDraft(sys, undefined);
+    expect(sys.files.size).toBe(0);
+  });
+
   test("旧版本留下的草稿只有清单，照样能读", async () => {
     const draft = await readInitDraft(createFakeSys({ files: { [KIT]: "清单" } }));
     expect(draft).toEqual({ kit: "清单" });

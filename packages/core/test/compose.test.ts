@@ -31,7 +31,7 @@ test("没收录的软件用扫描到的名称，归入其他软件", () => {
   expect(describeApp({ source: "msstore", id: "9AAAAAAAAAAA", name: "Some Notes" })).toEqual({ name: "Some Notes", category: "other" });
 });
 
-test("withoutCurrent：去掉本机已经在用的版本；版本不同或要几个并存的保留", () => {
+test("withoutCurrent：去掉本机已经在用的版本；版本不同的保留", () => {
   const from = "a";
   const env = {
     runtimes: [{ name: "node", version: "22.11.0", label: "" }, { name: "java", version: "zulu-21", label: "" }, { name: "go", version: "1.26.0", label: "" }, { name: "python", version: "3.12", actual: "3.12.10", label: "" }],
@@ -47,5 +47,16 @@ test("withoutCurrent：去掉本机已经在用的版本；版本不同或要几
     },
     env,
   );
-  expect([Object.keys(left.runtimes), Object.keys(left.tools)]).toEqual([["java", "go"], ["npm:yarn"]]);
+  expect([Object.keys(left.runtimes), Object.keys(left.tools)]).toEqual([["go"], ["npm:yarn"]]);
+  expect(left.skipped).toEqual(["java zulu-17"]);
+});
+
+test("withoutCurrent：清单要几个版本并存时，kitport 管理的保持本机的默认版本，其余装齐", () => {
+  const manifest = { sources: ["a"], packages: {}, runtimes: { node: { versions: ["18", "20"], from: "a" } }, tools: {} };
+  const env = (version: string, origin?: string) => ({ runtimes: [{ name: "node", version, origin, label: "" }], tools: [], warnings: [] });
+  expect(withoutCurrent(manifest, env("20.11.0", "mise"))).toMatchObject({ runtimes: { node: { versions: ["20", "18"] } }, skipped: [] });
+  expect(withoutCurrent(manifest, env("20.11.0", "nvm"))).toMatchObject({ runtimes: {}, skipped: ["node 18"] });
+  // 本机没有，或是另外的版本：按清单装
+  expect(withoutCurrent(manifest, { runtimes: [], tools: [], warnings: [] }).runtimes).toEqual(manifest.runtimes);
+  expect(withoutCurrent(manifest, env("22.1.0", "mise")).runtimes).toEqual(manifest.runtimes);
 });

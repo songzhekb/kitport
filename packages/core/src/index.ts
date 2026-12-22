@@ -1,4 +1,4 @@
-export const VERSION = "0.2.0";
+export const VERSION = "0.2.1";
 
 export { classifyBrew, classifyStore, classifyWindows, filtersSchemaVersion } from "./filters.ts";
 export type { Verdict, WindowsItem } from "./filters.ts";
@@ -33,6 +33,7 @@ export type {
 } from "./network.ts";
 
 export { addInstalled, readInitDraft, readInstallDir, readInstalled, readLastManifest, readSyncedSettings, readUpdateCheck, removeInstalled, saveInitDraft, saveInstallDir, saveLastManifest, saveSyncedSettings, saveUpdateCheck } from "./state.ts";
+export type { DroppedItems } from "./state.ts";
 export type { InstalledKind, InstalledRecord, UpdateCheck } from "./state.ts";
 export { depNames, formatReview, reviewNotes, reviewPrompt, reviewRows, parseNumbers, parseReviewAnswer, reviewNames, withoutSteps } from "./review.ts";
 export type { ReviewAnswer, ReviewRow } from "./review.ts";
@@ -150,6 +151,8 @@ export { parseJsonc, pickKeys, scanSettings, settingsRules } from "./settings.ts
 export type { AppSettings, SettingsFile, SettingsRules, SettingsScan } from "./settings.ts";
 export { applyRestore, planRestore, runningApps } from "./settings-restore.ts";
 export type { RestoreChange, RestorePlan, RestoreResult, RestoreSkip } from "./settings-restore.ts";
+export { mergeManifests, mergeSettings, removeFromManifest, removeFromSettings, settingsLabel } from "./merge-kit.ts";
+export type { KitChanges, KitItem } from "./merge-kit.ts";
 export { pickFolder } from "./pick-folder.ts";
 export { appsRoot, checkDrive, devRoot, listDrives, parseInstallDir, systemDrive } from "./drives.ts";
 export type { Drive } from "./drives.ts";

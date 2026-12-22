@@ -3,6 +3,7 @@
 import { formatError, parseManifest, SCHEMA_VERSION, type PackageSpec } from "./manifest.ts";
 
 export interface ManifestContent {
+  extends?: string;
   packages: Record<string, PackageSpec>;
   runtimes: Record<string, string[]>;
   tools: Record<string, string>;
@@ -36,6 +37,7 @@ export function formatManifest(content: ManifestContent): string {
   ];
 
   let text = `schema_version: ${SCHEMA_VERSION}\n`;
+  if (content.extends !== undefined) text += `extends: ${quote(content.extends)}\n`;
   for (const [title, lines] of sections) {
     if (lines.length > 0) text += `\n${title}:\n${lines.map((l) => `  ${l}\n`).join("")}`;
   }

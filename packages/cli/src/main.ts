@@ -63,6 +63,16 @@ import {
   listDrives,
   parseInstallDir,
   pickFolder,
+  mergeManifests,
+  mergeSettings,
+  removeFromManifest,
+  removeFromSettings,
+  formatStored,
+  readSyncedSettings,
+  type KitChanges,
+  type KitItem,
+  type DroppedItems,
+  type StoredAppSettings,
   systemDrive,
   readInstalled,
   readLastManifest,
@@ -99,6 +109,7 @@ import {
   saveUpdateCheck,
   type DepsPlan,
   type InstallStep,
+  type KitFile,
   type KitRepo,
   type InstallStepResult,
   type ResetChoice,
@@ -120,7 +131,7 @@ import { pickReset, showResetProgress } from "./reset-view.ts";
 import { pickInstall, showInstallProgress, type InstallProgressView } from "./apply-view.ts";
 import { checkLines } from "./check-view.ts";
 import { prepareSettings } from "./settings-sync.ts";
-import { pickApps, pickSettings, pickVersions, scanLines, settingsLines } from "./scan-view.ts";
+import { pickApps, pickRemovals, pickSettings, pickVersions, scanLines, settingsLines } from "./scan-view.ts";
 import { createScreen, paint, stripColor, type Screen } from "./screen.ts";
 import { startSpinner } from "./views.ts";
 
@@ -232,11 +243,12 @@ async function confirm(prompt: string, io: CliIO, fallback = true): Promise<bool
   return (await askUntilValid(prompt, parse, io)) ?? false;
 }
 
-/** 和 confirm 一样，另外可以输入 s 换 GitHub 账号 */
-async function confirmOrSwitch(prompt: string, io: CliIO, fallback: boolean): Promise<"yes" | "no" | "switch"> {
+/** 和 confirm 一样，另外可以输入 s 换 GitHub 账号；canDelete 时还可以输入 d 选择要删除的 */
+async function confirmOrSwitch(prompt: string, io: CliIO, fallback: boolean, canDelete = false): Promise<"yes" | "no" | "switch" | "delete"> {
   const parse = (a: string) => {
     const t = a.trim().toLowerCase();
     if (t === "") return fallback ? "yes" : "no";
+    if (t === "d" && canDelete) return "delete";
     return t === "s" ? "switch" : /^(y|yes)$/.test(t) ? "yes" : /^(n|no)$/.test(t) ? "no" : undefined;
   };
   return (await askUntilValid(prompt, parse, io)) ?? "no";
@@ -622,7 +634,11 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
   const [deps, machine, env] = await withBusy(io, SCANNING, () =>
     Promise.all([detectDepsState(sys), scanFor(sys, manifest), sync ? scanRuntimes(sys) : undefined]),
   );
-  if (env) manifest = withoutCurrent(manifest, env);
+  if (env) {
+    const { skipped, ...rest } = withoutCurrent(manifest, env);
+    manifest = rest;
+    if (skipped.length > 0) io.out(`没有安装 ${skipped.join("、")}：本机的同类环境是你自己装的，不改动`);
+  }
   let installDir: string | undefined;
   const makePlans = (resolved: ResolvedManifest) => {
     const plan = planApply(resolved, machine);
@@ -939,6 +955,7 @@ async function handleCheck(args: string[], sys: Sys, io: CliIO): Promise<number>
 interface ChosenKit {
   kit: string;
   settings?: string;
+  dropped?: DroppedItems;
 }
 
 /** 选软件、版本和设置；取消时返回 undefined */
@@ -948,8 +965,9 @@ async function chooseKit(scan: AppScan, env: RuntimeScan, settings: SettingsScan
   const chosen = versions && (await pickSettings(settings, scan, apps, screen));
   if (!chosen) return undefined;
   return {
-    kit: formatManifest(composeManifest(apps, versions.runtimes, versions.tools)),
-    ...(settings.apps.length > 0 && { settings: formatSettings(chosen, sys.platform) }),
+    kit: formatManifest(composeManifest(apps.chosen, versions.chosen.runtimes, versions.chosen.tools)),
+    ...(settings.apps.length > 0 && { settings: formatSettings(chosen.chosen, sys.platform) }),
+    dropped: { kit: composeManifest(apps.dropped, versions.dropped.runtimes, versions.dropped.tools), settings: chosen.dropped.map(({ app, vault }) => ({ app, vault })) },
   };
 }
 
@@ -960,6 +978,48 @@ function describeKit({ packages, runtimes, tools }: Manifest, settings: string |
   const size = (items: object) => Object.keys(items).length;
   const counts: [string, number][] = [["软件", size(packages)], ["运行环境", size(runtimes)], ["命令行工具", size(tools)], ["软件设置", settingsCount(settings)]];
   return counts.flatMap(([label, n]) => (n > 0 ? [`${label} ${n} 项`] : [])).join("，");
+}
+
+const names = (items: string[]) => (items.length > 8 ? `${items.slice(0, 8).join("、")} 等` : items.join("、"));
+
+/** 合并进已有清单时会改什么。更新和删除的找不回来，全部列出来 */
+function describeChanges({ added, updated, kept }: KitChanges, removed: KitItem[]): string[] {
+  return [
+    ...(added.length > 0 ? [`新增 ${added.length} 项：${names(added)}`] : []),
+    ...(updated.length > 0 ? [`更新 ${updated.length} 项：${updated.join("、")}`] : []),
+    ...(removed.length > 0 ? [`删除 ${removed.length} 项：${removed.map((i) => (i.kind === "settings" ? `${i.name} 的设置` : i.name)).join("、")}`] : []),
+    ...(kept > removed.length ? [`其余 ${kept - removed.length} 项不变`] : []),
+  ];
+}
+
+/** 把本机的内容合并进仓库里的清单，再去掉取消勾选的和 extra；仓库里的看不懂时返回原因，不能覆盖 */
+function mergeIntoRepo(kit: Manifest, mine: StoredAppSettings[], target: { file?: KitFile; settings?: KitFile }, dropped: ChosenKit["dropped"], extra: KitItem[]): { undecided: KitItem[]; removed: KitItem[]; next: ChosenKit; changes: KitChanges; losesComments: boolean } | { error: string } {
+  const unreadable = (file: string) => ({ error: `看不懂仓库里的 ${file}，没有保存。可能是新版 kp 保存的，运行 kp update 升级后再试；如果手动改过，请检查格式。` });
+  const old = target.file ? parseManifest(target.file.text, "清单").manifest : { schemaVersion: 1, packages: {}, runtimes: {}, tools: {} };
+  if (!old) return unreadable("kit.yaml");
+  const oldSettings = target.settings ? parseSettings(target.settings.text) : [];
+  if (!oldSettings) return unreadable("settings.json");
+  const merged = mergeManifests(old, kit);
+  const settings = mergeSettings(oldSettings, mine);
+  const changed = (c: KitChanges) => c.added.length + c.updated.length > 0;
+  const rest = [...merged.rest, ...settings.rest];
+  // 本机有、被取消勾选的；剩下的是其他电脑存的，或默认就没有勾选的
+  const others = dropped ? [...mergeManifests(old, dropped.kit).rest, ...mergeSettings(oldSettings, dropped.settings.map((s) => ({ ...s, platform: "windows", files: {} }))).rest] : rest;
+  const isDropped = (i: KitItem) => !others.some((o) => o.kind === i.kind && o.key === i.key);
+  const removed = [...rest.filter(isDropped), ...extra];
+  // 没有变化的文件保持原样，不重新排版
+  const rewrites = !target.file || changed(merged) || removed.some((i) => i.kind !== "settings");
+  const rewritesSettings = changed(settings) || removed.some((i) => i.kind === "settings");
+  return {
+    undecided: rest.filter((i) => !isDropped(i)),
+    removed,
+    next: {
+      kit: rewrites ? formatManifest(removeFromManifest(merged.content, removed)) : target.file!.text,
+      ...((target.settings || mine.length > 0) && { settings: rewritesSettings ? formatStored(removeFromSettings(settings.apps, removed)) : target.settings!.text }),
+    },
+    changes: { added: [...merged.added, ...settings.added], updated: [...merged.updated, ...settings.updated], kept: merged.kept + settings.kept, rest },
+    losesComments: rewrites && /^\s*#|\s#/m.test(target.file?.text ?? ""),
+  };
 }
 
 /** 找一个能用的仓库名：被占用或公开时让用户换一个。取消或出错时返回 undefined */
@@ -981,7 +1041,8 @@ async function chooseRepo(login: string, proxyUrl: string | undefined, sys: Sys,
 }
 
 /** 确定存到哪个账号的哪个仓库，并让用户确认；按 s 可以换账号。没有确认时返回退出码 */
-async function chooseTarget(chosen: ChosenKit, kit: Manifest, later: string, proxyUrl: string | undefined, sys: Sys, io: CliIO) {
+async function chooseTarget(chosen: ChosenKit, kit: Manifest, later: string, proxyUrl: string | undefined, sys: Sys, io: CliIO, screen: Screen) {
+  const mine = (chosen.settings !== undefined && parseSettings(chosen.settings)) || [];
   // 清单内容只写一次，换账号后不再重复
   let described = false;
   for (;;) {
@@ -995,32 +1056,40 @@ async function chooseTarget(chosen: ChosenKit, kit: Manifest, later: string, pro
       io.out(later);
       return 1;
     }
-    // 一个都没选、仓库里也没有时，不用写一份空的
-    const settings = target.settings || settingsCount(chosen.settings) > 0 ? chosen.settings : undefined;
-    const next: ChosenKit = { kit: chosen.kit, ...(settings !== undefined && { settings }) };
-    const sameSettings = settings === undefined || target.settings?.text === settings;
-    if (target.file?.text === next.kit && sameSettings) {
-      io.out(`✓ 清单没有变化：https://github.com/${target.fullName}`);
-      // 不用保存；仍然可以换账号，存到别的账号下
-      if ((await confirmOrSwitch("回车结束，s 换账号：", io, true)) !== "switch") return { ...target, next, unchanged: true };
-      await switchAccount(account.login, proxyUrl, sys, io);
-      continue;
-    }
-    const replaces = target.file !== undefined && (target.file.text !== next.kit || (target.settings !== undefined && !sameSettings));
-    io.out(
-      [
-        `保存到 ${target.fullName}（私有仓库，${target.exists ? "已有" : "新建"}）`,
-        ...(described ? [] : [describeKit(kit, settings)]),
-        ...(replaces ? ["⚠ 会替换仓库里的旧清单，可在 GitHub 历史记录里找回。"] : []),
-      ].join("\n"),
-    );
-    described = true;
-    const answer = await confirmOrSwitch(replaces ? "y 替换，s 换账号，回车取消：" : "回车保存，n 取消，s 换账号：", io, !replaces);
-    if (answer === "yes") return { ...target, next, unchanged: false };
-    if (answer === "no") {
-      io.out(`没有保存。${later}`);
-      return 0;
-    }
+    // 按 d 另外选的要删除的内容；删完回到确认这一步
+    let extra: KitItem[] = [];
+    let answer: "yes" | "no" | "switch" | "delete";
+    do {
+      const found = mergeIntoRepo(kit, mine, target, chosen.dropped, extra);
+      if ("error" in found) {
+        io.err(`✗ ${found.error}\n${later}`);
+        return 1;
+      }
+      const { next, changes, removed, undecided } = found;
+      const canDelete = undecided.length > 0;
+      const unchanged = target.file !== undefined && changes.added.length + changes.updated.length + removed.length === 0;
+      if (unchanged) io.out(`✓ 清单没有变化：https://github.com/${target.fullName}`);
+      else {
+        io.out(
+          [
+            `保存到 ${target.fullName}（私有仓库，${target.exists ? "已有" : "新建"}）`,
+            ...(target.file ? describeChanges(changes, removed) : described ? [] : [describeKit(kit, next.settings)]),
+            ...(found.losesComments ? ["⚠ kit.yaml 里手写的注释不会保留，可在 GitHub 历史记录里找回。"] : []),
+          ].join("\n"),
+        );
+        described = true;
+      }
+      // 没有变化时不用保存；仍然可以删除，或存到别的账号下
+      const keys = [unchanged ? "回车结束" : "回车保存", ...(unchanged ? [] : ["n 取消"]), ...(canDelete ? ["d 删除其他内容"] : []), "s 换账号"];
+      answer = await confirmOrSwitch(`${keys.join("，")}：`, io, true, canDelete);
+      if (answer === "delete") extra = (await pickRemovals(undecided, extra, screen)) ?? extra;
+      else if (unchanged && answer !== "switch") return { ...target, next, removed, unchanged };
+      else if (answer === "yes") return { ...target, next, removed, unchanged };
+      else if (answer === "no") {
+        io.out(`没有保存。${later}`);
+        return 0;
+      }
+    } while (answer === "delete");
     await switchAccount(account.login, proxyUrl, sys, io);
   }
 }
@@ -1082,7 +1151,7 @@ async function handleInit(args: string[], sys: Sys, io: CliIO): Promise<number> 
     return exitCode;
   }
   const { proxyUrl } = memo;
-  const target = await chooseTarget(chosen!, kit, later, proxyUrl, sys, io);
+  const target = await chooseTarget(chosen!, kit, later, proxyUrl, sys, io, io.screen);
   if (typeof target === "number") return target;
   const { next, unchanged } = target;
   const saved = unchanged || await withBusy(io, "正在保存…", async () => {
@@ -1096,8 +1165,10 @@ async function handleInit(args: string[], sys: Sys, io: CliIO): Promise<number> 
   }
   await saveInitDraft(sys, undefined);
   await saveLastManifest(sys, `github:${target.fullName}`);
-  const savedSettings = next.settings === undefined ? undefined : parseSettings(next.settings);
-  if (savedSettings) await saveSyncedSettings(sys, savedSettings);
+  // 只记本机保存的：其他电脑的设置还没还原到本机，记了以后就不会再还原
+  const mine = chosen!.settings === undefined ? undefined : parseSettings(chosen!.settings);
+  const synced = removeFromSettings(await readSyncedSettings(sys), target.removed);
+  if (mine || target.removed.some((i) => i.kind === "settings")) await saveSyncedSettings(sys, mergeSettings(synced, mine ?? []).apps);
   if (!unchanged) io.out(`✓ 已保存：https://github.com/${target.fullName}\n其他电脑装好 kitport 后，运行 kp sync`);
   return 0;
 }

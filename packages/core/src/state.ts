@@ -1,5 +1,6 @@
 // kitport 自己的记录：~/.kitport/state.json。
 // 只记上次使用的清单地址、上次检查新版本的结果，以及 kitport 装过什么（kp reset 靠它区分「kitport 装的」和「本来就有的」）；不含凭据。
+import type { ManifestContent } from "./manifest-writer.ts";
 import { joinFor } from "./common.ts";
 import { formatStored, parseSettings, type StoredAppSettings } from "./settings-file.ts";
 import type { Sys } from "./sys.ts";
@@ -107,15 +108,34 @@ export async function removeInstalled(sys: Sys, records: InstalledRecord[]): Pro
   await writeState(sys, { ...state, installed: state.installed.filter((r) => !records.some((x) => sameRecord(x, r))) });
 }
 
+/** kp init 里取消勾选的：仓库里有时要删除 */
+export interface DroppedItems {
+  kit: ManifestContent;
+  settings: { app: string; vault?: string }[];
+}
+
 /** kp init 选好但还没保存到 GitHub 的内容：中断后重新运行时接着保存 */
 export interface InitDraft {
   kit: string;
   /** settings.json 的内容；没有选软件设置时为空 */
   settings?: string;
+  dropped?: DroppedItems;
 }
 
 const draftPath = (sys: Sys) => joinFor(sys.platform, sys.homeDir, ".kitport", "init-draft.yaml");
 const settingsDraftPath = (sys: Sys) => joinFor(sys.platform, sys.homeDir, ".kitport", "init-draft-settings.json");
+
+const droppedDraftPath = (sys: Sys) => joinFor(sys.platform, sys.homeDir, ".kitport", "init-draft-dropped.json");
+
+/** 看不懂时当作没有取消勾选：最多是没有删除，不会误删 */
+function parseDropped(text: string | undefined): DroppedItems | undefined {
+  try {
+    const data = JSON.parse(text ?? "") as DroppedItems;
+    return data.kit.packages && data.kit.runtimes && data.kit.tools && Array.isArray(data.settings) ? data : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** 有没有草稿以清单为准：旧版本只留下清单 */
 export async function readInitDraft(sys: Sys): Promise<InitDraft | undefined> {
@@ -123,7 +143,8 @@ export async function readInitDraft(sys: Sys): Promise<InitDraft | undefined> {
   const kit = await read(draftPath(sys));
   if (kit === undefined) return undefined;
   const settings = await read(settingsDraftPath(sys));
-  return { kit, ...(settings !== undefined && { settings }) };
+  const dropped = parseDropped(await read(droppedDraftPath(sys)));
+  return { kit, ...(settings !== undefined && { settings }), ...(dropped && { dropped }) };
 }
 
 /** draft 为 undefined 时删除。写不进去时只是中断后要重新选 */
@@ -132,6 +153,7 @@ export async function saveInitDraft(sys: Sys, draft: InitDraft | undefined): Pro
     // 先删旧清单、最后写新清单：中途失败时等于没有草稿，不会把新旧两次的清单和设置配在一起
     await sys.removeFile(draftPath(sys));
     await (draft?.settings === undefined ? sys.removeFile(settingsDraftPath(sys)) : sys.writeFile(settingsDraftPath(sys), draft.settings));
+    await (draft?.dropped === undefined ? sys.removeFile(droppedDraftPath(sys)) : sys.writeFile(droppedDraftPath(sys), JSON.stringify(draft.dropped)));
     if (draft) await sys.writeFile(draftPath(sys), draft.kit);
   } catch {
     // 最坏情况：中断后要重新选

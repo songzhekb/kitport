@@ -59,16 +59,108 @@ describe("kp init", () => {
     expect(await savedKit(sys)).toContain("snipaste");
   });
 
-  test("仓库里已有不同的清单：直接回车不替换，回答 y 才替换", async () => {
-    const sys = simulatedMachine("new", 0);
-    await init(sys, ["", "", ""]);
-    const old = "schema_version: 1\n";
-    await sys.exec("gh", ["api", "repos/alice/my-kit/contents/kit.yaml"], { stdin: JSON.stringify({ content: Buffer.from(old).toString("base64") }) });
-    const kept = await init(sys, ["", ""]);
-    expect(kept.text).toContain("会替换仓库里的旧清单");
-    expect(await savedKit(sys)).toBe(old);
-    expect((await init(sys, ["", "y"], "")).code).toBe(0);
-    expect(await savedKit(sys)).toContain("snipaste");
+  describe("仓库里已有清单：合并", () => {
+    const setKit = (sys: ReturnType<typeof simulatedMachine>, text: string) =>
+      sys.exec("gh", ["api", "repos/alice/my-kit/contents/kit.yaml"], { stdin: JSON.stringify({ content: Buffer.from(text).toString("base64") }) });
+
+    test("本机没有的保留，没有的新增，同一项换成本机的；保存前逐项说明，回答 n 不保存", async () => {
+      const sys = simulatedMachine("nvm", 0);
+      await init(sys, ["", "", ""]);
+      const node = /node: "([^"]+)"/.exec((await savedKit(sys))!)![1]!;
+      const old = 'schema_version: 1\nextends: github:team/kit\n\npackages:\n  git: { winget: Git.Git }\n  my-snipaste: { winget: 9p1wxpkb68kx, cask: snipaste }\n\nruntimes:\n  java: "17"\n  node: "18"\n';
+      await setKit(sys, old);
+      const kept = await init(sys, ["", "n"]);
+      expect(kept.text).toContain(`新增 2 项：GitHub CLI、node ${node}`);
+      expect(kept.text).toContain("其余 4 项不变");
+      expect(kept.text).not.toContain("替换");
+      expect(await savedKit(sys)).toBe(old);
+
+      expect((await init(sys, ["", ""], "")).code).toBe(0);
+      const saved = (await savedKit(sys))!;
+      for (const line of ["extends:", "github:team/kit", "git: { winget: Git.Git }", "cask: snipaste", 'java: "17"', `node: ["18", "${node}"]`]) expect(saved).toContain(line);
+      expect(saved.match(/snipaste:/g)).toHaveLength(1);
+      expect((await init(sys, ["", ""])).text).toContain("✓ 清单没有变化");
+    });
+
+    test("取消勾选本机有的：直接从仓库里删除；同时有其他电脑存的不受影响", async () => {
+      const sys = simulatedMachine("new", 0);
+      await init(sys, ["", "", ""]);
+      await init(sys, ["", ""]);
+      await setKit(sys, `${await savedKit(sys)}  git: { winget: Git.Git }\n`);
+      // 第一行是 GitHub CLI
+      await init(sys, ["", "n"], " \r");
+      // 没保存就退出，接着保存时仍然记得取消勾选了什么
+      const { text } = await init(sys, ["", ""], "");
+      expect(text).toContain("保存到 alice/my-kit（私有仓库，已有）\n删除 1 项：GitHub CLI\n其余 2 项不变\n");
+      const saved = (await savedKit(sys))!;
+      expect(saved).not.toContain("github.cli");
+      for (const id of ["snipaste", "Git.Git"]) expect(saved).toContain(id);
+    });
+
+    test("按 d 删除其他电脑存的：只在有这类内容时出现；取消不删；没有别的变化时也能删", async () => {
+      const sys = simulatedMachine("new", 0);
+      await init(sys, ["", "", ""]);
+      expect((await init(sys, ["", ""])).text).not.toContain("d 删除");
+      await setKit(sys, `${await savedKit(sys)}  git: { winget: Git.Git }\n\nruntimes:\n  java: "17"\n`);
+      const kept = await init(sys, ["", "d", ""], "\r q");
+      expect(kept.text).toContain("✓ 清单没有变化：https://github.com/alice/my-kit\n回车结束，d 删除其他内容，s 换账号：");
+      expect(await savedKit(sys)).toContain("Git.Git");
+
+      const { text } = await init(sys, ["", "d", ""], "\r \r");
+      expect(text).toContain("删除 1 项：Git\n其余 3 项不变\n回车保存，n 取消，d 删除其他内容，s 换账号：");
+      expect(await savedKit(sys)).not.toContain("Git.Git");
+      expect(await savedKit(sys)).toContain('java: "17"');
+    });
+
+    test("清单里有两个版本：同步后电脑原来的默认版本不变，检查也算正常；自己装的不动", async () => {
+      const run = async (sys: ReturnType<typeof simulatedMachine>, ...args: string[]) => {
+        const lines: string[] = [];
+        const say = (t: string) => void lines.push(t);
+        return { code: await runCli(args, sys, { out: say, err: say }), text: lines.join("\n") };
+      };
+      const kitText = 'schema_version: 1\nruntimes:\n  node: ["18.1.0", "20.11.0"]\n';
+      // 默认版本由 kitport 管理，是 20
+      const managed = simulatedMachine("new", 0);
+      await init(managed, ["", "", ""]);
+      await managed.exec("winget", ["install", "--id", "jdx.mise"]);
+      await managed.exec("mise", ["use", "--global", "node@20.11.0"]);
+      await managed.writeUserEnv("Path", "C:\\Users\\demo\\AppData\\Local\\mise\\shims", "ExpandString");
+      await managed.refreshPath();
+      await setKit(managed, kitText);
+      const before = managed.execCalls.length;
+      expect((await run(managed, "sync", "--yes")).code).toBe(0);
+      const uses = managed.execCalls.slice(before).filter((c) => c.command === "mise" && c.args[0] === "use").map((c) => c.args.at(-1));
+      expect(uses).toEqual(["node@20.11.0"]);
+      expect(managed.execCalls.slice(before).some((c) => c.command === "mise" && c.args.includes("node@18.1.0"))).toBe(true);
+      expect((await run(managed, "check")).code).toBe(0);
+
+      const nvm = simulatedMachine("nvm", 0);
+      await init(nvm, ["", "", ""]);
+      await setKit(nvm, kitText);
+      const own = await run(nvm, "sync", "--yes");
+      expect(own.text).toContain("没有安装 node 18.1.0：本机的同类环境是你自己装的，不改动");
+      expect(nvm.execCalls.some((c) => c.command === "mise" && c.args[0] === "install")).toBe(false);
+      expect((await run(nvm, "check")).code).toBe(0);
+    });
+
+    test("手写的注释会丢时提醒；没有变化时原样不动；看不懂时不覆盖", async () => {
+      const sys = simulatedMachine("new", 0);
+      await init(sys, ["", "", ""]);
+      await init(sys, ["", ""]);
+      const commented = `# 我的清单\n${await savedKit(sys)}`;
+      await setKit(sys, commented);
+      expect((await init(sys, ["", ""])).text).toContain("✓ 清单没有变化");
+      expect(await savedKit(sys)).toBe(commented);
+
+      await setKit(sys, "# 我的清单\nschema_version: 1\n");
+      expect((await init(sys, ["", "n"])).text).toContain("手写的注释不会保留");
+
+      const newer = "schema_version: 2\n";
+      await setKit(sys, newer);
+      const res = await init(sys, [""], "");
+      expect(res).toMatchObject({ code: 1, text: expect.stringContaining("看不懂仓库里的 kit.yaml，没有保存") });
+      expect(await savedKit(sys)).toBe(newer);
+    });
   });
 
   test("清单和仓库里的一样：说明没有变化，不写入；仍然可以换账号保存", async () => {
@@ -100,7 +192,7 @@ describe("kp init", () => {
       return { sys, repos };
     };
 
-    test("和清单一起保存，只存允许的设置项；没变化时直接说明；改了设置会提醒替换", async () => {
+    test("和清单一起保存，只存允许的设置项；没变化时直接说明；改了设置会说明更新了什么", async () => {
       const { sys, repos } = await machine();
       const { code, text } = await init(sys, ["", ""]);
       expect(code).toBe(0);
@@ -113,27 +205,56 @@ describe("kp init", () => {
       expect((await init(sys, ["", ""])).text).toContain("✓ 清单没有变化");
 
       await sys.writeFile(ZED, '{"theme": "Ayu", "ui_font_size": 16}');
-      const changed = await init(sys, ["", "y"]);
-      expect(changed.text).toContain("会替换仓库里的旧清单");
+      const changed = await init(sys, ["", ""]);
+      expect(changed.text).toContain("更新 1 项：Zed 的设置\n其余 2 项不变");
       expect(repo.settings).toContain("Ayu");
     });
 
-    test("都不勾选：仓库里没有时不写空的，已有时清空", async () => {
+    test("都不勾选：仓库里没有时不写空的，已有时删除", async () => {
       const { sys, repos } = await machine();
       // 第二页是设置，按空格取消勾选
       await init(sys, ["", ""], "\r \r");
       expect(repos.get("alice/my-kit")!.settings).toBeUndefined();
       await init(sys, ["", ""], "\r\r");
-      expect(repos.get("alice/my-kit")!.settings).toContain("One Dark");
-      await init(sys, ["", "y"], "\r \r");
+      expect((await init(sys, ["", ""], "\r \r")).text).toContain("删除 1 项：Zed 的设置\n其余 2 项不变");
       expect(JSON.parse(repos.get("alice/my-kit")!.settings!).apps).toEqual([]);
+      // 以后别的电脑又存了一样的，本机要能还原
+      expect(await sys.readFile("C:\\Users\\demo\\.kitport\\synced-settings.json")).not.toContain("zed");
     });
 
-    test("以前只存过清单：加上设置不算替换", async () => {
+    test("两台电脑存到同一份清单：各自的设置都在；存完后同步，能还原另一台的", async () => {
+      const { sys: first, repos } = await machine();
+      await init(first, ["", ""]);
+      const { sys: second } = await machine(repos);
+      await second.removeFile(ZED);
+      await second.writeFile("C:\\Users\\demo\\AppData\\Roaming\\obsidian\\obsidian.json", JSON.stringify({ vaults: { a: { path: "C:\\notes" } } }));
+      await second.writeFile("C:\\notes\\.obsidian\\appearance.json", '{"baseFontSize": 18}');
+      const { text } = await init(second, ["", ""]);
+      expect(text).toContain("新增 1 项：Obsidian（笔记库 notes）的设置");
+      const apps = JSON.parse(repos.get("alice/my-kit")!.settings!).apps;
+      expect(apps.map((a: { app: string }) => a.app)).toEqual(["zed", "obsidian"]);
+
+      // 第二台没有还原过 Zed，不能记成已经同步过
+      const synced = JSON.parse(await second.readFile("C:\\Users\\demo\\.kitport\\synced-settings.json"));
+      expect(JSON.stringify(synced)).toContain("obsidian");
+      expect(JSON.stringify(synced)).not.toContain("zed");
+      await runCli(["sync", "--yes"], second, { out: () => {}, err: () => {} });
+      expect(await second.readFile(ZED)).toContain("One Dark");
+    });
+
+    test("看不懂仓库里的设置：不覆盖", async () => {
+      const { sys, repos } = await machine();
+      await init(sys, ["", ""]);
+      repos.get("alice/my-kit")!.settings = '{"schema_version": 2}';
+      expect(await init(sys, [""])).toMatchObject({ code: 1, text: expect.stringContaining("看不懂仓库里的 settings.json") });
+      expect(repos.get("alice/my-kit")!.settings).toBe('{"schema_version": 2}');
+    });
+
+    test("以前只存过清单：加上设置算新增", async () => {
       const { sys, repos } = await machine();
       await init(sys, ["", ""], "\r \r");
       const { text } = await init(sys, ["", ""]);
-      expect(text).not.toContain("会替换");
+      expect(text).toContain("新增 1 项：Zed 的设置");
       expect(repos.get("alice/my-kit")!.settings).toContain("One Dark");
     });
 
