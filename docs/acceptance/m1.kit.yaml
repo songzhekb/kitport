@@ -1,0 +1,16 @@
+# M1 真机验收用的清单，步骤见 m1.md
+schema_version: 1
+
+runtimes:
+  node: "22.11.0"
+  # 两个版本并存，每个约 200MB，也用来测试中途中断
+  java: ["zulu-21", "zulu-17"]
+  python: "3.12"
+
+tools:
+  "npm:pnpm": "9"
+
+packages:
+  jq: { winget: jqlang.jq, brew: jq }
+  # 装给所有用户，会弹出管理员授权窗口
+  7zip: { winget: 7zip.7zip, brew: sevenzip }

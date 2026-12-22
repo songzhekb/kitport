@@ -553,6 +553,10 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
   let depsOk = true;
   let miseUnavailable: string | undefined;
   let backupPath: string | undefined;
+  // 装好一项记一项，中途按 Ctrl+C 也不会漏。扫描出错时分不清是不是本来就有的，不记，避免 kp reset 误删
+  const recordStep = async (result: InstallStepResult) => {
+    if (machine.warnings.length === 0) await addInstalled(sys, installedRecords(plan, { results: [result] }));
+  };
   let problemText: string | undefined;
   const installResult = await withInstallProgress(depsPlan, steps, io, async (progress) => {
     if (depsPlan.actions.length > 0) {
@@ -575,7 +579,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
       // 刚装的 mise 在当前进程里还找不到：刷新 PATH，接下来的安装才能用上
       if (depsResult.needNewTerminal) await sys.refreshPath();
     }
-    return steps.length > 0 ? executeInstallPlan(plan, sys, { proxyUrl, miseUnavailable, progress }) : undefined;
+    return steps.length > 0 ? executeInstallPlan(plan, sys, { proxyUrl, miseUnavailable, progress, onStepDone: recordStep }) : undefined;
   });
   if (problemText) io.out(problemText);
 
@@ -601,9 +605,6 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
     return 0;
   }
 
-  // 扫描出错时分不清是不是本来就有的，不记软件，避免 kp reset 误删
-  const records = installedRecords(plan, installResult);
-  await addInstalled(sys, machine.warnings.length > 0 ? [] : records);
   const report = miseUnavailable
     ? undefined
     : await checkActualVersions(manifest, withInstalledPackages(await rescanMise(sys, machine), plan, installResult), deps.miseShimsDir, sys, io);
