@@ -1,4 +1,4 @@
-export const VERSION = "0.1.2";
+export const VERSION = "0.1.3";
 
 export { classifyBrew, classifyStore, classifyWindows, filtersSchemaVersion } from "./filters.ts";
 export type { Verdict, WindowsItem } from "./filters.ts";
@@ -123,6 +123,7 @@ export {
   stepLabel,
   withInstalledPackages,
 } from "./install.ts";
+export { isGhLoggedIn, listGhAccounts, switchGhAccount } from "./gh-accounts.ts";
 export { saveInstallLog } from "./install-log.ts";
 export type { ExecuteInstallOptions, InstallResult, InstallStep, InstallStepKind, InstallStepResult } from "./install.ts";
 

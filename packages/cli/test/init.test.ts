@@ -122,4 +122,37 @@ describe("kp init", () => {
     expect(text).toContain("✗ gh：网络断了");
     expect(await sys.exists(DRAFT)).toBe(true);
   });
+
+  // 用户反馈（2026-12-22）：想存到另一个账号，但总是显示同一个
+  test("换账号：登录另一个，存到新账号下，原来那份不动；之后能直接换回来", async () => {
+    const repos = new Map([["alice/my-kit", { description: "我的开发环境清单（由 kitport 创建）", file: "schema_version: 1\n" }]]);
+    const sys = simulatedMachine("new", 0, repos);
+    const { code, text } = await init(sys, ["", "", "s", ""]);
+    expect(code).toBe(0);
+    expect(text).toContain("将保存到 GitHub：alice/my-kit（私有仓库，已经有了）");
+    expect(text).toContain("如果是 alice，先在浏览器里换账号");
+    expect(text).toContain("✓ 已换成 bob");
+    expect(text).toContain("✓ 清单已保存：https://github.com/bob/my-kit");
+    expect(repos.get("alice/my-kit")!.file).toBe("schema_version: 1\n");
+
+    const back = await init(sys, ["", "s", "1", "n"]);
+    expect(back.text).toContain("换成哪个账号？\n1. alice\n2. 登录另一个账号");
+    expect(back.text).toContain("✓ 已换成 alice");
+    expect(repos.get("alice/my-kit")!.file).toBe("schema_version: 1\n");
+  });
+
+  test("换账号没有换成：说明原因，仍然用原来的账号", async () => {
+    // 浏览器里登录的还是同一个账号
+    const same = await init(simulatedMachine("new", 0, new Map(), ["alice"]), ["", "", "s", "n"]);
+    expect(same.text).toContain("现在还是 alice，没有换。");
+    expect(same.text).toContain("没有保存。");
+
+    const sys = simulatedMachine("new", 0);
+    const { exec: run } = sys;
+    sys.exec = async (command, args = [], options) => {
+      const res = await run(command, args, options);
+      return command === "gh" && args[1] === "status" ? { ...res, stdout: res.stdout.replace("(keyring)", "(GH_TOKEN)") } : res;
+    };
+    expect((await init(sys, ["", "", "s", "n"])).text).toContain("环境变量 GH_TOKEN 里的账号");
+  });
 });

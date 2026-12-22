@@ -9,6 +9,9 @@ import {
   createKitRepo,
   createManifestReader,
   currentAccount,
+  isGhLoggedIn,
+  listGhAccounts,
+  switchGhAccount,
   DEFAULT_KIT_REPO_NAME,
   composeManifest,
   countInstallActions,
@@ -213,11 +216,23 @@ async function confirm(prompt: string, io: CliIO, fallback = true): Promise<bool
   return (await askUntilValid(prompt, parse, io)) ?? false;
 }
 
+/** 和 confirm 一样，另外可以输入 s 换 GitHub 账号 */
+async function confirmOrSwitch(prompt: string, io: CliIO, fallback: boolean): Promise<"yes" | "no" | "switch"> {
+  const parse = (a: string) => {
+    const t = a.trim().toLowerCase();
+    if (t === "") return fallback ? "yes" : "no";
+    return t === "s" ? "switch" : /^(y|yes)$/.test(t) ? "yes" : /^(n|no)$/.test(t) ? "no" : undefined;
+  };
+  return (await askUntilValid(prompt, parse, io)) ?? "no";
+}
+
 interface NetCheckMemo {
   /** 已经检查过的范围；ghcr 表示连 ghcr.io 也查过 */
   checked?: "github" | "ghcr";
   failure?: GitHubCheckResult;
   proxyUrl?: string;
+  /** 这次运行里刚登录的，不用再问要不要换账号 */
+  justLoggedIn?: boolean;
 }
 
 async function ensureGitHubReachable(
@@ -385,22 +400,18 @@ async function setUpGitHubAccess(command: string, why: string, yes: boolean, mem
     await sys.refreshPath();
     deps = await detectDepsState(sys);
   }
-  return (await ensureGitHubLogin(deps.ghInstalled, command, memo.proxyUrl, sys, io)) ? undefined : 1;
-}
-
-async function isGhLoggedIn(sys: Sys, proxyUrl?: string): Promise<boolean> {
-  const res = await sys.exec("gh", ["auth", "status", "--hostname", "github.com"], { env: proxyEnvFor(proxyUrl), timeoutMs: 15000 });
-  return res.exitCode === 0;
+  return (await ensureGitHubLogin(deps.ghInstalled, command, memo, sys, io)) ? undefined : 1;
 }
 
 /** 没登录时直接在当前终端运行 gh auth login；找不到 gh、不能交互或登录没完成时，说明怎么手动处理并返回 false */
 async function ensureGitHubLogin(
   ghInstalled: boolean,
   command: string,
-  proxyUrl: string | undefined,
+  memo: NetCheckMemo,
   sys: Sys,
   io: CliIO,
 ): Promise<boolean> {
+  const { proxyUrl } = memo;
   if (!ghInstalled) {
     io.out(
       [
@@ -420,16 +431,47 @@ async function ensureGitHubLogin(
     return false;
   }
   io.out("登录 GitHub：按下面的提示在浏览器里输入验证码。登录由 gh 完成，kitport 不会读取或保存你的密码和令牌。");
-  await sys.execInteractive("gh", ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"], {
-    env: proxyEnvFor(proxyUrl),
-  });
+  await runGhLogin(sys, proxyUrl);
   if (await isGhLoggedIn(sys, proxyUrl)) {
     await addInstalled(sys, [{ kind: "login" }]);
+    memo.justLoggedIn = true;
     io.out("✓ 已登录 GitHub");
     return true;
   }
   io.err(`GitHub 登录没有完成。${manual}`);
   return false;
+}
+
+const runGhLogin = (sys: Sys, proxyUrl: string | undefined) =>
+  sys.execInteractive("gh", ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"], { env: proxyEnvFor(proxyUrl) });
+
+/** 换成另一个 GitHub 账号：选已经登录过的，或登录新的。没有换成时说明原因，调用方接着用原来的账号 */
+async function switchAccount(current: string, proxyUrl: string | undefined, sys: Sys, io: CliIO): Promise<void> {
+  const { logins, fromEnv } = await listGhAccounts(sys, proxyUrl);
+  if (fromEnv) {
+    io.err(`✗ 换不了：现在用的是环境变量 ${fromEnv} 里的账号。先去掉这个环境变量，再重新运行。`);
+    return;
+  }
+  const others = logins.filter((l) => l.toLowerCase() !== current.toLowerCase());
+  let choice = 1;
+  if (others.length > 0) {
+    io.out(["换成哪个账号？", ...others.map((l, i) => `${i + 1}. ${l}`), `${others.length + 1}. 登录另一个账号`].join("\n"));
+    const parse = (a: string) => (a.trim() === "" ? 0 : /^\d+$/.test(a.trim()) && Number(a) >= 1 && Number(a) <= others.length + 1 ? Number(a) : undefined);
+    choice = (await askUntilValid("输入编号，回车不换：", parse, io)) ?? 0;
+    if (choice === 0) return;
+  }
+  const picked = others[choice - 1];
+  if (picked) {
+    const error = await switchGhAccount(sys, picked);
+    if (error) io.err(`✗ 没有换成 ${picked}：${error}`);
+  } else {
+    io.out(`浏览器里登录的是哪个账号，就会登录哪个。如果是 ${current}，先在浏览器里换账号，或用无痕窗口打开 https://github.com/login/device`);
+    await runGhLogin(sys, proxyUrl);
+  }
+  const now = await currentAccount(sys, { proxyUrl });
+  if (!now.ok) io.err(`✗ ${now.message}`);
+  else if (now.login !== current) io.out(`✓ 已换成 ${now.login}，这台电脑上其他用 gh 的操作也会用这个账号`);
+  else if (!picked) io.out(`现在还是 ${current}，没有换。`);
 }
 
 /** kp sync 找到清单后走 kp apply 的流程：提示里写 kp sync，不重复检查网络，本机已经在用的版本不重装 */
@@ -817,6 +859,38 @@ async function chooseRepo(login: string, proxyUrl: string | undefined, sys: Sys,
   }
 }
 
+/** 确定存到哪个账号的哪个仓库，并让用户确认；按 s 可以换账号。没有确认时返回退出码 */
+async function chooseTarget(text: string, kit: Manifest, later: string, proxyUrl: string | undefined, sys: Sys, io: CliIO) {
+  for (;;) {
+    const account = await currentAccount(sys, { proxyUrl });
+    if (!account.ok) {
+      io.err(`✗ ${account.message}\n${later}`);
+      return 1;
+    }
+    const target = await chooseRepo(account.login, proxyUrl, sys, io);
+    if (!target) {
+      io.out(later);
+      return 1;
+    }
+    const replaces = target.file !== undefined && target.file.text !== text;
+    io.out(
+      [
+        `将保存到 GitHub：${target.fullName}（私有仓库，${target.exists ? "已经有了" : "新建"}）`,
+        ...describeKit(kit),
+        "登录信息由 gh 保管，kitport 不另存。gh 的权限能访问你所有的私有仓库，kitport 只操作这一个。",
+        ...(replaces ? ["⚠ 仓库里已有一份清单，会整份换成这次选的。旧的可以在 GitHub 的历史记录里找回。"] : []),
+      ].join("\n"),
+    );
+    const answer = await confirmOrSwitch(replaces ? "替换？[y/N，s 换账号] " : "保存？[Y/n，s 换账号] ", io, !replaces);
+    if (answer === "yes") return target;
+    if (answer === "no") {
+      io.out(`没有保存。${later}`);
+      return 0;
+    }
+    await switchAccount(account.login, proxyUrl, sys, io);
+  }
+}
+
 /** kp init：选好后先存在本地，确认后才登录 GitHub、建私有仓库并保存。中断后重新运行会接着保存 */
 async function handleInit(args: string[], sys: Sys, io: CliIO): Promise<number> {
   if (args.includes("--dry-run")) return handleInitPreview(args, sys, io);
@@ -880,30 +954,8 @@ async function handleInit(args: string[], sys: Sys, io: CliIO): Promise<number> 
     return exitCode;
   }
   const { proxyUrl } = memo;
-  const account = await currentAccount(sys, { proxyUrl });
-  if (!account.ok) {
-    io.err(`✗ ${account.message}\n${later}`);
-    return 1;
-  }
-  const target = await chooseRepo(account.login, proxyUrl, sys, io);
-  if (!target) {
-    io.out(later);
-    return 1;
-  }
-
-  const replaces = target.file !== undefined && target.file.text !== text;
-  io.out(
-    [
-      `将保存到 GitHub：${target.fullName}（私有仓库，${target.exists ? "已经有了" : "新建"}）`,
-      ...describeKit(kit),
-      "登录信息由 gh 保管，kitport 不另存。gh 的权限能访问你所有的私有仓库，kitport 只操作这一个。",
-      ...(replaces ? ["⚠ 仓库里已有一份清单，会整份换成这次选的。旧的可以在 GitHub 的历史记录里找回。"] : []),
-    ].join("\n"),
-  );
-  if (!(await confirm(replaces ? "替换？[y/N] " : "保存？[Y/n] ", io, !replaces))) {
-    io.out(`没有保存。${later}`);
-    return 0;
-  }
+  const target = await chooseTarget(text!, kit, later, proxyUrl, sys, io);
+  if (typeof target === "number") return target;
   const saved = await withBusy(io, "正在保存…", async () => {
     const repo = await createKitRepo(sys, { name: target.name, proxyUrl });
     // 带上确认时看到的那一版：之后被别处改过就不会覆盖
@@ -920,18 +972,30 @@ async function handleInit(args: string[], sys: Sys, io: CliIO): Promise<number> 
 }
 
 /** 有好几份清单时选一份：上次用过的直接用，否则让用户选。取消或不能提问时返回 undefined */
-async function pickKitRepo(repos: KitRepo[], sys: Sys, io: CliIO): Promise<KitRepo | undefined> {
-  if (repos.length === 1) return repos[0];
+async function pickKitRepo(repos: KitRepo[], canSwitch: boolean, sys: Sys, io: CliIO): Promise<KitRepo | "switch" | undefined> {
   const last = (await readLastManifest(sys))?.toLowerCase();
   const used = repos.find((r) => last === `github:${r.fullName}`.toLowerCase());
   if (used) return used;
+  if (repos.length === 1) {
+    const only = repos[0]!;
+    if (!canSwitch) return only;
+    // 第一次用这一份：电脑上原来登录的可能是别的账号
+    const answer = await confirmOrSwitch(`用 ${only.fullName} 这份清单？[Y/n，s 换账号] `, io, true);
+    if (answer === "no") io.out(CANCELLED);
+    return answer === "yes" ? only : answer === "switch" ? "switch" : undefined;
+  }
   io.out(["找到几份清单：", ...repos.map((r, i) => `${i + 1}. ${r.fullName}（${r.updatedAt.slice(0, 10)} 更新）`)].join("\n"));
   if (io.isInteractive?.() === false) {
     io.err("请写明用哪一份，例如 kp apply " + repos[0]!.fullName);
     return undefined;
   }
-  const parse = (a: string) => (a.trim() === "" ? 0 : /^\d+$/.test(a.trim()) && repos[Number(a) - 1] ? Number(a) : undefined);
-  const n = await askUntilValid("用哪一份？输入编号，回车取消：", parse, io);
+  const parse = (a: string) => {
+    const t = a.trim().toLowerCase();
+    if (canSwitch && t === "s") return "switch" as const;
+    return t === "" ? 0 : /^\d+$/.test(t) && repos[Number(t) - 1] ? Number(t) : undefined;
+  };
+  const n = await askUntilValid(`用哪一份？输入编号${canSwitch ? "，s 换账号" : ""}，回车取消：`, parse, io);
+  if (n === "switch") return n;
   if (!n) io.out(CANCELLED);
   return n ? repos[n - 1] : undefined;
 }
@@ -959,23 +1023,31 @@ async function handleSync(args: string[], sys: Sys, io: CliIO): Promise<number> 
     const exitCode = await setUpGitHubAccess("kp sync", "你的清单在 GitHub 私有仓库里，要先登录", yes, memo, sys, io);
     if (exitCode !== undefined) return exitCode;
   }
-  const found = await withBusy(io, "正在查找你的清单…", () => findKitRepos(sys, { proxyUrl: memo.proxyUrl }));
-  if (!found.ok) {
-    io.err(`✗ ${found.message}`);
-    return 1;
+  // 不能提问、--yes、--dry-run 时不问换账号
+  const canSwitch = io.isInteractive?.() !== false && !yes && !args.includes("--dry-run");
+  let repo: KitRepo | undefined;
+  while (!repo) {
+    const found = await withBusy(io, "正在查找你的清单…", () => findKitRepos(sys, { proxyUrl: memo.proxyUrl }));
+    if (!found.ok) {
+      io.err(`✗ ${found.message}`);
+      return 1;
+    }
+    const { account, repos } = found;
+    if (repos.length === 0) {
+      io.err(
+        [
+          `账号 ${account.login} 下没有找到 kitport 清单${account.accessUnknown ? "，也可能是当前登录没有权限读取它" : ""}。`,
+          canSwitch ? "这是第一台电脑时，运行 kp init。" : "清单在别的账号下时，先运行 gh auth login 换成那个账号；这是第一台电脑时，运行 kp init。",
+        ].join("\n"),
+      );
+      if (!canSwitch || !(await confirm("清单在别的账号下？换账号 [y/N] ", io, false))) return 1;
+    } else {
+      const picked = await pickKitRepo(repos, canSwitch && !memo.justLoggedIn, sys, io);
+      if (!picked) return io.isInteractive?.() === false ? 1 : 0;
+      if (picked !== "switch") repo = picked;
+    }
+    if (!repo) await switchAccount(account.login, memo.proxyUrl, sys, io);
   }
-  const { account, repos } = found;
-  if (repos.length === 0) {
-    io.err(
-      [
-        `账号 ${account.login} 下没有找到 kitport 清单${account.accessUnknown ? "，也可能是当前登录没有权限读取它" : ""}。`,
-        "清单在别的账号下时，先运行 gh auth login 换成那个账号；这是第一台电脑时，运行 kp init。",
-      ].join("\n"),
-    );
-    return 1;
-  }
-  const repo = await pickKitRepo(repos, sys, io);
-  if (!repo) return io.isInteractive?.() === false ? 1 : 0;
   io.out(`✓ 找到你的清单 ${repo.fullName}（${repo.updatedAt.slice(0, 10)} 更新）`);
   if (!repo.private) io.out("⚠ 这个仓库是公开的，任何人都能看到你的清单。建议在 GitHub 上改为私有。");
   return handleApply([`github:${repo.fullName}`, ...args], sys, io, { memo });
