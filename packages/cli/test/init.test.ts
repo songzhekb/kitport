@@ -71,6 +71,25 @@ describe("kp init", () => {
     expect(await savedKit(sys)).toContain("snipaste");
   });
 
+  test("清单和仓库里的一样：说明没有变化，不写入；仍然可以换账号保存", async () => {
+    const sys = simulatedMachine("new", 0);
+    await sys.exec("winget", ["install", "--id", "GitHub.cli"]);
+    await exec(sys, "auth", "login");
+    await init(sys, ["", ""]);
+    const before = sys.execCalls.length;
+    const same = await init(sys, ["", ""]);
+    expect(same.code).toBe(0);
+    expect(same.text).toContain("✓ 清单没有变化：https://github.com/alice/my-kit\n回车结束，s 换账号：");
+    expect(same.text).not.toContain("回车保存");
+    expect(same.text).not.toContain("已保存");
+    expect(sys.execCalls.slice(before).some((c) => c.args.includes("--method"))).toBe(false);
+    expect(await sys.exists(DRAFT)).toBe(false);
+
+    const other = await init(sys, ["", "s", ""]);
+    expect(other.text).toContain("保存到 bob/my-kit（私有仓库，新建）\n软件 2 项");
+    expect(other.text).toContain("✓ 已保存：https://github.com/bob/my-kit");
+  });
+
   test("仓库名被别的仓库占用：换一个名字", async () => {
     const sys = simulatedMachine("new", 0);
     await sys.exec("winget", ["install", "--id", "GitHub.cli"]);
