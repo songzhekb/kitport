@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { ApplyPlan } from "../src/apply.ts";
 import { createFakeSys } from "../src/fake-sys.ts";
 import { executeInstallPlan } from "../src/install.ts";
-import { startPrefetch } from "../src/prefetch.ts";
+import { startPrefetch, type Prefetch } from "../src/prefetch.ts";
 
 const SHA = "AB".repeat(32);
 const yaml = (id: string, version = "1.2.0", sha = SHA) =>
@@ -34,12 +34,16 @@ const good = async (id: string, _dir: string, put: (file: string, text: string) 
   return 0;
 };
 const none = () => {};
+const wait = async (prefetch: Prefetch, id: string, onProgress: (f: number | undefined) => void = none) => {
+  if (prefetch.downloading(id)) await prefetch.waitAny([id], id, onProgress);
+  return prefetch.file(id);
+};
 const target = (sys: { tempDir: string }, id: string) => `${sys.tempDir}\\WinGet\\${id}.1.2.0\\${SHA.toLowerCase()}`;
 
 test("下载好的文件放到 winget 会去找的位置，临时目录里不留东西", async () => {
   const { sys } = machine(good);
   const seen: (number | undefined)[] = [];
-  expect(await startPrefetch(sys, ["A.B"], 1000).wait("A.B", (f) => seen.push(f))).toBe(target(sys, "A.B"));
+  expect(await wait(startPrefetch(sys, ["A.B"], 1000), "A.B", (f) => seen.push(f))).toBe(target(sys, "A.B"));
   expect(await sys.readFile(target(sys, "A.B"))).toBe("bin");
   expect(await sys.exists(`${sys.tempDir}\\kitport-download`)).toBe(false);
   expect(seen).toContain(0.5);
@@ -54,7 +58,7 @@ test("下载失败、说明文件看不懂、版本名有特殊字符：都算�
     machine(async () => Promise.reject(new Error("坏了"))),
   ];
   for (const { sys } of cases) {
-    expect(await startPrefetch(sys, ["A.B"], 1000).wait("A.B", none)).toBeUndefined();
+    expect(await wait(startPrefetch(sys, ["A.B"], 1000), "A.B")).toBeUndefined();
     expect(await sys.exists(sys.tempDir)).toBe(false);
   }
 });
@@ -70,18 +74,21 @@ test("最多同时下载 3 个，都会轮到；9 开头的商店软件不提前
   });
   const ids = ["A.A", "A.B", "A.C", "A.D", "A.E", "XP89DCGQ3K6VLD", "9P1WXPKB68KX"];
   const prefetch = startPrefetch(sys, ids, 1000);
-  expect((await Promise.all(ids.map((id) => prefetch.wait(id, none)))).map(Boolean)).toEqual([true, true, true, true, true, true, false]);
+  expect((await Promise.all(ids.map((id) => wait(prefetch, id)))).map(Boolean)).toEqual([true, true, true, true, true, true, false]);
   expect(most).toBe(3);
   expect(calls).not.toContain("download 9P1WXPKB68KX");
 });
 
-test("安装：每个都等自己下载完，按顺序装；下载失败的照常安装；只有一项时不提前下载", async () => {
-  const plan = (...ids: string[]) =>
-    ({ platform: "windows", runtimes: [], tools: [], packages: ids.map((name) => ({ id: name, status: "install", installer: { kind: "winget", name } })) }) as unknown as ApplyPlan;
+const plan = (...ids: string[]) =>
+  ({ platform: "windows", runtimes: [], tools: [], packages: ids.map((name) => ({ id: name, status: "install", installer: { kind: "winget", name } })) }) as unknown as ApplyPlan;
+const installs = (calls: string[]) => calls.filter((c) => c.startsWith("install"));
+
+test("安装：每一项都会装；下载失败的照常安装；只有一项时不提前下载", async () => {
   const { sys, calls } = machine(async (id, dir, put) => (id === "A.B" ? 1 : good(id, dir, put)));
   const result = await executeInstallPlan(plan("A.A", "A.B", "A.C"), sys);
   expect(result.ok).toBe(true);
-  expect(calls.filter((c) => c.startsWith("install"))).toEqual(["install A.A", "install A.B", "install A.C"]);
+  expect(installs(calls).sort()).toEqual(["install A.A", "install A.B", "install A.C"]);
+  expect(Object.fromEntries(result.results.map((r) => [r.step.name, r.prefetched]))).toEqual({ "A.A": true, "A.B": false, "A.C": true });
   expect(result.results.every((r) => r.waitMs !== undefined && r.totalMs! >= r.waitMs)).toBe(true);
 
   // 装好后，winget 没用上的文件也不留下
@@ -90,4 +97,36 @@ test("安装：每个都等自己下载完，按顺序装；下载失败的照�
   const single = machine(good);
   await executeInstallPlan(plan("A.A"), single.sys);
   expect(single.calls).toEqual(["install A.A"]);
+});
+
+// 真机记录（2026-12-22）：排在第一的大文件下载了 3 分多钟，后面已经下载好的都在等它
+test("大文件还在下载时，先装下载好的和要自己下载的；每一项只装一次", async () => {
+  let finishBig = () => {};
+  const big = new Promise<void>((resolve) => (finishBig = resolve));
+  const { sys, calls } = machine(async (id, dir, put) => {
+    if (id === "Big.App") await big;
+    return good(id, dir, put);
+  });
+  const done: string[] = [];
+  const result = await executeInstallPlan(plan("Big.App", "A.A", "9P1WXPKB68KX", "A.B"), sys, {
+    onStepDone: async ({ step }) => {
+      done.push(step.name);
+      if (done.length === 3) finishBig();
+    },
+  });
+  expect(result.ok).toBe(true);
+  expect(done.at(-1)).toBe("Big.App");
+  expect(installs(calls)).toHaveLength(4);
+  expect(new Set(done).size).toBe(4);
+});
+
+test("都没下载好时，先等下载得最多的；一样时按原来的顺序", async () => {
+  const { sys } = machine(() => new Promise(() => {}));
+  const { exec } = sys;
+  sys.exec = (command, args = [], options = {}) =>
+    exec(command, args, args.includes("A.B") ? { ...options, onOutput: () => options.onOutput?.("\x1b]9;4;1;80\x07") } : options);
+  const prefetch = startPrefetch(sys, ["A.A", "A.B", "A.C"], 1000);
+  await Bun.sleep(5);
+  expect(prefetch.next(["A.A", "A.B", "A.C"])).toBe("A.B");
+  expect(prefetch.next(["A.C", "A.A"])).toBe("A.C");
 });

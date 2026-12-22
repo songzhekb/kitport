@@ -8,15 +8,28 @@ import type { Sys } from "./sys.ts";
 
 const PARALLEL = 3;
 
+type OnProgress = (fraction: number | undefined) => void;
+
 export interface Prefetch {
-  /** 等这个软件下载结束（没有提前下载的立即返回）；返回下载好的文件，没有时为 undefined */
-  wait(id: string, onProgress: (fraction: number | undefined) => void): Promise<string | undefined>;
+  /**
+   * 从还没装的里面选下一个装哪个，免得一个大文件挡住后面已经下载好的：
+   * 已经下载好的 → 要由 winget install 自己下载的（趁别的还在下载）→ 下载得最多的
+   */
+  next(ids: string[]): string;
+  /** 还在下载 */
+  downloading(id: string): boolean;
+  /** 等到其中任何一个下载结束；等的时候报告 shown 的进度 */
+  waitAny(ids: string[], shown: string, onProgress: OnProgress): Promise<void>;
+  /** 下载好的文件；没有提前下载或没成功时为 undefined */
+  file(id: string): string | undefined;
 }
 
 interface Job {
-  done: Promise<string | undefined>;
+  state: "downloading" | "ready" | "failed";
+  done: Promise<void>;
+  file?: string;
   fraction?: number;
-  listener?: (fraction: number | undefined) => void;
+  listener?: OnProgress;
 }
 
 /** 9 开头的商店软件要登录微软账号才能单独下载，留给 winget install */
@@ -35,41 +48,48 @@ export function startPrefetch(sys: Sys, ids: string[], timeoutMs: number): Prefe
   let running = 0;
   const waiting: (() => void)[] = [];
   for (const id of ids.filter(canDownload)) {
-    const job: Job = { done: Promise.resolve(undefined) };
+    const job: Job = { state: "downloading", done: Promise.resolve() };
     const run = async () => {
       if (running >= PARALLEL) await new Promise<void>((next) => waiting.push(next));
       else running++;
       try {
-        return await download(sys, id, timeoutMs, (fraction) => {
+        job.file = await download(sys, id, timeoutMs, (fraction) => {
           job.fraction = fraction;
           job.listener?.(fraction);
         });
       } catch {
-        return undefined;
-      } finally {
-        // 直接把名额让给下一个
-        const next = waiting.shift();
-        if (next) next();
-        else running--;
+        // 留给 winget install 自己下载
       }
+      job.state = job.file ? "ready" : "failed";
+      // 直接把名额让给下一个
+      const next = waiting.shift();
+      if (next) next();
+      else running--;
     };
     job.done = run();
     jobs.set(id, job);
   }
+  const score = (id: string) => {
+    const job = jobs.get(id);
+    if (job?.state === "ready") return 3;
+    return job?.state === "downloading" ? (job.fraction ?? 0) : 2;
+  };
   return {
-    async wait(id, onProgress) {
-      const job = jobs.get(id);
-      if (!job) return undefined;
+    // 一样时按原来的顺序
+    next: (ids) => ids.reduce((best, id) => (score(id) > score(best) ? id : best)),
+    downloading: (id) => jobs.get(id)?.state === "downloading",
+    async waitAny(ids, shown, onProgress) {
+      const job = jobs.get(shown)!;
       onProgress(job.fraction);
       job.listener = onProgress;
-      const file = await job.done;
+      await Promise.race(ids.map((id) => jobs.get(id)?.done));
       job.listener = undefined;
-      return file;
     },
+    file: (id) => jobs.get(id)?.file,
   };
 }
 
-async function download(sys: Sys, id: string, timeoutMs: number, onProgress: (fraction: number | undefined) => void): Promise<string | undefined> {
+async function download(sys: Sys, id: string, timeoutMs: number, onProgress: OnProgress): Promise<string | undefined> {
   const dir = joinFor(sys.platform, wingetTemp(sys), "kitport-download", id);
   const clean = async () => {
     for (const f of await sys.readDir(dir).catch(() => [])) await sys.removeFile(joinFor(sys.platform, dir, f)).catch(() => {});

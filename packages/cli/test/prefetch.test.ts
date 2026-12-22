@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { simulatedMachine } from "../../../scripts/demo.ts";
+import { showInstallProgress } from "../src/apply-view.ts";
+import { fakeScreen } from "./fake-screen.ts";
 
 const DIR = "C:\\Temp\\kitport-download";
 const AGREE = ["--accept-package-agreements", "--accept-source-agreements"];
@@ -71,4 +73,21 @@ describe("模拟电脑的提前下载", () => {
     expect(result.progress).toEqual([]);
     expect(await sys.exists(DIR)).toBe(false);
   });
+});
+
+test("画面：等下载时别的先好了，原来那项放回等待，之后还能再开始", () => {
+  const { screen, frames, printed } = fakeScreen("");
+  const step = (name: string) => ({ kind: "package" as const, name, detail: "" });
+  const view = showInstallProgress([], [step("big"), step("small")], screen);
+  view.begin("big");
+  view.update(0.4);
+  view.putBack();
+  view.begin("small");
+  expect(frames.at(-1)).toMatch(/· big\s*\n.*small\s+正在安装/);
+  view.end();
+  view.begin("big");
+  expect(frames.at(-1)).toMatch(/big\s+正在安装\s*\n\s+✓ small/);
+  view.end();
+  view.finish();
+  expect([...frames, ...printed].at(-1)).toMatch(/✓ big\s*\n\s+✓ small/);
 });

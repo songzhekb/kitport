@@ -153,6 +153,8 @@ export interface ProgressView {
   begin(index: number, text: string): void;
   update(index: number, text: string): void;
   end(index: number, failed: boolean): void;
+  /** 放回等待 */
+  reset(index: number): void;
   /** 列表下面的一行说明；undefined 表示去掉 */
   note(note: Note | undefined): void;
   /** 擦掉画面，把终端让给别的程序 */
@@ -225,6 +227,9 @@ export function createProgressView(list: ProgressRow[], screen: Screen, options:
       const s = states[index]!;
       Object.assign(s, { status: failed ? "failed" : "done", seconds: (Date.now() - s.startedAt) / 1000 });
       start();
+    },
+    reset(index) {
+      Object.assign(states[index]!, { status: "waiting", text: "" });
     },
     note(next) {
       note = next;
