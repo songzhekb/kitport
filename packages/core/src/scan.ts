@@ -187,6 +187,12 @@ async function scanMise(
   return { installed: true, tools: parseMiseList(res.stdout) };
 }
 
+/** 安装后只重新读 mise 的记录，其余沿用之前的扫描结果（winget export 要好几秒） */
+export async function rescanMise(sys: Sys, state: MachineState): Promise<MachineState> {
+  const mise = await scanMise(sys);
+  return { ...state, miseInstalled: mise.installed, miseTools: mise.tools };
+}
+
 /** 并行扫描本机已安装的软件、运行环境和命令行工具 */
 export async function scanMachine(sys: Sys): Promise<MachineState> {
   const [pkgState, miseState] = await Promise.all([

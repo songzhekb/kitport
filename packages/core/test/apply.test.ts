@@ -7,6 +7,7 @@ import {
   loadManifest,
   parseBrewInstalled,
   parseGitHubRef,
+  suggestGitHubRef,
   parseMiseList,
   parseWingetExport,
   planApply,
@@ -28,6 +29,21 @@ describe("parseGitHubRef", () => {
     });
     expect(parseGitHubRef("github:acme/team-env/../secret")).toBeUndefined();
     expect(parseGitHubRef("./team.kit.yaml")).toBeUndefined();
+  });
+
+  test("粘贴 GitHub 网址或 owner/repo 时给出正确写法", async () => {
+    const cases: [string, string | undefined][] = [
+      ["https://github.com/acme/team-env", "github:acme/team-env"],
+      ["https://github.com/acme/team-env.git", "github:acme/team-env"],
+      ["github.com/acme/team-env/blob/main/kits/team.kit.yaml?plain=1", "github:acme/team-env/kits/team.kit.yaml"],
+      ["acme/team-env", "github:acme/team-env"],
+      ["kits/team.kit.yaml", undefined],
+      ["./team-env", undefined],
+      ["https://gitlab.com/acme/team-env", undefined],
+    ];
+    for (const [input, expected] of cases) expect([input, suggestGitHubRef(input)]).toEqual([input, expected]);
+    const reader = createManifestReader(createFakeSys());
+    expect(reader("https://github.com/acme/team-env")).rejects.toThrow("请写成 github:acme/team-env");
   });
 
   test("拒绝会改变 API 请求的字符", () => {
@@ -247,6 +263,26 @@ describe("scanMachine + planApply + formatApplyPlan", () => {
     expect(output).toContain("（来自 my.kit.yaml）");
     expect(output).toContain("汇总：要安装 2 项，版本不同 2 项，已安装 3 项，当前系统不适用 1 项。");
     expect(output).toContain("未对本机做任何改动");
+  });
+
+  test("只有一份清单时不重复写来源；要用 winget 装软件时提前说明会弹出授权窗口", () => {
+    const state = {
+      platform: "windows" as const,
+      wingetAvailable: true,
+      wingetIds: new Set<string>(),
+      brewAvailable: false,
+      brewFormulas: new Set<string>(),
+      brewCasks: new Set<string>(),
+      miseInstalled: true,
+      miseTools: {},
+      warnings: [],
+    };
+    const manifest = { sources: ["a.yaml"], packages: { jq: { winget: "jqlang.jq", from: "a.yaml" } }, runtimes: {}, tools: {} };
+    const text = formatApplyPlan(planApply(manifest, state), { dryRun: true });
+    expect(text).toContain("  + jq  要安装  [winget: jqlang.jq]\n");
+    expect(text).toContain("Windows 可能会多次弹出管理员授权窗口");
+    const installed = planApply(manifest, { ...state, wingetIds: new Set(["jqlang.jq"]) });
+    expect(formatApplyPlan(installed)).not.toContain("授权");
   });
 
   test("未安装 mise 时提示需要先安装 mise，运行环境和工具全列为要安装", async () => {

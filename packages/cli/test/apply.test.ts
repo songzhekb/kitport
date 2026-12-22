@@ -127,8 +127,8 @@ describe("CLI kp apply", () => {
     expect(text).toContain("然后运行 kp check ./team.kit.yaml");
   });
 
-  test("新电脑运行 kp apply github:... 且未装 gh 时：装好 gh 后停下，提示打开新终端并登录", async () => {
-    // 真实情况：winget 装好 gh 后，当前进程的 PATH 不会变，gh 在这次运行里仍然找不到
+  test("新电脑运行 kp apply github:... 且未装 gh 时：装好后刷新 PATH 仍找不到 gh，提示打开新终端并登录", async () => {
+    // 例外情况：刷新 PATH 后仍然找不到 gh
     let ghInstalled = false;
     const sys = createFakeSys({
       platform: "windows",
@@ -181,6 +181,8 @@ describe("CLI kp apply", () => {
         "winget --version": { exitCode: 0, stdout: "v1.9.0\n" },
         "mise --version": { exitCode: 0, stdout: "2026.12.0\n" },
         "mise ls --json": { exitCode: 0, stdout: JSON.stringify({ node: [{ version: "22.11.0", installed: true, active: true }] }) },
+        "node -v": { stdout: "v22.11.0\n" },
+        "where node": { stdout: `${shims}\\node.exe\r\n` },
         "gh --version": { exitCode: 0, stdout: "gh 2.60.0\n" },
       },
     });
@@ -575,5 +577,99 @@ describe("CLI kp apply：计划与提示", () => {
     const { err, io } = captureIO();
     expect(await runCli(["apply", "./team.kit.yaml"], sys, io)).toBe(1);
     expect(err.at(-1)).toBe("✗ 出错了：读不了注册表");
+  });
+
+  // 真机测试（2026-12-22）遇到的情况：装好了 node，但系统 PATH 里的 nvm 排在前面
+  const nvmSys = (installed: boolean) => {
+    const shims = "C:\\Users\\alice\\AppData\\Local\\mise\\shims";
+    let done = installed;
+    return createFakeSys({
+      platform: "windows",
+      homeDir: "C:\\Users\\alice",
+      env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
+      http: GITHUB_OK_HTTP,
+      registry: {
+        "HKCU\\Environment\\Path": shims,
+        "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment\\Path": "C:\\nvm4w\\nodejs",
+      },
+      files: { [resolve(process.cwd(), "team.kit.yaml")]: 'schema_version: 1\nruntimes:\n  node: "22.11.0"\n' },
+      commands: (cmd, args) => {
+        const ok = (stdout = "") => ({ exitCode: 0, stdout, stderr: "" });
+        if (cmd === "mise" && args[0] === "ls") return ok(done ? '{"node":[{"version":"22.11.0","installed":true,"active":true}]}' : "{}");
+        if (cmd === "mise" && args[0] === "use") done = true;
+        if (cmd === "mise") return ok();
+        if (cmd === "node") return ok("v24.22.1\n");
+        if (cmd === "where") return ok("C:\\nvm4w\\nodejs\\node.exe\r\n");
+        return { exitCode: -1, stdout: "", stderr: "", notFound: true };
+      },
+    });
+  };
+
+  test("装好了但实际用的是 nvm 的版本：完成页只提醒，在「打开新终端」之前", async () => {
+    const { out, io } = captureIO();
+    expect(await runCli(["apply", "./team.kit.yaml"], nvmSys(false), io)).toBe(0);
+    const text = out.join("\n");
+    expect(text).toContain("✓ 完成：1 项全部装好");
+    expect(text).toContain("  node   清单 22.11.0，实际 24.22.1");
+    expect(text).not.toContain("卸载");
+    expect(text.indexOf("由 nvm 管理")).toBeLessThan(text.indexOf("请打开一个新的终端窗口"));
+  });
+
+  test("再次运行时不说「已经和清单一致」，与 kp check 的结论相同", async () => {
+    const { out, io } = captureIO();
+    expect(await runCli(["apply", "./team.kit.yaml"], nvmSys(true), io)).toBe(0);
+    expect(out.join("\n")).not.toContain("已经和清单一致");
+    expect(out.join("\n")).toContain("⚠ 提醒：1 项由 nvm 管理，版本和清单不同");
+  });
+
+  /** 新电脑：没有 gh，装好并刷新 PATH 后可用；login 决定 gh auth login 是否成功 */
+  const newPc = (login: boolean) => {
+    let installed = false;
+    let onPath = false;
+    let loggedIn = false;
+    return createFakeSys({
+      platform: "windows",
+      homeDir: "C:\\Users\\alice",
+      http: GITHUB_OK_HTTP,
+      onRefreshPath: () => {
+        onPath = installed;
+      },
+      commands: async (cmd, args) => {
+        const ok = (stdout = "") => ({ exitCode: 0, stdout, stderr: "" });
+        if (cmd === "winget" && args[0] === "install") installed = true;
+        if (cmd === "winget") return ok("v1.9.0\n");
+        if (cmd === "gh" && onPath) {
+          if (args[1] === "login") loggedIn = login;
+          if (args[1] === "status" || args[1] === "login") return { ...ok(), exitCode: loggedIn ? 0 : 1 };
+          if (args[0] === "api") return ok("schema_version: 1\n");
+          return ok("gh 2.106.1\n");
+        }
+        return { exitCode: -1, stdout: "", stderr: "", notFound: true };
+      },
+    });
+  };
+
+  test("github: 清单，新电脑：装好 gh 后在当前终端登录，接着读清单，不用重新运行", async () => {
+    const sys = newPc(true);
+    const { out, io } = captureIO();
+    expect(await runCli(["apply", "github:acme/team-env"], sys, io)).toBe(0);
+    const text = out.join("\n");
+    expect(text).toContain("kitport 不会读取或保存你的密码和令牌");
+    expect(text).toContain("✓ 已登录 GitHub");
+    expect(text).toContain("✓ 本机已经和清单一致");
+    expect(text).not.toContain("新终端");
+    expect(JSON.parse(await sys.readFile("C:\\Users\\alice\\.kitport\\state.json"))).toEqual({ lastManifest: "github:acme/team-env" });
+  });
+
+  test("登录没完成，或不是交互终端：说明怎么手动登录，返回 1，不读清单", async () => {
+    for (const interactive of [true, false]) {
+      const sys = newPc(false);
+      const { err, io } = captureIO();
+      const code = await runCli(["apply", "github:acme/team-env", "--yes"], sys, { ...io, isInteractive: () => interactive });
+      expect(code).toBe(1);
+      expect(err.join("\n")).toContain("请先运行 gh auth login 登录 GitHub，再重新运行 kp apply github:acme/team-env");
+      expect(sys.execCalls.some((c) => c.args[1] === "login")).toBe(interactive);
+      expect(sys.execCalls.some((c) => c.args[0] === "api")).toBe(false);
+    }
   });
 });

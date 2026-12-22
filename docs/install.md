@@ -16,7 +16,7 @@ curl -fsSL https://kitport.kelvoid.com/install.sh | sh
 - 不需要管理员权限，全部装在用户目录。
 - **不在电脑上放我们自己编译的 exe**：只放有官方签名的 Bun 运行时、kp 的 JS 文件和一个启动脚本（M0 实测：自己编译的 exe 会被公司电脑拦截）。
 - Bun 运行时**不加进 PATH**，不会和用户自己装的 Bun / Node 冲突。
-- 结束时不提问，只显示下一步命令。
+- 结束时不提问，只显示下一步命令和清单示例的链接。
 - 升级：`kp self-update`。
 
 ## 装在哪里
@@ -27,6 +27,7 @@ curl -fsSL https://kitport.kelvoid.com/install.sh | sh
   lib/kp.js                     kp 本体
   bin/kp.cmd 或 bin/kp          启动脚本：bun --use-system-ca kp.js 参数…
   backups/                      改用户 PATH / shell 配置前的备份（永不自动删除）
+  state.json                    上次使用的清单地址（kp apply / kp check 不写地址时用）
 ```
 
 - 启动脚本带 `--use-system-ca`：使用系统证书库，公司网络用自签名证书解密 HTTPS 时，只要证书装进了系统，kp 就能正常访问 GitHub（问题 3）。
@@ -89,6 +90,26 @@ Bun 运行时从 Bun 官方发布下载（`https://github.com/oven-sh/bun/releas
 2. 读最新的 `release.json`；已经是最新版本就说明后结束。
 3. 新版本要换 Bun 版本时：**不在运行中替换运行时**（Windows 上正在运行的 `bun.exe` 不能被覆盖），提示重新运行安装命令。
 4. 否则下载 `kp.js`、校验 SHA256，先写临时文件再替换 `lib/kp.js`。
+
+## 卸载
+
+kitport 装过的软件、运行环境和你自己的清单都会保留，只删除 kp 本身。
+
+**Windows**（PowerShell，整段运行；从用户 PATH 里去掉 kp 的目录，其他条目和 `%变量%` 原样保留）：
+
+```powershell
+$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+$p = [string]$k.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+$new = ($p -split ';' | Where-Object { $_.TrimEnd('\') -ne "$HOME\.kitport\bin" }) -join ';'
+$k.SetValue('Path', $new, $k.GetValueKind('Path')); $k.Dispose()
+[Environment]::SetEnvironmentVariable('KITPORT_SETTINGCHANGE', $null, 'User')
+```
+
+**macOS**：删掉 `~/.zshrc` 里包含 `.kitport/bin` 的那一行；用 fish 时删除 `~/.config/fish/conf.d/kitport.fish`。
+
+然后删除 `~/.kitport` 文件夹。里面的 `backups/` 是修改 PATH 和 mise 配置前的备份，可能还要用的话先复制出来。
+
+运行环境由 mise 管理。不想再用这些版本时，再另外卸载 mise（Windows：`winget uninstall jdx.mise`；macOS：`brew uninstall mise`），并从 PATH 里删掉 `mise\shims`（macOS 在 `~/.zshrc` 里）。
 
 ## 测试用的环境变量
 

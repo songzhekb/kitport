@@ -75,7 +75,7 @@ runtimes:
         }
         if (cmd === "node" && args[0] === "-v") return { exitCode: 0, stdout: "v24.22.1\n", stderr: "" };
         if (cmd === "where" && args[0] === "node") {
-          return { exitCode: 0, stdout: "C:\\nvm4w\\nodejs\\node.exe\r\n", stderr: "" };
+          return { exitCode: 0, stdout: "C:\\Program Files\\nodejs\\node.exe\r\n", stderr: "" };
         }
         return { exitCode: -1, stdout: "", stderr: "", notFound: true };
       },
@@ -85,8 +85,27 @@ runtimes:
     const code = await runCli(["check", "./team.kit.yaml"], sys, io);
     expect(code).toBe(1);
     const text = out.join("\n");
-    expect(text).toContain("node   要求 22.11.0，实际 24.22.1（nvm 装的）");
+    expect(text).toContain("node   要求 22.11.0，实际 24.22.1（单独安装）");
     // 修复步骤里用的是用户输入的清单地址
     expect(text).toContain("运行 kp apply ./team.kit.yaml 补装 node 22.11.0。");
+  });
+
+  test("记住上次的清单：不写地址时用它，换个目录也能找到", async () => {
+    const filePath = resolve(process.cwd(), "team.kit.yaml");
+    const sys = createFakeSys({ platform: "windows", files: { [filePath]: "schema_version: 1\n" } });
+    expect(await runCli(["check", "./team.kit.yaml"], sys, captureIO().io)).toBe(0);
+    expect(JSON.parse(await sys.readFile("C:\\Users\\test\\.kitport\\state.json"))).toEqual({ lastManifest: filePath });
+    const { out, err, io } = captureIO();
+    expect(await runCli(["check"], sys, io)).toBe(0);
+    expect(err[0]).toBe(`使用上次的清单：${filePath}`);
+    expect(out.join("\n")).toContain("环境检查（清单：team.kit.yaml）");
+  });
+
+  test("读取失败的地址不会被记住；记录损坏时当作没有", async () => {
+    const sys = createFakeSys({ platform: "windows", files: { "C:\\Users\\test\\.kitport\\state.json": "{oops" } });
+    expect(await runCli(["check", "nofile.yaml"], sys, captureIO().io)).toBe(1);
+    const { err, io } = captureIO();
+    expect(await runCli(["check"], sys, io)).toBe(1);
+    expect(err.join("\n")).toContain("还没有清单？参考示例写一份");
   });
 });

@@ -1,4 +1,4 @@
-export const VERSION = "0.0.1";
+export const VERSION = "0.0.2";
 
 export { classifyWindows, filtersSchemaVersion } from "./filters.ts";
 export type { Verdict, WindowsItem } from "./filters.ts";
@@ -32,10 +32,13 @@ export type {
   ProxySource,
 } from "./network.ts";
 
-export { createManifestReader, DEFAULT_GITHUB_MANIFEST_PATH, isGitHubRef, parseGitHubRef } from "./manifest-reader.ts";
+export { readLastManifest, saveLastManifest } from "./state.ts";
+export { proxyEnvFor } from "./network.ts";
+
+export { createManifestReader, DEFAULT_GITHUB_MANIFEST_PATH, isGitHubRef, parseGitHubRef, suggestGitHubRef } from "./manifest-reader.ts";
 export type { CreateManifestReaderOptions, GitHubManifestRef } from "./manifest-reader.ts";
 
-export { parseBrewInstalled, parseMiseList, parseWingetExport, scanMachine } from "./scan.ts";
+export { parseBrewInstalled, parseMiseList, parseWingetExport, rescanMise, scanMachine } from "./scan.ts";
 export type { InstalledMiseEntry, MachineState } from "./scan.ts";
 
 export { formatApplyPlan, planApply, versionMatches } from "./apply.ts";
@@ -53,6 +56,7 @@ export {
   checkMachine,
   classifyExecutableOrigin,
   formatCheckReport,
+  formatShadowedVersions,
   parseJavaVersion,
   parseZuluBuildVersion,
 } from "./check.ts";

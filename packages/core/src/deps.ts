@@ -1,6 +1,6 @@
 // M1 第 6 项：准备底层依赖（mise、gh、macOS Homebrew）并启用 mise（将 shims 目录加入用户 PATH）。
 // 改动前先备份原 PATH / 配置文件，所有系统操作均通过 Sys 接口完成。
-import { backupStamp, detectConflictingManagers, failureReason, joinFor, wingetInstallOk } from "./common.ts";
+import { backupStamp, detectConflictingManagers, failureReason, joinFor, wingetInstallOk, withElapsed } from "./common.ts";
 import { proxyEnvFor } from "./network.ts";
 import type { ExecResult, Platform, Sys, UserEnvKind } from "./sys.ts";
 
@@ -209,7 +209,7 @@ export function planDeps(state: DepsState, req: DepsRequirements, homeDir: strin
       actions.push({
         kind: "install-gh",
         label: "安装 GitHub CLI (gh)",
-        detail: "约 15～30 秒（用于登录 GitHub 与读取私有清单）",
+        detail: `约 15～30 秒（用于登录 GitHub 与读取私有清单）${state.platform === "windows" ? "，可能会弹出管理员授权窗口" : ""}`,
       });
     }
   }
@@ -256,6 +256,8 @@ function errorText(e: unknown): string {
 export interface ExecuteDepsOptions {
   proxyUrl?: string;
   onProgress?: (message: string) => void;
+  /** 安装过程中每秒更新的已用时间；undefined 表示清除 */
+  onTick?: (text: string | undefined) => void;
   now?: Date;
 }
 
@@ -268,15 +270,16 @@ export async function executeDepsPlan(
   const results: DepsStepResult[] = [];
   const proxyEnv = proxyEnvFor(options.proxyUrl);
   const stamp = backupStamp(options.now);
+  const exec: Sys["exec"] = (...args) => withElapsed(options.onTick, () => sys.exec(...args));
   let miseInstallFailed = false;
 
   for (const action of plan.actions) {
-    options.onProgress?.(`正在执行：${action.label}（${action.detail}）…`);
+    options.onProgress?.(`正在准备：${action.label}…`);
 
     if (action.kind === "install-brew") {
       // 未在真机验证（暂无 Mac）。安装脚本需要输入电脑密码，而这里 stdin 是关闭的：
       // 设 NONINTERACTIVE=1 让它在需要交互时直接失败，而不是一直卡住。第 8 项再改成在终端里交互运行
-      const res = await sys.exec(
+      const res = await exec(
         "/bin/bash",
         // 先下载到变量再交给 bash 执行（没有外层 shell，不能直接写 $(curl …) 当命令）
         ["-c", 'script="$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" && /bin/bash -c "$script"'],
@@ -298,7 +301,7 @@ export async function executeDepsPlan(
       // winget 不读 HTTPS_PROXY（用系统代理），传 proxyEnv 只对 brew 有效
       const res =
         plan.platform === "windows"
-          ? await sys.exec(
+          ? await exec(
               "winget",
               [
                 "install",
@@ -311,7 +314,7 @@ export async function executeDepsPlan(
               ],
               { env: proxyEnv, timeoutMs: 5 * 60 * 1000 },
             )
-          : await sys.exec("brew", ["install", isGh ? "gh" : "mise"], {
+          : await exec("brew", ["install", isGh ? "gh" : "mise"], {
               env: proxyEnv,
               timeoutMs: 5 * 60 * 1000,
             });
@@ -441,7 +444,7 @@ export function formatDepsPlan(plan: DepsPlan): string {
   if (plan.conflictingManagers.length > 0) {
     lines.push("");
     lines.push(
-      `提示：检测到本机已安装 ${plan.conflictingManagers.join("、")}，kitport 不会改动它。如希望优先使用清单版本，之后可按 kp check 的提示调整 PATH。`,
+      `提示：本机已有 ${plan.conflictingManagers.join("、")}，kitport 不会改动它。装完后会检查实际用到的版本，和清单不同时会提醒你。`,
     );
   }
 

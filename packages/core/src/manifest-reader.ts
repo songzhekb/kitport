@@ -38,6 +38,15 @@ export function parseGitHubRef(ref: string): GitHubManifestRef | undefined {
   return { owner, repo, path: normalizedPath };
 }
 
+/** 用户直接粘贴了 GitHub 网址或 owner/repo 时，给出正确写法（kitport 只读默认分支，网址里的分支名去掉） */
+export function suggestGitHubRef(input: string): string | undefined {
+  const url = input.match(/^(?:https?:\/\/)?(?:www\.)?github\.com\/([^/\s?#]+)\/([^/\s?#]+?)(?:\.git)?(?:\/(?:blob|tree)\/[^/\s?#]+(?:\/([^\s?#]+))?)?\/?(?:[?#].*)?$/i);
+  const short = url ?? input.match(/^([A-Za-z0-9-]+)\/([A-Za-z0-9_-]+)$/);
+  if (!short) return undefined;
+  const ref = `github:${short[1]}/${short[2]}${short[3] ? `/${short[3]}` : ""}`;
+  return parseGitHubRef(ref) ? ref : undefined;
+}
+
 function formatGitHubSource(parsed: GitHubManifestRef): string {
   return `github:${parsed.owner}/${parsed.repo}/${parsed.path}`;
 }
@@ -99,9 +108,18 @@ export function createManifestReader(sys: Sys, options: CreateManifestReaderOpti
 
     const resolvedPath = from ? resolve(dirname(from), ref) : resolve(cwd, ref);
     if (!(await sys.exists(resolvedPath))) {
-      throw new Error(`文件不存在：${resolvedPath}`);
+      const suggestion = from ? undefined : suggestGitHubRef(ref);
+      throw new Error(
+        suggestion
+          ? `本机没有这个文件。如果是 GitHub 上的清单，请写成 ${suggestion}`
+          : `文件不存在：${resolvedPath}`,
+      );
     }
-    const text = await sys.readFile(resolvedPath);
-    return { text, source: resolvedPath };
+    try {
+      return { text: await sys.readFile(resolvedPath), source: resolvedPath };
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === "EISDIR") throw new Error("这是一个文件夹，请写清单文件的路径，如 team.kit.yaml");
+      throw e;
+    }
   };
 }

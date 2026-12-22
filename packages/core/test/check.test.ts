@@ -5,6 +5,7 @@ import {
   classifyExecutableOrigin,
   createFakeSys,
   formatCheckReport,
+  formatShadowedVersions,
   parseJavaVersion,
   parseZuluBuildVersion,
 } from "../src/index.ts";
@@ -104,7 +105,7 @@ describe("checkMachine + formatCheckReport", () => {
     );
   });
 
-  test("被 nvm 抢先时指出实际版本、来源与 PATH 修复提示", async () => {
+  test("node 由 nvm 管理、版本不同：只提醒，不算不一致，不建议卸载或调整 PATH", async () => {
     const sys = createFakeSys({
       platform: "windows",
       commands: async (cmd, args) => {
@@ -139,17 +140,25 @@ describe("checkMachine + formatCheckReport", () => {
       sys,
     );
 
-    expect(report.ok).toBe(false);
+    expect(report.ok).toBe(true);
     expect(report.runtimes[0]?.origin?.kind).toBe("nvm");
     expect(report.runtimes[0]?.miseHasDefault).toBe(true);
 
     const text = formatCheckReport(report);
-    expect(text).toContain("✗ 1 项和清单不一致");
-    expect(text).toContain("  node   要求 22.11.0，实际 24.22.1（nvm 装的）");
-    expect(text).toContain("  1. PATH 里 nvm 排在 kitport 前面，影响 node。");
-    expect(text).toContain("把 C:\\nvm4w\\nodejs 移到 PATH 后面，或卸载 nvm，然后打开新终端。");
-    // kitport 里已经有 22.11.0，不需要再补装
-    expect(text).not.toContain("补装");
+    expect(text).toBe(
+      [
+        "环境检查（清单：team.kit.yaml）",
+        "",
+        "⚠ 提醒：1 项由 nvm 管理，版本和清单不同",
+        "",
+        "  node   清单 22.11.0，实际 24.22.1",
+        "",
+        "  kitport 不会改动 nvm，你可以继续用现在的版本。",
+        "  想和清单一致时，用 nvm 切换：",
+        "    nvm install 22.11.0",
+        "    nvm use 22.11.0",
+      ].join("\n"),
+    );
   });
 
   test("命令不存在、多版本缺失次要版本时报告失败", async () => {
@@ -297,7 +306,7 @@ describe("checkMachine + formatCheckReport", () => {
 });
 
 describe("formatCheckReport 分组与合并修复步骤", () => {
-  test("同一管理器引起的 ✗ 和 ⚠ 合成一步；单独安装、找不到命令各成一步；界面不出现 mise", async () => {
+  test("nvm 管理的只提醒；单独安装、找不到命令各成一步；界面不出现 mise", async () => {
     const out: Record<string, [string, string]> = {
       node: ["v24.22.1\n", "C:\\nvm4w\\nodejs\\node.exe"],
       sf: ["@salesforce/cli/2.160.6 win32-x64 node-v24.22.1\n", "C:\\nvm4w\\nodejs\\sf.cmd"],
@@ -338,27 +347,28 @@ describe("formatCheckReport 分组与合并修复步骤", () => {
       [
         "环境检查（清单：team.kit.yaml）",
         "",
-        "✗ 4 项和清单不一致",
+        "✗ 3 项和清单不一致",
         "",
         "  zed      未安装",
-        "  node     要求 22.11.0，实际 24.22.1（nvm 装的）",
         "  python   要求 3.12，实际 3.11.9（单独安装）",
         "  go       当前终端找不到",
         "",
         "  怎么修：",
-        "  1. PATH 里 nvm 排在 kitport 前面，影响 node、sf。",
-        "     把 C:\\nvm4w\\nodejs 移到 PATH 后面，或卸载 nvm，然后打开新终端。",
-        "  2. python 用的是单独安装的 C:\\Python311\\python.exe。",
+        "  1. python 用的是单独安装的 C:\\Python311\\python.exe。",
         "     把 C:\\Python311 移到 PATH 后面，或卸载它，然后打开新终端。",
-        "  3. kitport 已装好 go，但当前终端找不到。请打开新终端再试；还不行就运行 kp apply team.kit.yaml。",
-        "  4. 运行 kp apply team.kit.yaml 补装 zed。",
+        "  2. kitport 已装好 go，但当前终端找不到。请打开新终端再试；还不行就运行 kp apply team.kit.yaml。",
+        "  3. 运行 kp apply team.kit.yaml 补装 zed。",
         "",
-        "⚠ 1 项版本正确，但不是 kitport 装的",
+        "⚠ 提醒：1 项由 nvm 管理，版本和清单不同",
         "",
-        "  sf   2.160.6（nvm 装的，上面第 1 步会一起解决）",
+        "  node   清单 22.11.0，实际 24.22.1",
         "",
-        "  现在可以正常使用。但团队以后升级版本时，它不会跟着更新。",
-        "  想交给 kitport 管理：卸载单独安装的那一份，再运行 kp apply team.kit.yaml。",
+        "  kitport 不会改动 nvm，你可以继续用现在的版本。",
+        "  想和清单一致时，用 nvm 切换：",
+        "    nvm install 22.11.0",
+        "    nvm use 22.11.0",
+        "",
+        "✓ 1 项正常：sf",
       ].join("\n"),
     );
     expect(text.toLowerCase()).not.toContain("mise");
@@ -397,8 +407,7 @@ describe("formatCheckReport 分组与合并修复步骤", () => {
       },
     );
     const text = formatCheckReport(report, { manifestRef: "team.kit.yaml" });
-    expect(text).toContain("  1. PATH 里 nvm 排在 kitport 前面，影响 node。");
-    expect(text).toContain("  2. 运行 kp apply team.kit.yaml 把 node 22.11.0、go 1.23 设为默认版本（kitport 已装好，但还没设为默认）。");
+    expect(text).toContain("  1. 运行 kp apply team.kit.yaml 把 go 1.23 设为默认版本（kitport 已装好，但还没设为默认）。");
     expect(text).not.toContain("当前终端找不到。请打开新终端");
   });
 
@@ -522,7 +531,7 @@ describe("判定不误报", () => {
       ["ruby", "missing-extra"],
       ["npm:prettier", "not-default"],
     ]);
-    expect(formatCheckReport(report)).toContain("补装 ruby 3.2。");
+    expect(formatCheckReport(report)).toContain("  1. 运行 kp apply <清单>，会一次完成：\n     · 把 rust 1.83、npm:prettier 3 设为默认版本（kitport 已装好，但还没设为默认）\n     · 补装 ruby 3.2");
   });
 
   test("Java：mise 支持的各发行版写法、Java 8、完整版本号都能匹配；发行版不同仍判为不一致", async () => {
@@ -543,6 +552,75 @@ describe("判定不误报", () => {
     for (const [wanted, installed, java, ok] of cases) {
       const report = await checkOne({ runtimes: { java: [wanted] } }, { java: [{ version: installed, installed: true, active: true }] }, () => java);
       expect({ wanted, actual: java.stderr, ok: report.ok }).toEqual({ wanted, actual: java.stderr, ok });
+    }
+  });
+});
+
+describe("PATH 修复建议", () => {
+  const SYSTEM = "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment\\Path";
+  const USER = "HKCU\\Environment\\Path";
+  const DIR = "C:\\Program Files\\nodejs";
+  const run = (registry: Record<string, string>, active = true) =>
+    checkMachine(
+      { sources: ["t.yaml"], packages: {}, runtimes: { node: { versions: ["22.11.0"], from: "t.yaml" } }, tools: {} },
+      createFakeSys({
+        platform: "windows",
+        env: { NODE_DIR: DIR },
+        registry,
+        commands: { "node -v": { stdout: "v24.22.1\n" }, "where node": { stdout: `${DIR}\\node.exe\r\n` } },
+      }),
+      { ...EMPTY_STATE, miseInstalled: true, miseTools: { node: [{ version: "22.11.0", installed: true, active }] } },
+    );
+
+  test("在系统 PATH 里：说明只调整用户 PATH 没有用；两边都有时两边都要改", async () => {
+    const system = formatCheckReport(await run({ [SYSTEM]: `C:\\Windows;${DIR}\\` }));
+    expect(system).toContain("C:\\Program Files\\nodejs 在系统 PATH 里，Windows 总是先用系统 PATH，只调整用户 PATH 没有用");
+    expect(system).toContain("从系统 PATH 里删掉这个目录（需要管理员权限）\n     按 Win 键");
+    const both = formatCheckReport(await run({ [SYSTEM]: "%NODE_DIR%", [USER]: DIR }));
+    expect(both).toContain("（需要管理员权限），再在用户 PATH 里把它移到最后");
+  });
+
+  test("只在用户 PATH 里：移到最后即可，不要求管理员权限", async () => {
+    const text = formatCheckReport(await run({ [SYSTEM]: "C:\\Windows", [USER]: `${DIR};C:\\x` }));
+    expect(text).toContain("把 C:\\Program Files\\nodejs 移到用户 PATH 的最后");
+    expect(text).not.toContain("管理员");
+  });
+
+  test("formatShadowedVersions：只报 kp apply 解决不了的；还没设为默认时不报", async () => {
+    const text = formatShadowedVersions(await run({ [SYSTEM]: DIR }))!;
+    expect(text).toContain("⚠ 1 项已装好，但实际用的还是电脑上原来的版本：");
+    expect(text).toContain("  node   要求 22.11.0，实际 24.22.1（单独安装）");
+    expect(text).toContain("  1. node 用的是单独安装的 C:\\Program Files\\nodejs\\node.exe。");
+    expect(text).not.toContain("kp apply");
+    expect(formatShadowedVersions(await run({ [SYSTEM]: DIR }, false))).toBeUndefined();
+  });
+
+  test("fnm、Volta、pyenv 也只提醒，给出各自的切换命令；工具不给命令", async () => {
+    const cases = [
+      ["macos", "node", "v24.0.0", "/Users/a/.nvm/versions/node/v24.0.0/bin/node", ["nvm install 22", "nvm alias default 22"]],
+      ["macos", "node", "v24.0.0", "/Users/a/.fnm/aliases/default/bin/node", ["fnm install 22", "fnm default 22"]],
+      ["macos", "node", "v24.0.0", "/Users/a/.volta/bin/node", ["volta install node@22"]],
+      ["macos", "python", "Python 3.11.9", "/Users/a/.pyenv/shims/python", ["pyenv install 22", "pyenv global 22"]],
+      ["macos", "sf", "@salesforce/cli/2.1.0", "/Users/a/.nvm/versions/node/v24.0.0/bin/sf", []],
+    ] as const;
+    for (const [platform, cmd, version, path, commands] of cases) {
+      const tool = cmd === "sf";
+      const report = await checkMachine(
+        {
+          sources: ["t.yaml"],
+          packages: {},
+          runtimes: tool ? {} : { [cmd]: { versions: ["22"], from: "t.yaml" } },
+          tools: tool ? { "npm:@salesforce/cli": { version: "22", from: "t.yaml" } } : {},
+        },
+        createFakeSys({
+          platform,
+          commands: (c) => ({ exitCode: 0, stdout: c === "which" ? `${path}\n` : `${version}\n`, stderr: "" }),
+        }),
+        { ...EMPTY_STATE, platform },
+      );
+      expect(report.ok).toBe(true);
+      const lines = formatCheckReport(report).split("\n");
+      expect(lines.filter((l) => l.startsWith("    ")).map((l) => l.trim())).toEqual([...commands]);
     }
   });
 });

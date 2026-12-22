@@ -200,6 +200,8 @@ export function formatApplyPlan(
 ): string {
   const lines: string[] = [];
   const dryRun = options.dryRun === true;
+  // 只有一份清单时来源都一样，不重复写
+  const srcOf = (from: string) => (plan.sources.length > 1 ? ` （来自 ${shortSource(from)}）` : "");
 
   lines.push(dryRun ? "安装计划（预览模式 --dry-run，不会改动本机）" : "安装计划");
   lines.push(`  系统：${platformLabel(plan.platform)}`);
@@ -225,13 +227,13 @@ export function formatApplyPlan(
     lines.push("");
     lines.push("软件：");
     for (const pkg of plan.packages) {
-      const src = `（来自 ${shortSource(pkg.from)}）`;
+      const src = srcOf(pkg.from);
       if (pkg.status === "installed") {
-        lines.push(`  ✓ ${pkg.id}  已安装  [${pkg.installer!.kind}: ${pkg.installer!.name}] ${src}`);
+        lines.push(`  ✓ ${pkg.id}  已安装  [${pkg.installer!.kind}: ${pkg.installer!.name}]${src}`);
       } else if (pkg.status === "install") {
-        lines.push(`  + ${pkg.id}  要安装  [${pkg.installer!.kind}: ${pkg.installer!.name}] ${src}`);
+        lines.push(`  + ${pkg.id}  要安装  [${pkg.installer!.kind}: ${pkg.installer!.name}]${src}`);
       } else {
-        lines.push(`  — ${pkg.id}  ${platformLabel(plan.platform)} 上不适用 ${src}`);
+        lines.push(`  — ${pkg.id}  ${platformLabel(plan.platform)} 上不适用${src}`);
       }
     }
   }
@@ -240,16 +242,16 @@ export function formatApplyPlan(
     lines.push("");
     lines.push("运行环境：");
     for (const rt of plan.runtimes) {
-      const src = `（来自 ${shortSource(rt.from)}）`;
+      const src = srcOf(rt.from);
       const wantedStr = rt.wanted.join(", ");
       if (rt.status === "installed") {
-        lines.push(`  ✓ ${rt.name} ${wantedStr}  已安装（本机：${rt.installed.join(", ")}） ${src}`);
+        lines.push(`  ✓ ${rt.name} ${wantedStr}  已安装（本机：${rt.installed.join(", ")}）${src}`);
       } else if (rt.status === "mismatch" && rt.defaultFix) {
-        lines.push(`  ↑ ${rt.name} ${wantedStr}  已安装，${defaultFixText(rt.defaultFix)} ${src}`);
+        lines.push(`  ↑ ${rt.name} ${wantedStr}  已安装，${defaultFixText(rt.defaultFix)}${src}`);
       } else if (rt.status === "mismatch") {
-        lines.push(`  ↑ ${rt.name} ${wantedStr}  版本不同（本机：${rt.installed.join(", ")}，缺少：${rt.missing.join(", ")}） ${src}`);
+        lines.push(`  ↑ ${rt.name} ${wantedStr}  版本不同（本机：${rt.installed.join(", ")}，缺少：${rt.missing.join(", ")}）${src}`);
       } else {
-        lines.push(`  + ${rt.name} ${wantedStr}  要安装 ${src}`);
+        lines.push(`  + ${rt.name} ${wantedStr}  要安装${src}`);
       }
     }
   }
@@ -258,15 +260,15 @@ export function formatApplyPlan(
     lines.push("");
     lines.push("命令行工具：");
     for (const t of plan.tools) {
-      const src = `（来自 ${shortSource(t.from)}）`;
+      const src = srcOf(t.from);
       if (t.status === "installed") {
-        lines.push(`  ✓ ${t.name}@${t.wanted}  已安装（本机：${t.installed.join(", ")}） ${src}`);
+        lines.push(`  ✓ ${t.name}@${t.wanted}  已安装（本机：${t.installed.join(", ")}）${src}`);
       } else if (t.status === "mismatch" && t.defaultFix) {
-        lines.push(`  ↑ ${t.name}@${t.wanted}  已安装，${defaultFixText(t.defaultFix)} ${src}`);
+        lines.push(`  ↑ ${t.name}@${t.wanted}  已安装，${defaultFixText(t.defaultFix)}${src}`);
       } else if (t.status === "mismatch") {
-        lines.push(`  ↑ ${t.name}@${t.wanted}  版本不同（本机：${t.installed.join(", ")}） ${src}`);
+        lines.push(`  ↑ ${t.name}@${t.wanted}  版本不同（本机：${t.installed.join(", ")}）${src}`);
       } else {
-        lines.push(`  + ${t.name}@${t.wanted}  要安装 ${src}`);
+        lines.push(`  + ${t.name}@${t.wanted}  要安装${src}`);
       }
     }
   }
@@ -294,6 +296,10 @@ export function formatApplyPlan(
     lines.push("汇总：清单为空，无需操作。");
   } else {
     lines.push(`汇总：${summaryParts.join("，")}。`);
+  }
+
+  if (plan.packages.some((p) => p.status === "install" && p.installer?.kind === "winget")) {
+    lines.push("提示：安装软件时，Windows 可能会多次弹出管理员授权窗口。拒绝时，那一项会记为失败，其他项照常安装。");
   }
 
   if (dryRun) {

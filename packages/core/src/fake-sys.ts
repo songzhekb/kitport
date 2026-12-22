@@ -216,6 +216,10 @@ export function createFakeSys(options: FakeSysOptions = {}): FakeSys {
     httpCalls,
     env,
     exec,
+    execInteractive: async (command, args = [], opts = {}) => {
+      const res = await exec(command, args, opts);
+      return res.exitCode;
+    },
     readFile,
     writeFile,
     removeFile,

@@ -112,6 +112,8 @@ export interface Sys {
   env(name: string): string | undefined;
   /** 运行外部命令；命令不存在或超时不会抛异常，而是通过结果字段标明 */
   exec(command: string, args?: string[], options?: ExecOptions): Promise<ExecResult>;
+  /** 在当前终端里运行命令，用户可以直接操作（如 gh auth login）；返回退出码，命令不存在时为 -1 */
+  execInteractive(command: string, args?: string[], options?: Pick<ExecOptions, "cwd" | "env">): Promise<number>;
   readFile(path: string): Promise<string>;
   /** 写入文本文件，父目录不存在时自动创建 */
   writeFile(path: string, content: string): Promise<void>;
@@ -327,6 +329,20 @@ export function createRealSys(): Sys {
     tempDir: temp,
     env,
     exec,
+    execInteractive: async (command, args = [], options = {}) => {
+      try {
+        const proc = Bun.spawn([command, ...args], {
+          cwd: options.cwd,
+          env: { ...process.env, ...options.env },
+          stdin: "inherit",
+          stdout: "inherit",
+          stderr: "inherit",
+        });
+        return await proc.exited;
+      } catch {
+        return -1;
+      }
+    },
     readFile: (path) => readFile(path, "utf8"),
     writeFile: async (path, content) => {
       await mkdir(dirname(path), { recursive: true });

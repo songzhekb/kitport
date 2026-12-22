@@ -1,6 +1,6 @@
 # 现有功能对照（对照 new-user.md）
 
-> 更新：2026-12-22（M1 第 1～7 项第一部分，加上 `chore/m1-review-2`、`chore/m1-review-3` 的整体 review）。
+> 更新：2026-12-22（M1 第 1～7 项第一部分，加上 `chore/m1-review-2`、`chore/m1-review-3` 的整体 review；v0.0.1 已发布并在另一台 Windows 上实测）。
 > 用途：对照 [new-user.md](new-user.md) 的设计，逐节说明**现在实际做到了什么**、**还差什么**。设计本身以 new-user.md 为准，本文只记录实现状态。
 >
 > 图例：✅ 已实现　🟡 部分实现　⬜ 还没做　🔍 已实现但还没在真机上验证
@@ -14,12 +14,12 @@
 | 命令 | 作用 | 会不会改动电脑 |
 |---|---|---|
 | `kp apply <地址> --dry-run` | 读清单、扫描本机，列出要装什么 | 不会 |
-| `kp apply <地址>` | 准备依赖（gh、mise、PATH）并按清单安装；只确认一次（`--yes` 跳过确认） | 会，确认后才改 |
-| `kp check <地址>` | 检查本机**实际用到的**版本是否和清单一致，并给出修复步骤 | 不会 |
+| `kp apply [地址]` | 准备依赖（gh、mise、PATH）并按清单安装；只确认一次（`--yes` 跳过确认） | 会，确认后才改 |
+| `kp check [地址]` | 检查本机**实际用到的**版本是否和清单一致，并给出修复步骤 | 不会 |
 | `kp self-update` | 升级到最新发布的 kp（新版本要换运行时时提示重新运行安装命令） | 只替换 `~/.kitport/lib/kp.js` |
 | `kp init` / `kp sync` | 显示「还在开发中」，指向上面两个命令（退出码 1） | 不会 |
 
-`<地址>` 是本地清单路径，或 `github:<owner>/<repo>[/<路径>]`。清单格式见 [manifest.md](../manifest.md)：`extends` 多层继承、`packages`（winget / brew / cask）、`runtimes`（可写多个并存版本）、`tools`（`npm:pnpm` 这类全局命令行工具）。
+`[地址]` 是本地清单路径，或 `github:<owner>/<repo>[/<路径>]`；不写时使用上次的地址（记在 `~/.kitport/state.json`）。清单格式见 [manifest.md](../manifest.md)：`extends` 多层继承、`packages`（winget / brew / cask）、`runtimes`（可写多个并存版本）、`tools`（`npm:pnpm` 这类全局命令行工具）。
 
 ## 0. 设计规矩
 
@@ -37,10 +37,10 @@
 
 | 步骤 | 状态 | 现在的实现 / 差距 |
 |---|---|---|
-| ① 安装 kp（`irm … \| iex`、`curl … \| sh`） | 🟡🔍 | 脚本和 `kp self-update` 已写好并用本地模拟的发布文件实测（见 [install.md](../install.md)）：装到 `~/.kitport`，下载官方签名的 Bun 和 kp.js 并校验 SHA256，加进用户 PATH，Windows 上当前终端立即可用。**还差**：发布流程已写好，但还没开启 Pages、配置域名和发布第一个版本（第 9 项）；结束页现在显示 `kp apply` / `kp check`，等 M2 做好再改成 `kp init` / `kp sync` |
+| ① 安装 kp（`irm … \| iex`、`curl … \| sh`） | 🟡🔍 | 脚本和 `kp self-update` 已写好并用本地模拟的发布文件实测（见 [install.md](../install.md)）：装到 `~/.kitport`，下载官方签名的 Bun 和 kp.js 并校验 SHA256，加进用户 PATH，Windows 上当前终端立即可用。已发布 v0.0.1，线上命令在另一台 Windows 上实测通过。**还差**：结束页现在显示 `kp apply` / `kp check`，等 M2 做好再改成 `kp init` / `kp sync` |
 | 2-0 检查 GitHub | ✅ | 见设计规矩 5。另外：读取环境变量 `HTTPS_PROXY` / `ALL_PROXY` 和 Windows 系统代理（注册表），PAC 只提示；socks 代理不支持时给出一行说明 |
 | 2-1 开场说明 | ⬜ | M2 |
-| 2-2 登录 GitHub | 🟡 | 新电脑运行 `kp apply github:…` 时：确认后用 winget / brew 装好 gh，然后**停下**，提示打开新终端、运行 `gh auth login`、再重新运行。kp 自己不调用 `gh auth login`，也还没有用途说明 |
+| 2-2 登录 GitHub | 🟡🔍 | 新电脑运行 `kp apply github:…` 时：确认后用 winget / brew 装好 gh，刷新 PATH，直接在当前终端运行 `gh auth login`（先说明用途，以及 kitport 不读取密码和令牌），登录后接着读清单。不能交互或登录没完成时，说明怎么手动登录。**缺**：权限范围的说明 |
 | 2-3 扫描 | 🟡 | 扫描**只用于和清单对比**：Windows 读 `winget export`，macOS 读 `brew info --json`，运行环境和工具读 `mise ls --json`。扫描失败时在计划页顶部警告，不会当成「都没装」。过滤名单（`catalog/filters.yaml`，隐藏运行库、驱动等）已经写好并有测试，但还没接到任何命令上。注册表补充名称和版本 ⬜ |
 | 2-4 选择软件 | ⬜ | M2。软件分类数据 ⬜ |
 | 2-5 运行环境 | ⬜ | M2（记录本机版本）。但 `kp check` 已经能识别本机版本的来源：nvm、fnm、Volta、pyenv、Homebrew、Microsoft Store、单独安装 |
@@ -75,7 +75,7 @@
 | 仓库名被占用 / 仓库是公开的 | ⬜ | M2 |
 | Windows 上没有 winget | ✅ | 需要 winget 时停止，提示从 Microsoft Store 安装「应用安装程序」。只用到 mise 的本地清单不会被拦 |
 | 用户拒绝管理员授权 | ⬜ | 「只授权一次」还没做；现在每个 winget 安装各自可能弹授权，拒绝的那一项记为失败 |
-| 已装了不同版本的运行环境 | ✅ | 不卸载；mise 安装清单版本并设为全局默认，原有版本保留。`kp check` 会指出 PATH 里谁排在前面（如 nvm），给出怎么挪 |
+| 已装了不同版本的运行环境 | ✅ | 不卸载；mise 安装清单版本并设为全局默认，原有版本保留。nvm 等版本管理器管理的只提醒 |
 
 ## 6. 问题清单（new-user.md 第 6 节）的落实情况
 
@@ -93,7 +93,7 @@
 | 14 | 全局命令行工具 | ✅ | 清单 `tools` 段，如 `npm:@salesforce/cli` |
 | 19 | 管理员是另一个账号 | ⬜ | 和「只授权一次」一起做 |
 | 20 | Mac 上已有同名应用 | ⬜ | 同上；Mac 暂时搁置 |
-| 23 | PATH 顺序导致实际用的不是清单版本 | ✅ | `kp check` 检查**实际执行到的** `node -v` 等，并说明来源和修复步骤；`kp apply` 也会发现「kitport 装好了但没设为默认版本」 |
+| 23 | PATH 顺序导致实际用的不是清单版本 | ✅ | `kp check` 检查**实际执行到的** `node -v` 等。由 nvm、fnm、Volta、pyenv 管理的：**只提醒**，不算不一致（退出码 0），不建议卸载或调整 PATH，只给出用它们切换版本的命令。单独安装的：算不一致，修复步骤区分目录在系统 PATH 还是用户 PATH（Windows 总是先用系统 PATH）。`kp apply` 结束前也会检查 |
 | 28 | 清单格式升级 | 🟡 | 清单必须写 `schema_version: 1`；以后的升级读旧格式还没做 |
 
 ## 7. 设计之外、已经做了的
@@ -124,27 +124,46 @@
 `kp check ./team.kit.yaml`：
 
 ```
-✗ 2 项和清单不一致
+✗ 1 项和清单不一致
 
-  node   要求 22.11.0，实际 24.22.1（nvm 装的）
   java   缺少 zulu-17（zulu-21 正常）
 
   怎么修：
-  1. PATH 里 nvm 排在 kitport 前面，影响 node、sf。
-     把 C:\nvm4w\nodejs 移到 PATH 后面，或卸载 nvm，然后打开新终端。
-  2. 运行 kp apply ./team.kit.yaml 把 node 22.11.0、java zulu-21、sf 2 设为默认版本（kitport 已装好，但还没设为默认）。
-  3. 运行 kp apply ./team.kit.yaml 补装 java zulu-17。
+  1. 运行 kp apply ./team.kit.yaml，会一次完成：
+     · 把 java zulu-21 设为默认版本（kitport 已装好，但还没设为默认）
+     · 补装 java zulu-17
 
-⚠ 2 项版本正确，但不是 kitport 装的
+⚠ 提醒：1 项由 nvm 管理，版本和清单不同
+
+  node   清单 22.11.0，实际 24.22.1
+
+  kitport 不会改动 nvm，你可以继续用现在的版本。
+  想和清单一致时，用 nvm 切换：
+    nvm install 22.11.0
+    nvm use 22.11.0
+
+⚠ 1 项版本正确，但不是 kitport 装的
   python   3.12.10（单独安装）
-  sf       2.160.6（nvm 装的，上面第 1 步会一起解决）
 
-✓ 3 项正常：git、bun、zed
+✓ 4 项正常：git、bun、zed、sf
 — 1 项不适用于 Windows：mac-only
 ```
 
+## 体验评估（2026-12-22，按真机测试和实际输出整理）
+
+| 问题 | 处理 |
+|---|---|
+| `kp apply github:…` 装完 gh 后停下，要自己开新终端、登录、再重新运行 | ✅ 在当前终端登录，接着往下走 |
+| 每次都要重新输入清单地址 | ✅ 记住上次的地址 |
+| 没有清单的人装完 kp 后不知道下一步做什么 | ✅ 安装结束页、`kp help` 和缺少地址的报错都附上清单示例链接（`kp init` 做好后替换） |
+| 安装一项时没有任何进度 | ✅ 每秒更新已用时间。下载进度还没做 |
+| 可能弹出管理员授权，事先没有说明 | ✅ 计划页提前说明。「只授权一次」还没做（3-3） |
+| 只有一份清单时每行仍写「来自 …」 | ✅ 有 extends 时才显示 |
+| 没有写怎么卸载 kitport | ✅ 见 [install.md](../install.md#卸载) |
+
 ## 还没在真机上验证的
 
-- 真正执行安装：winget 装软件和 gh / mise、mise 装运行环境、写入用户 PATH。这些都只用测试替身验证过，要在另一台 Windows 上从零跑一次（M1 第 10 项）。
+- 已验证（另一台 Windows，v0.0.1）：线上命令安装 kp、winget 装软件和 mise、装完 mise 后接着装 node 和 pnpm、写入用户 PATH、重复运行不重复安装。
+- 还没验证：自动装 gh、在当前终端登录并读取 GitHub 上的清单；`kp self-update` 真正升级。
 - macOS 的全部流程（Homebrew 安装、brew 软件安装、zsh 配置），暂时没有 Mac。
 - 公司证书环境。
