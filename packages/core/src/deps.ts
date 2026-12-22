@@ -2,7 +2,7 @@
 // 改动前先备份原 PATH / 配置文件，所有系统操作均通过 Sys 接口完成。
 import { backupStamp, detectConflictingManagers, failureReason, joinFor, wingetInstall, wingetInstallOk } from "./common.ts";
 import { proxyEnvFor } from "./network.ts";
-import { createProgressParser, InstallProgress } from "./progress.ts";
+import { createProgressParser, InstallProgress, type ProgressSink } from "./progress.ts";
 import type { ExecResult, Platform, Sys, UserEnvKind } from "./sys.ts";
 
 export const WINDOWS_USER_ENV_KEY = "HKCU\\Environment";
@@ -311,7 +311,7 @@ function errorText(e: unknown): string {
 export interface ExecuteDepsOptions {
   proxyUrl?: string;
   /** 和后面的安装共用一个进度，编号和百分比才是连续的；不传时不显示 */
-  progress?: InstallProgress;
+  progress?: ProgressSink;
   now?: Date;
 }
 

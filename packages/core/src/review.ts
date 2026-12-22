@@ -7,9 +7,14 @@ import type { ResolvedManifest } from "./manifest.ts";
 
 const DEP_NAMES: Record<string, string> = { "install-brew": "Homebrew", "install-gh": "gh", "install-mise": "mise" };
 
+/** 要先装的准备工作 */
+export function depNames(deps: DepsPlan): string[] {
+  return deps.actions.flatMap((a) => DEP_NAMES[a.kind] ?? []);
+}
+
 /** 要安装的全部名称（含准备工作），用于跳过一部分后说明还会装什么 */
 export function reviewNames(plan: ApplyPlan, deps: DepsPlan): string[] {
-  return [...deps.actions.flatMap((a) => DEP_NAMES[a.kind] ?? []), ...listInstallSteps(plan).map((s) => s.name)];
+  return [...depNames(deps), ...listInstallSteps(plan).map((s) => s.name)];
 }
 
 function versionNote(item: { installed: string[]; defaultFix?: DefaultFix }): string {
@@ -17,43 +22,40 @@ function versionNote(item: { installed: string[]; defaultFix?: DefaultFix }): st
   return item.installed.length > 0 ? `（本机已有 ${item.installed.join("、")}，会保留）` : "";
 }
 
-function describeStep(step: InstallStep, plan: ApplyPlan): string {
+/** 名称和补充说明（版本、来源等） */
+function describeStep(step: InstallStep, plan: ApplyPlan): { name: string; detail: string } {
   const from = (source: string) => (plan.sources.length > 1 ? `（来自 ${shortSource(source)}）` : "");
   if (step.kind === "package") {
     const p = plan.packages.find((x) => x.id === step.name)!;
-    return `${p.id}（${p.installer!.name}）${from(p.from)}`;
+    return { name: p.id, detail: `${p.installer!.name}${from(p.from)}` };
   }
   if (step.kind === "runtime") {
     const r = plan.runtimes.find((x) => x.name === step.name)!;
     const versions = r.wanted.length > 1 ? `${r.wanted.join("、")}（默认用 ${r.wanted[0]}）` : r.wanted[0];
-    return `${r.name} ${versions}${versionNote(r)}${from(r.from)}`;
+    return { name: r.name, detail: `${versions}${versionNote(r)}${from(r.from)}` };
   }
   const t = plan.tools.find((x) => x.name === step.name)!;
-  return `${t.name} ${t.wanted}${versionNote(t)}${from(t.from)}`;
+  return { name: t.name, detail: `${t.wanted}${versionNote(t)}${from(t.from)}` };
 }
 
 /** 哪些版本管理器管哪个运行环境：只在这次要装它时才提示 */
 const MANAGED_RUNTIME: Record<string, string> = { pyenv: "python" };
 
-/** 审阅清单。编号与 listInstallSteps 的顺序一致，从 1 开始 */
-export function formatReview(plan: ApplyPlan, deps: DepsPlan, options: { dryRun?: boolean } = {}): string {
-  const steps = listInstallSteps(plan);
-  const blocks: string[][] = [[`${options.dryRun ? "预览，不会改动本机。" : ""}清单：${plan.sources.map(shortSource).join(" → ")}`]];
+const sourceLine = (plan: ApplyPlan) => `清单：${plan.sources.map(shortSource).join(" → ")}`;
 
-  if (plan.warnings.length > 0) {
-    blocks.push([...plan.warnings.map((w) => `⚠ ${w}`), "以下结果可能不准确：已经装好的也可能显示为要安装。"]);
-  }
-
-  const installs = deps.actions.filter((a) => a.kind.startsWith("install-"));
-  if (installs.length > 0) blocks.push(["先安装需要用到的：", ...installs.map((a) => `· ${a.label}（${a.detail}）`)]);
-
-  const section = (title: string, kinds: InstallStep["kind"][]) => {
-    const rows = steps.flatMap((s, i) => (kinds.includes(s.kind) ? [`${i + 1}. ${describeStep(s, plan)}`] : []));
-    if (rows.length > 0) blocks.push([title, ...rows]);
+function groupTitles(plan: ApplyPlan, steps: InstallStep[]): { dev: string; packages: string } {
+  return {
+    dev: steps.some((s) => s.kind === "package") ? "开发工具" : "要安装",
+    packages: plan.platform === "windows" ? "软件（较慢；可能会弹出管理员授权窗口，请选「是」）" : "软件（较慢）",
   };
-  section(steps.some((s) => s.kind === "package") ? "开发工具：" : "要安装：", ["runtime", "tool"]);
-  section(plan.platform === "windows" ? "软件（较慢；可能会弹出管理员授权窗口，请选「是」）：" : "软件（较慢）：", ["package"]);
+}
 
+const scanWarnings = (plan: ApplyPlan) =>
+  plan.warnings.length > 0 ? [...plan.warnings.map((w) => `⚠ ${w}`), "以下结果可能不准确：已经装好的也可能显示为要安装。"] : [];
+
+/** 会改动什么、有什么要留意 */
+function changeNotes(plan: ApplyPlan, deps: DepsPlan): string[] {
+  const steps = listInstallSteps(plan);
   const notes: string[] = [];
   if (deps.actions.some((a) => !a.kind.startsWith("install-"))) {
     notes.push(plan.platform === "windows" ? "会修改用户 PATH" : "会修改 ~/.zshrc");
@@ -63,11 +65,69 @@ export function formatReview(plan: ApplyPlan, deps: DepsPlan, options: { dryRun?
     if (steps.some((s) => s.name === runtime)) notes.push(`本机的 ${runtime} 由 ${manager} 管理，kitport 不会改动它，装好后可能仍会用 ${manager} 的版本`);
   }
   if (plan.needWinget) notes.push("⚠ 本机未检测到 winget，软件会安装失败。请先从 Microsoft Store 安装「应用安装程序」");
-  if (notes.length > 0) blocks.push(notes);
+  return notes;
+}
+
+function unsupportedNote(plan: ApplyPlan): string[] {
+  const unsupported = plan.packages.filter((p) => p.status === "unsupported").map((p) => p.id);
+  return unsupported.length > 0 ? [`不适用于 ${platformLabel(plan.platform)}，跳过：${unsupported.join("、")}`] : [];
+}
+
+/** 勾选列表里的一行 */
+export interface ReviewRow {
+  step: InstallStep;
+  name: string;
+  detail: string;
+  group: string;
+}
+
+/** 勾选列表的内容，顺序与 listInstallSteps 一致 */
+export function reviewRows(plan: ApplyPlan): { source: string; rows: ReviewRow[] } {
+  const steps = listInstallSteps(plan);
+  const titles = groupTitles(plan, steps);
+  const rows = steps.map((step) => {
+    const { name, detail } = describeStep(step, plan);
+    // npm:pnpm 只显示 pnpm
+    return { step, name: name.replace(/^[^:]+:/, ""), detail, group: step.kind === "package" ? titles.packages : titles.dev };
+  });
+  return { source: sourceLine(plan), rows };
+}
+
+/** 勾选列表下面的说明，一条一行；要留意的以 ⚠ 开头 */
+export function reviewNotes(plan: ApplyPlan, deps: DepsPlan): string[] {
+  const first = depNames(deps);
+  return [
+    ...scanWarnings(plan),
+    ...(first.length > 0 ? [`会先安装需要用到的 ${first.join("、")}`] : []),
+    ...changeNotes(plan, deps),
+    ...unsupportedNote(plan),
+  ];
+}
+
+/** 审阅清单。编号与 listInstallSteps 的顺序一致，从 1 开始 */
+export function formatReview(plan: ApplyPlan, deps: DepsPlan, options: { dryRun?: boolean } = {}): string {
+  const steps = listInstallSteps(plan);
+  const blocks: string[][] = [[`${options.dryRun ? "预览，不会改动本机。" : ""}${sourceLine(plan)}`], scanWarnings(plan)];
+
+  const installs = deps.actions.filter((a) => a.kind.startsWith("install-"));
+  if (installs.length > 0) blocks.push(["先安装需要用到的：", ...installs.map((a) => `· ${a.label}（${a.detail}）`)]);
+
+  const label = (s: InstallStep) => {
+    const { name, detail } = describeStep(s, plan);
+    if (s.kind !== "package") return `${name} ${detail}`;
+    const { installer } = plan.packages.find((p) => p.id === s.name)!;
+    return `${name}（${installer!.name}）${detail.slice(installer!.name.length)}`;
+  };
+  const titles = groupTitles(plan, steps);
+  const section = (title: string, kinds: InstallStep["kind"][]) => {
+    const rows = steps.flatMap((s, i) => (kinds.includes(s.kind) ? [`${i + 1}. ${label(s)}`] : []));
+    if (rows.length > 0) blocks.push([`${title}：`, ...rows]);
+  };
+  section(titles.dev, ["runtime", "tool"]);
+  section(titles.packages, ["package"]);
 
   // 已经装好的不列出来：不需要用户做什么
-  const unsupported = plan.packages.filter((p) => p.status === "unsupported").map((p) => p.id);
-  if (unsupported.length > 0) blocks.push([`不适用于 ${platformLabel(plan.platform)}，跳过：${unsupported.join("、")}`]);
+  blocks.push(changeNotes(plan, deps), unsupportedNote(plan));
   if (options.dryRun && steps.length + deps.actions.length === 0) blocks.push(["没有需要安装的内容。"]);
   return blocks.flat().join("\n");
 }

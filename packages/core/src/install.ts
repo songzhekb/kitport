@@ -8,7 +8,7 @@
 import type { ApplyPlan } from "./apply.ts";
 import { backupStamp, failureReason, joinFor, platformLabel, shortSource, wingetInstall, wingetInstallOk } from "./common.ts";
 import { proxyEnvFor } from "./network.ts";
-import { createProgressParser, InstallProgress } from "./progress.ts";
+import { createProgressParser, InstallProgress, type ProgressSink } from "./progress.ts";
 import type { InstalledRecord } from "./state.ts";
 import type { Sys } from "./sys.ts";
 
@@ -44,7 +44,7 @@ export interface InstallResult {
 export interface ExecuteInstallOptions {
   proxyUrl?: string;
   /** 和前面的准备工作共用一个进度，编号和百分比才是连续的；不传时不显示 */
-  progress?: InstallProgress;
+  progress?: ProgressSink;
   /** 备份目录，默认 ~/.kitport/backups */
   backupDir?: string;
   now?: Date;
@@ -81,6 +81,11 @@ export function listInstallSteps(plan: ApplyPlan): InstallStep[] {
     }
   }
   return steps;
+}
+
+/** 进度里显示的名称 */
+export function stepLabel(step: InstallStep): string {
+  return step.kind === "package" ? step.name : `${step.name} ${step.detail}`;
 }
 
 /** 备份 mise 全局配置，返回备份路径；原来没有全局配置时不需要备份 */
@@ -128,7 +133,7 @@ export async function executeInstallPlan(
   for (const step of steps) {
     const onWindows = step.kind === "package" && plan.platform === "windows";
     progress.begin(
-      step.kind === "package" ? step.name : `${step.name} ${step.detail}`,
+      stepLabel(step),
       onWindows ? "如果弹出管理员授权窗口，请选「是」" : undefined,
     );
     const parse = createProgressParser(step.kind === "runtime" ? step.detail.split(", ").length : 1);

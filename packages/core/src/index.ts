@@ -34,11 +34,11 @@ export type {
 
 export { addInstalled, readInstalled, readLastManifest, readUpdateCheck, removeInstalled, saveLastManifest, saveUpdateCheck } from "./state.ts";
 export type { InstalledKind, InstalledRecord, UpdateCheck } from "./state.ts";
-export { formatReview, reviewPrompt, parseNumbers, parseReviewAnswer, reviewNames, withoutSteps } from "./review.ts";
-export type { ReviewAnswer } from "./review.ts";
+export { depNames, formatReview, reviewNotes, reviewPrompt, reviewRows, parseNumbers, parseReviewAnswer, reviewNames, withoutSteps } from "./review.ts";
+export type { ReviewAnswer, ReviewRow } from "./review.ts";
 export { createProgressParser, InstallProgress } from "./progress.ts";
-export type { ProgressOutput } from "./progress.ts";
-export { describeResetPick, executeReset, formatResetPlan, formatResetResult, planReset, resetChoices } from "./reset.ts";
+export type { ProgressOutput, ProgressSink } from "./progress.ts";
+export { describeResetPick, executeReset, formatResetPlan, formatResetResult, inResetOrder, planReset, resetChoices } from "./reset.ts";
 export type { ResetChoice, ResetItem, ResetResult } from "./reset.ts";
 export { proxyEnvFor } from "./network.ts";
 
@@ -109,6 +109,7 @@ export {
   installedRecords,
   listInstallSteps,
   miseGlobalConfigPath,
+  stepLabel,
 } from "./install.ts";
 export type { ExecuteInstallOptions, InstallResult, InstallStep, InstallStepKind, InstallStepResult } from "./install.ts";
 

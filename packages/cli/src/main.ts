@@ -7,6 +7,7 @@ import {
   checkMachine,
   createManifestReader,
   countInstallActions,
+  depNames,
   createRealSys,
   detectDepsState,
   detectProxy,
@@ -14,6 +15,7 @@ import {
   executeInstallPlan,
   describeResetPick,
   executeReset,
+  inResetOrder,
   formatCheckReport,
   formatDepsProblems,
   formatError,
@@ -42,7 +44,9 @@ import {
   removeInstalled,
   rescanMise,
   reviewNames,
+  reviewNotes,
   reviewPrompt,
+  reviewRows,
   saveLastManifest,
   scanMachine,
   suggestGitHubRef,
@@ -54,17 +58,25 @@ import {
   locateInstall,
   readUpdateCheck,
   saveUpdateCheck,
+  type DepsPlan,
+  type InstallStep,
   type InstallStepResult,
   type ResetChoice,
   type ResetItem,
+  type ResetResult,
   type CheckReport,
   type GitHubCheckResult,
   type MachineState,
   type ManifestReader,
+  type ProgressSink,
   type ResolvedManifest,
   type Sys,
   VERSION,
 } from "@kitport/core";
+import { pickReset, showResetProgress } from "./reset-view.ts";
+import { pickInstall, showInstallProgress, type InstallProgressView } from "./apply-view.ts";
+import { createScreen, paint, type Screen } from "./screen.ts";
+import { startSpinner } from "./views.ts";
 
 const MANIFEST_GUIDE = "https://github.com/songzhekb/kitport/blob/main/docs/manifest.md";
 
@@ -88,6 +100,8 @@ export interface CliIO {
   isInteractive?: () => boolean;
   /** 在同一行更新的状态（如已用时间）；undefined 表示清除。未提供时不显示 */
   status?: (text: string | undefined) => void;
+  /** 可以重画的画面（勾选、进度动画）；未提供时用纯文字 */
+  screen?: Screen;
 }
 
 async function defaultAsk(prompt: string): Promise<string> {
@@ -99,13 +113,19 @@ async function defaultAsk(prompt: string): Promise<string> {
   }
 }
 
+const colored = (stream: NodeJS.WriteStream) => stream.isTTY && process.env.TERM !== "dumb" && !process.env.NO_COLOR;
+
 const defaultIO: CliIO = {
-  out: (text) => console.log(text),
-  err: (text) => console.error(text),
+  out: (text) => console.log(colored(process.stdout) ? paint(text) : text),
+  err: (text) => console.error(colored(process.stderr) ? paint(text) : text),
   ask: defaultAsk,
   isInteractive: () => process.stdin.isTTY === true,
   // 只在终端里显示；输出到文件时会留下一堆控制符
   status: process.stderr.isTTY ? (text) => process.stderr.write(`\r\x1b[2K${text ?? ""}`) : undefined,
+  screen:
+    process.stdout.isTTY && process.env.TERM !== "dumb"
+      ? createScreen(process.stdin, process.stdout, Boolean(process.env.NO_COLOR))
+      : undefined,
 };
 
 /** 没写地址时用上次的清单；都没有时说明怎么写 */
@@ -209,7 +229,9 @@ async function loadManifestForCli(
     return baseReader(ref, from);
   };
 
-  const loaded = await loadManifest(target, reader);
+  // 从 GitHub 读取可能要等几秒
+  const load = () => loadManifest(target, reader);
+  const loaded = io.screen ? await withBusy(io, "正在读取清单…", load) : await load();
   if (memo.failure) {
     io.err(formatGitHubCheckResult(memo.failure, retryCommand));
     return {};
@@ -224,12 +246,31 @@ async function loadManifestForCli(
 
 /** 运行较慢的检查时说明在做什么；能在同一行更新时，做完就清掉 */
 async function withBusy<T>(io: CliIO, text: string, run: () => Promise<T>): Promise<T> {
-  if (io.status) io.status(text);
-  else io.err(text);
+  const spinner = io.screen && startSpinner(io.screen, text);
+  if (!spinner) (io.status ?? io.err)(text);
   try {
     return await run();
   } finally {
-    io.status?.(undefined);
+    if (spinner) spinner.stop();
+    else io.status?.(undefined);
+  }
+}
+
+/** 显示安装进度；有画面时每项一行原地更新，否则用文字。run 结束后画面停在最后的结果 */
+async function withInstallProgress<T>(
+  depsPlan: DepsPlan,
+  steps: InstallStep[],
+  io: CliIO,
+  run: (progress: ProgressSink) => Promise<T>,
+): Promise<T> {
+  const total = countInstallActions(depsPlan) + steps.length;
+  // 只改 PATH 时没有要显示的项
+  if (!io.screen || total === 0) return run(new InstallProgress(total, { line: io.err, status: io.status }));
+  const view: InstallProgressView = showInstallProgress(depNames(depsPlan), steps, io.screen);
+  try {
+    return await run(view);
+  } finally {
+    view.finish();
   }
 }
 
@@ -292,8 +333,7 @@ async function setUpGitHubAccess(ref: string, yes: boolean, memo: NetCheckMemo, 
         return 0;
       }
     }
-    const progress = new InstallProgress(countInstallActions(plan), { line: io.err, status: io.status });
-    const result = await executeDepsPlan(plan, sys, { proxyUrl: memo.proxyUrl, progress });
+    const result = await withInstallProgress(plan, [], io, (progress) => executeDepsPlan(plan, sys, { proxyUrl: memo.proxyUrl, progress }));
     if (!result.ok) return 1;
     if (result.results.some((r) => r.action.kind === "install-gh" && r.fresh)) await addInstalled(sys, [{ kind: "gh" }]);
     // winget 改的是注册表里的 PATH，刷新后当前进程才能找到刚装好的 gh
@@ -415,7 +455,34 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
     return 1;
   }
 
-  io.out(formatReview(plan, depsPlan));
+  const { screen } = io;
+  const planned = listInstallSteps(plan);
+  // 有画面时，勾选页和进度里会列出要装的内容，不重复输出
+  const canPick = screen !== undefined && !yes && planned.length > 0 && io.isInteractive?.() !== false;
+  if (canPick) {
+    const review = reviewRows(plan);
+    const skipped = await pickInstall(
+      {
+        ...review,
+        notes: (skip) => {
+          const next = makePlans(withoutSteps(manifest, skip));
+          return reviewNotes(next.plan, next.depsPlan).map((text) => ({ text, warn: text.startsWith("⚠") }));
+        },
+      },
+      screen,
+    );
+    if (!skipped) {
+      io.out(CANCELLED);
+      return 0;
+    }
+    if (skipped.length > 0) {
+      manifest = withoutSteps(manifest, skipped);
+      ({ plan, depsPlan } = makePlans(manifest));
+    }
+  } else if (screen && yes && planned.length > 0) {
+    const notes = reviewNotes(plan, depsPlan);
+    if (notes.length > 0) io.out(notes.join("\n"));
+  } else io.out(formatReview(plan, depsPlan));
   if (depsPlan.actions.length === 0 && listInstallSteps(plan).length === 0) {
     const report = await checkActualVersions(manifest, machine, deps.miseShimsDir, sys, io);
     const shadowed = report && formatShadowedVersions(report);
@@ -426,7 +493,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
     return 0;
   }
 
-  if (!yes) {
+  if (!yes && !canPick) {
     if (!canAsk(retryCommand, io)) return 1;
     const steps = listInstallSteps(plan);
     if (steps.length === 0) {
@@ -458,33 +525,40 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
   // 只有需要从网上下载东西时才检查 GitHub 连通性（纯修改本地 PATH 不需要联网）
   const steps = listInstallSteps(plan);
   const total = countInstallActions(depsPlan) + steps.length;
-  if (total > 0 && !(await ensureGitHubReachable(sys, memo, sys.platform === "macos"))) {
+  const checkNetwork = () => ensureGitHubReachable(sys, memo, sys.platform === "macos");
+  if (total > 0 && !(await (screen ? withBusy(io, "正在检查网络…", checkNetwork) : checkNetwork()))) {
     io.err(formatGitHubCheckResult(memo.failure!, retryCommand));
     return 1;
   }
 
-  const progress = new InstallProgress(total, { line: io.err, status: io.status });
   let depsOk = true;
   let miseUnavailable: string | undefined;
   let backupPath: string | undefined;
-  if (depsPlan.actions.length > 0) {
-    const depsResult = await executeDepsPlan(depsPlan, sys, { proxyUrl, progress });
-    const problems = formatDepsProblems(depsResult);
-    if (problems) io.out(problems);
-    backupPath = depsResult.results.find((r) => r.backupPath)?.backupPath;
-    depsOk = depsResult.ok;
-    const fresh = (kind: string) => depsResult.results.some((r) => r.action.kind === kind && r.fresh);
-    await addInstalled(sys, [
-      ...(fresh("install-mise") ? [{ kind: "mise" as const }] : []),
-      ...(fresh("enable-mise-shims") ? [{ kind: "shims" as const }] : []),
-      ...depsResult.results.flatMap((r) => (r.movedFromBefore ? [{ kind: "path-order" as const, name: r.movedFromBefore }] : [])),
-    ]);
-    if (depsResult.results.some((r) => r.action.kind === "install-mise" && r.status === "failed")) {
-      miseUnavailable = "mise 没装成功（见上方），这一项没有安装";
+  let problemText: string | undefined;
+  const installResult = await withInstallProgress(depsPlan, steps, io, async (progress) => {
+    if (depsPlan.actions.length > 0) {
+      const depsResult = await executeDepsPlan(depsPlan, sys, { proxyUrl, progress });
+      const problems = formatDepsProblems(depsResult);
+      // 进度画面还在更新，等它结束再输出
+      if (problems && screen) problemText = problems;
+      else if (problems) io.out(problems);
+      backupPath = depsResult.results.find((r) => r.backupPath)?.backupPath;
+      depsOk = depsResult.ok;
+      const fresh = (kind: string) => depsResult.results.some((r) => r.action.kind === kind && r.fresh);
+      await addInstalled(sys, [
+        ...(fresh("install-mise") ? [{ kind: "mise" as const }] : []),
+        ...(fresh("enable-mise-shims") ? [{ kind: "shims" as const }] : []),
+        ...depsResult.results.flatMap((r) => (r.movedFromBefore ? [{ kind: "path-order" as const, name: r.movedFromBefore }] : [])),
+      ]);
+      if (depsResult.results.some((r) => r.action.kind === "install-mise" && r.status === "failed")) {
+        miseUnavailable = "mise 没装成功（见上方），这一项没有安装";
+      }
+      // 刚装的 mise 在当前进程里还找不到：刷新 PATH，接下来的安装才能用上
+      if (depsResult.needNewTerminal) await sys.refreshPath();
     }
-    // 刚装的 mise 在当前进程里还找不到：刷新 PATH，接下来的安装才能用上
-    if (depsResult.needNewTerminal) await sys.refreshPath();
-  }
+    return steps.length > 0 ? executeInstallPlan(plan, sys, { proxyUrl, miseUnavailable, progress }) : undefined;
+  });
+  if (problemText) io.out(problemText);
 
   const finish = async (results: InstallStepResult[], report: CheckReport | undefined) => {
     io.out(
@@ -501,13 +575,12 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
     await offerAliasSettings(report, yes, sys, io);
   };
 
-  if (steps.length === 0) {
+  if (!installResult) {
     if (!depsOk) return 1;
     await finish([], await checkActualVersions(manifest, machine, deps.miseShimsDir, sys, io));
     return 0;
   }
 
-  const installResult = await executeInstallPlan(plan, sys, { proxyUrl, miseUnavailable, progress });
   // 扫描出错时分不清是不是本来就有的，不记软件，避免 kp reset 误删
   const records = installedRecords(plan, installResult);
   await addInstalled(sys, machine.warnings.length > 0 ? [] : records);
@@ -554,7 +627,7 @@ async function handleReset(args: string[], sys: Sys, io: CliIO): Promise<number>
 
   const last = await readLastManifest(sys);
   // 上次的清单读不到也能继续，只是列不出其中本机已有的软件
-  const quiet: CliIO = { ...io, err: () => {}, out: () => {} };
+  const quiet: CliIO = { ...io, err: () => {}, out: () => {}, screen: undefined };
   const [deps, machine, installed, ghLoggedIn, loaded] = await withBusy(io, SCANNING, () => Promise.all([
     detectDepsState(sys),
     scanMachine(sys),
@@ -575,7 +648,9 @@ async function handleReset(args: string[], sys: Sys, io: CliIO): Promise<number>
     io.err("没有记录是 kitport 装的内容，--yes 不会删除其他内容。请不加 --yes 运行，按编号选择。");
     return 1;
   }
-  io.out(formatResetPlan(choices));
+  const { screen } = io;
+  // 有画面时，勾选页和进度里会列出来
+  if (!screen || (!yes && io.isInteractive?.() === false)) io.out(formatResetPlan(choices));
   let picked: ResetItem[] | undefined = recorded;
   if (!yes) {
     if (recorded.length === 0 && io.isInteractive && !io.isInteractive()) {
@@ -583,19 +658,29 @@ async function handleReset(args: string[], sys: Sys, io: CliIO): Promise<number>
       return 1;
     }
     if (!canAsk("kp reset", io)) return 1;
-    picked = await askWhatToReset(recorded, choices, io);
+    picked = screen
+      ? (await pickReset(choices, screen))?.flatMap((c) => c.items)
+      : await askWhatToReset(recorded, choices, io);
     if (!picked) {
       io.out(CANCELLED);
       return 0;
     }
   }
 
-  const results = await executeReset(picked, sys, machine, { onProgress: io.status ?? io.err });
-  io.status?.(undefined);
+  const targets = picked;
+  const chosen = inResetOrder(choices.filter((c) => targets.includes(c.items[0]!)), (c) => c.items[0]!);
+  const view = screen && showResetProgress(chosen, screen);
+  let results: ResetResult[];
+  try {
+    results = await executeReset(targets, sys, machine, view ?? { onProgress: io.status ?? io.err });
+  } finally {
+    if (view) view.finish();
+    else io.status?.(undefined);
+  }
   await removeInstalled(sys, results.filter((r) => !r.error).map((r) => r.item.record));
   // 只删其中几个时还会接着用这份清单
   if (recorded.length > 0 && recorded.every((r) => picked.includes(r))) await saveLastManifest(sys, undefined);
-  io.out(formatResetResult(results, last ? `kp apply ${quoteArg(last)}` : "kp apply <地址>"));
+  io.out(formatResetResult(results, last ? `kp apply ${quoteArg(last)}` : "kp apply <地址>", view !== undefined));
   return results.every((r) => !r.error) ? 0 : 1;
 }
 
@@ -639,14 +724,15 @@ async function handleSelfUpdate(args: string[], sys: Sys, io: CliIO): Promise<nu
     return 1;
   }
   const proxy = await detectProxy(sys);
+  const spinner = io.screen && startSpinner(io.screen, "正在检查最新版本…");
   const result = await selfUpdate(sys, {
     currentVersion: VERSION,
     runtimeVersion: typeof Bun !== "undefined" ? Bun.version : "",
     scriptPath: process.argv[1] ?? "",
     downloadBase: sys.env("KITPORT_DOWNLOAD_BASE") || undefined,
     proxyUrl: proxy.url,
-    onProgress: (line) => io.err(line),
-  });
+    onProgress: spinner ? spinner.set : io.err,
+  }).finally(() => spinner?.stop());
   const text = formatSelfUpdateResult(result, sys.platform);
   if (result.kind === "updated" || result.kind === "up-to-date") {
     io.out(text);
