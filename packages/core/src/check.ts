@@ -7,7 +7,7 @@ import type { ResolvedManifest } from "./manifest.ts";
 import { scanMachine, type MachineState } from "./scan.ts";
 import type { Platform, Sys } from "./sys.ts";
 
-export type OriginKind = "mise" | "nvm" | "fnm" | "volta" | "pyenv" | "homebrew" | "windows-store" | "other";
+export type OriginKind = "mise" | ManagerPattern["kind"] | "homebrew" | "windows-store" | "other";
 
 export interface ExecutableOrigin {
   kind: OriginKind;
@@ -64,7 +64,7 @@ export interface RuntimeCheckItem {
   failure?: CheckFailure;
   /** 清单要求的版本列表（第一个为默认版本） */
   wanted: string[];
-  /** 是否能运行命令检测实际执行版本；false 表示不认识的运行环境，仅回退查 mise */
+  /** 是否查过实际运行的是哪一份；false 表示只查了 mise 的记录 */
   probed: boolean;
   ok: boolean;
   actualVersion?: string;
@@ -150,6 +150,9 @@ function parseCorrettoBuildVersion(output: string): string | undefined {
   const m = output.match(/Corretto-(\d+(?:\.\d+)+)/i);
   return m ? `corretto-${m[1]}` : undefined;
 }
+
+/** 工具没有同名命令时，最多查几个 */
+const MAX_LOCATED_COMMANDS = 5;
 
 const RUNTIME_PROBES: Record<string, CommandProbeSpec> = {
   node: {
@@ -285,7 +288,7 @@ function timeoutReason(spec: CommandProbeSpec, timeoutMs: number): string {
   return `运行 ${spec.command} ${spec.args.join(" ")} 超过 ${seconds} 秒没有结果`;
 }
 
-/** nvm、fnm、Volta、pyenv：用户自己选择的版本管理方式，kitport 只提醒，不建议卸载或调整 PATH */
+/** nvm、pyenv、rbenv 等：用户自己选择的版本管理方式，kitport 只提醒，不建议卸载或调整 PATH */
 function isVersionManager(origin: ExecutableOrigin | undefined): origin is ExecutableOrigin & { kind: ManagerPattern["kind"] } {
   return !!origin && VERSION_MANAGER_PATTERNS.some((m) => m.kind === origin.kind);
 }
@@ -306,7 +309,7 @@ interface InspectTarget {
   name: string;
   /** 清单要求的版本（第一个为默认版本，其余为并存版本） */
   wanted: string[];
-  /** 没有时表示不认识这个命令，只查 mise 的记录 */
+  /** 没有时表示不知道怎么读它的版本，只看实际运行的是不是 mise 装的那份 */
   spec: CommandProbeSpec | undefined;
   timeoutMs: number;
 }
@@ -325,6 +328,49 @@ interface InspectResult {
   hasDefault: boolean;
   miseDefaultUnset: boolean;
   missingExtraVersions: string[];
+}
+
+interface ProvidedCommands {
+  /** 要检查的命令名（不含扩展名） */
+  names: string[];
+  /** mise 给出的命令所在目录：有些工具（如 rust）不装在 mise 的目录里 */
+  dirs: Set<string>;
+}
+
+const dirKey = (path: string) => dirOf(path).replace(/\\/g, "/").toLowerCase();
+
+/** 解析 `mise bin-paths --bin-names --json`。有和工具同名的命令时只查它，附带的命令（如 ruby 的 irb）不查 */
+export function parseProvidedCommands(jsonText: string, toolName: string, platform: Platform): ProvidedCommands {
+  let data: unknown;
+  try {
+    data = JSON.parse(jsonText);
+  } catch {
+    data = undefined;
+  }
+  const names = new Set<string>();
+  const dirs = new Set<string>();
+  for (const item of Array.isArray(data) ? data : []) {
+    if (typeof item?.name !== "string" || typeof item?.path !== "string") continue;
+    // Windows 上同名文件有好几个（sf、sf.cmd、sf.ps1），能直接运行的才算
+    const name = platform === "windows" ? /^(.+)\.(?:exe|cmd|bat|com)$/i.exec(item.name)?.[1] : item.name;
+    if (!name) continue;
+    names.add(name);
+    dirs.add(dirKey(item.path));
+  }
+  // aqua:BurntSushi/ripgrep[…] → ripgrep
+  const shortName = toolName.replace(/\[.*$/, "").split(/[:/]/).pop()!.toLowerCase();
+  const same = [...names].find((n) => n.toLowerCase() === shortName);
+  return { names: same ? [same] : [...names].slice(0, MAX_LOCATED_COMMANDS), dirs };
+}
+
+/** 不知道怎么读版本的工具：找出它提供的命令，看实际会运行哪一份。查不了时返回 undefined */
+async function locateProvided(sys: Sys, name: string, version: string): Promise<{ found: boolean; foreign?: ExecutableOrigin } | undefined> {
+  const res = await sys.exec("mise", ["bin-paths", "--bin-names", "--json", `${name}@${version}`], { cwd: sys.homeDir, timeoutMs: 15000 });
+  if (res.exitCode !== 0) return undefined;
+  const { names, dirs } = parseProvidedCommands(res.stdout, name, sys.platform);
+  if (names.length === 0) return undefined;
+  const origins = (await Promise.all(names.map((n) => locateExecutable(sys, n)))).filter((o) => o !== undefined);
+  return { found: origins.length > 0, foreign: origins.find((o) => o.kind !== "mise" && !dirs.has(dirKey(o.path))) };
 }
 
 async function readPlaceholderFix(sys: Sys): Promise<PlaceholderFix> {
@@ -352,8 +398,15 @@ async function inspect(sys: Sys, state: MachineState, target: InspectTarget): Pr
   if (!spec) {
     if (!hasDefault) return fail("missing", "未安装清单要求的版本");
     if (miseDefaultUnset) return fail("not-default", "已安装，但没有设为默认版本");
-    if (missingExtraVersions.length > 0) return fail("missing-extra", `缺少并存版本：${missingExtraVersions.join(", ")}`);
-    return { ...common, ok: true };
+    const installed = entries.filter((e) => versionMatches(defaultWanted, e));
+    const located = await locateProvided(sys, target.name, (installed.find((e) => e.active) ?? installed[0]!).version);
+    const probed = located !== undefined;
+    if (located && !located.found) return fail("not-found", "当前终端找不到它的命令", { probed });
+    const origin = located?.foreign;
+    if (isVersionManager(origin)) return { ...common, probed, ok: true, managedMismatch: true, origin };
+    if (origin) return fail("mismatch", `实际运行的是 ${origin.path}，不是 kitport 装的`, { probed, origin });
+    if (missingExtraVersions.length > 0) return fail("missing-extra", `缺少并存版本：${missingExtraVersions.join(", ")}`, { probed });
+    return { ...common, probed, ok: true };
   }
 
   const probe = await probeCommand(sys, spec, timeoutMs);
@@ -445,6 +498,12 @@ function dirOf(path: string): string {
   return path.replace(/[\\/][^\\/]+$/, "");
 }
 
+/** 接在「的」后面：正在用的版本号；不知道怎么读版本的工具只说「版本」 */
+const versionInUse = (item: AnyItem) => (item.actualVersion ? ` ${item.actualVersion}` : "版本");
+
+/** 现在用的是什么、来自哪里 */
+const inUseText = (item: AnyItem) => `${item.actualVersion ? ` ${item.actualVersion}` : "电脑上原来的版本"}${originText(item.origin)}`;
+
 type AnyItem = (RuntimeCheckItem | ToolCheckItem) & { kind: "runtime" | "tool" };
 
 function wantedOf(item: AnyItem): string {
@@ -460,6 +519,12 @@ function hasWanted(item: AnyItem): boolean {
 function isShadowed(item: AnyItem): boolean {
   return item.failure === "mismatch" && item.origin !== undefined && item.origin.kind !== "mise";
 }
+
+/** 已装好并设为默认：再运行 kp apply 也不会有变化 */
+const isReady = (item: AnyItem) => hasWanted(item) && !item.miseDefaultUnset;
+
+/** 被 Windows 自带的假程序挡住 */
+const isBlocked = (item: AnyItem) => item.failure === "not-found" && item.storeAlias !== undefined;
 
 /** 每个来源目录一步：卸载原来那份，或调整 PATH */
 function pathSteps(items: AnyItem[]): string[] {
@@ -494,7 +559,7 @@ function managedNotice(items: AnyItem[]): string[] {
     .filter((i) => i.managedMismatch)
     .map(
       (i) =>
-        `⚠ ${i.displayName} 正在用 ${i.origin?.label} 的 ${i.actualVersion}，清单的 ${wantedOf(i)} ${hasWanted(i) ? "没有生效" : "还没有装"}`,
+        `⚠ ${i.displayName} 正在用 ${i.origin?.label} 的${versionInUse(i)}，清单的 ${wantedOf(i)} ${hasWanted(i) ? "没有生效" : "还没有装"}`,
     );
 }
 
@@ -508,18 +573,20 @@ function allItems(report: CheckReport): AnyItem[] {
 /**
  * kp apply 结束时用：清单版本已装好并设为默认，但实际运行的是别处装的，再运行 kp apply 也解决不了。
  * 没有这种情况时返回 undefined。
+ * 怎么处理放在 kp check 里，这里只说一句；被 Windows 自带的假程序挡住的除外：不处理就完全用不了。
  */
 export function formatShadowedVersions(report: CheckReport): string | undefined {
   const items = allItems(report);
-  const ready = items.filter((i) => hasWanted(i) && !i.miseDefaultUnset);
+  const ready = items.filter(isReady);
   const shadowed = ready.filter(isShadowed);
-  const blocked = ready.filter((i) => i.failure === "not-found" && i.storeAlias);
-  const steps = [...pathSteps(shadowed), ...aliasSteps(blocked)];
+  const blocked = ready.filter(isBlocked);
+  const steps = aliasSteps(blocked);
   const lines = [
-    ...shadowed.map((i) => `⚠ ${i.displayName} 正在用电脑上原来的 ${i.actualVersion}；清单的 ${wantedOf(i)} 已装好，但没有生效`),
+    ...shadowed.map((i) => `⚠ ${i.displayName} 正在用电脑上原来的${versionInUse(i)}，清单的 ${wantedOf(i)} 没有生效`),
     ...blocked.map((i) => `⚠ ${i.displayName} ${blockedText(i)}`),
-    ...(steps.length > 0 ? ["想用清单的版本：", ...steps.map((t) => `· ${t}`)] : []),
+    ...steps,
     ...managedNotice(items),
+    ...(shadowed.length > 0 ? [`想用清单的 ${shadowed.map((i) => i.displayName).join("、")}，运行 kp check 查看处理方法。`] : []),
   ];
   return lines.length > 0 ? lines.join("\n") : undefined;
 }
@@ -531,7 +598,13 @@ export function usableVersions(report: CheckReport): string[] {
 
 /** 确定没有生效的项目（清单里的名称）：用的是 nvm 等管理的、别处装的，或被 Windows 自带的假程序挡住。没能确认的不算，打开新终端可能就好了 */
 export function inactiveNames(report: CheckReport): Set<string> {
-  return new Set(allItems(report).filter((i) => i.managedMismatch || isShadowed(i) || (i.failure === "not-found" && i.storeAlias)).map((i) => i.name));
+  return new Set(allItems(report).filter((i) => i.managedMismatch || (isReady(i) && (isShadowed(i) || isBlocked(i)))).map((i) => i.name));
+}
+
+/** 全部确认过：除了确定没有生效的（已经另外提醒），其他都能用，不需要再让用户运行 kp check */
+export function isConfirmed(report: CheckReport): boolean {
+  const inactive = inactiveNames(report);
+  return report.packages.every((p) => p.status !== "install") && allItems(report).every((i) => i.ok || inactive.has(i.name));
 }
 
 /** 清单里的名称 → 显示用的名称（如 npm:@salesforce/cli → sf） */
@@ -554,7 +627,7 @@ export function blockedNames(report: CheckReport): string[] {
 function failureText(i: AnyItem): string {
   switch (i.failure) {
     case "mismatch":
-      return `要求 ${wantedOf(i)}，现在用的是 ${i.actualVersion}${originText(i.origin)}`;
+      return `要求 ${wantedOf(i)}，现在用的是${inUseText(i)}`;
     case "missing-extra":
       return `缺少 ${(i as RuntimeCheckItem).missingExtraVersions.join("、")}`;
     case "not-found":
@@ -606,7 +679,7 @@ export interface CheckDetails {
 function failureDetail(i: AnyItem): string {
   switch (i.failure) {
     case "mismatch":
-      return `现在用的是 ${i.actualVersion}${originText(i.origin)}`;
+      return `现在用的是${inUseText(i)}`;
     case "not-default":
       return "已装好，但没设为默认版本";
     case "missing":
@@ -630,7 +703,7 @@ export function checkDetails(report: CheckReport): CheckDetails {
       .map((i) => ({
         name: i.displayName,
         wanted: wantedOf(i),
-        text: `${hasWanted(i) ? "没有生效" : "未安装"}，正在用 ${i.origin?.label} 的 ${i.actualVersion}`,
+        text: `${hasWanted(i) ? "没有生效" : "未安装"}，正在用 ${i.origin?.label} 的${versionInUse(i)}`,
         failed: false,
       })),
     ...items.filter((i) => i.ok && i.warning).map((i) => ({ name: i.displayName, wanted: i.actualVersion, text: "版本正确，但不是 kitport 装的", failed: false })),
@@ -663,13 +736,13 @@ function emptyText(report: CheckReport): string {
 /** 怎么修，按顺序：先安装，再处理 PATH */
 function fixSteps(report: CheckReport): string[] {
   const failed = allItems(report).filter((i) => !i.ok);
+  // 原因都是 PATH 还没更新，合成一条
+  const unseen = failed.filter((i) => i.failure === "not-found" && (!i.storeAlias || i.storeAlias === "terminal"));
   const byApply = [...report.packages.filter((p) => p.status === "install").map((p) => p.id), ...failed.filter(needsApply).map((i) => i.displayName)];
   const others = [
     ...pathSteps(failed),
     ...aliasSteps(failed.filter((i) => i.storeAlias === "manual")),
-    ...failed
-      .filter((i) => i.failure === "not-found" && (!i.storeAlias || i.storeAlias === "terminal"))
-      .map((i) => `打开新终端再试 ${i.displayName}；还不行就运行 kp apply`),
+    ...(unseen.length > 0 ? [`打开新终端再试 ${unseen.map((i) => i.displayName).join("、")}；还不行就运行 kp apply`] : []),
     ...failed
       .filter((i) => i.failure === "timeout")
       .map((i) => {

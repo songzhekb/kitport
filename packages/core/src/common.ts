@@ -40,16 +40,26 @@ export function lookupMiseEntries(
 }
 
 export interface ManagerPattern {
-  kind: "nvm" | "fnm" | "volta" | "pyenv";
+  kind: "nvm" | "fnm" | "volta" | "nodenv" | "pyenv" | "conda" | "rbenv" | "rvm" | "jenv" | "sdkman" | "goenv" | "asdf";
   label: string;
+  /** 管哪个运行环境；什么都能管的（asdf）不写 */
+  runtime?: string;
   markers: readonly string[];
 }
 
 export const VERSION_MANAGER_PATTERNS: readonly ManagerPattern[] = [
-  { kind: "nvm", label: "nvm", markers: ["/nvm4w/", "/.nvm/", "/nvm/"] },
-  { kind: "fnm", label: "fnm", markers: ["/fnm/", "/.fnm/"] },
-  { kind: "volta", label: "Volta", markers: ["/volta/", "/.volta/"] },
-  { kind: "pyenv", label: "pyenv", markers: ["/pyenv/", "/.pyenv/"] },
+  { kind: "nvm", label: "nvm", runtime: "node", markers: ["/nvm4w/", "/.nvm/", "/nvm/"] },
+  { kind: "fnm", label: "fnm", runtime: "node", markers: ["/fnm/", "/.fnm/"] },
+  { kind: "volta", label: "Volta", runtime: "node", markers: ["/volta/", "/.volta/"] },
+  { kind: "nodenv", label: "nodenv", runtime: "node", markers: ["/.nodenv/"] },
+  { kind: "pyenv", label: "pyenv", runtime: "python", markers: ["/pyenv/", "/.pyenv/"] },
+  { kind: "conda", label: "conda", runtime: "python", markers: ["/anaconda3/", "/miniconda3/", "/miniconda/", "/miniforge3/", "/mambaforge/"] },
+  { kind: "rbenv", label: "rbenv", runtime: "ruby", markers: ["/.rbenv/"] },
+  { kind: "rvm", label: "RVM", runtime: "ruby", markers: ["/.rvm/"] },
+  { kind: "jenv", label: "jEnv", runtime: "java", markers: ["/.jenv/"] },
+  { kind: "sdkman", label: "SDKMAN", runtime: "java", markers: ["/.sdkman/"] },
+  { kind: "goenv", label: "goenv", runtime: "go", markers: ["/.goenv/"] },
+  { kind: "asdf", label: "asdf", markers: ["/.asdf/"] },
 ];
 
 /** 从 PATH 字符串中检测本机已有的版本管理器（只提示，不改动） */
@@ -100,6 +110,34 @@ export function wingetInstallOk(res: ExecResult): boolean {
   return low === 0x2b || low === 0x61;
 }
 
+/** 用户取消：winget 的 0x8A15010C（只剩低 8 位，见 ExecResult.exitCode），或安装程序自己返回的 1602 */
+const CANCELLED_CODE = 0x0c;
+const MSI_CANCELLED = /\b1602\b/;
+/** 静默卸载时 Windows 不弹授权窗口，需要管理员权限的软件会直接失败（真机实测 7-Zip 返回 1603） */
+const MSI_NEEDS_ADMIN = /\b(1603|1730)\b/;
+
+/** winget 安装或卸载失败的原因 */
+export function wingetFailure(res: ExecResult, timeoutMs: number): string {
+  const ran = !res.timedOut && !res.notFound && res.exitCode !== -1;
+  if (ran && ((res.exitCode & 0xff) === CANCELLED_CODE || MSI_CANCELLED.test(`${res.stdout}\n${res.stderr}`))) {
+    return "已取消（没有同意管理员授权，或关掉了安装窗口）";
+  }
+  return failureReason(res, timeoutMs);
+}
+
+/** 用 winget 卸载一个软件：先静默；因为需要管理员权限而失败时，改用会弹出授权窗口的方式，改用前调用 onElevate */
+export async function wingetUninstall(sys: Sys, id: string, options: { timeoutMs: number; onElevate?: () => void }): Promise<ExecResult> {
+  const args = ["uninstall", "--id", id, "-e", "--accept-source-agreements"];
+  const execOptions = { cwd: sys.homeDir, timeoutMs: options.timeoutMs };
+  const res = await sys.exec("winget", [...args, "--silent"], execOptions);
+  if (res.exitCode === 0 || res.timedOut || res.notFound || !MSI_NEEDS_ADMIN.test(`${res.stdout}\n${res.stderr}`)) return res;
+  options.onElevate?.();
+  return sys.exec("winget", args, execOptions);
+}
+
+/** winget 报错后附带的日志位置，不是失败原因 */
+const WINGET_LOG_LINE = /\\DiagOutputDir\\.*\.log$/i;
+
 /** mise 报错末尾固定的两行（版本信息、「Run with --verbose」），不是失败原因 */
 const MISE_ERROR_FOOTER = /^mise ERROR (Version: |Run with --verbose)/;
 
@@ -110,7 +148,7 @@ export function failureReason(res: ExecResult, timeoutMs: number): string {
     .split(/[\r\n]+/)
     .map((l) => l.trim())
     // 去掉 winget 的进度条（含「1024 KB / 14.9 MB」）、旋转字符和 mise 的固定结尾
-    .filter((l) => l !== "" && !/^[-\\|/█░▒▓ ]+([\d.]+ [KMG]?B \/ [\d.]+ [KMG]?B|\d+%)?$/.test(l) && !MISE_ERROR_FOOTER.test(l));
+    .filter((l) => l !== "" && !/^[-\\|/█░▒▓ ]+([\d.]+ [KMG]?B \/ [\d.]+ [KMG]?B|\d+%)?$/.test(l) && !MISE_ERROR_FOOTER.test(l) && !WINGET_LOG_LINE.test(l));
   const last = lines.at(-1);
   return maskProxyCredentials(last ? `${last.slice(0, 200)}（退出码 ${res.exitCode}）` : `退出码 ${res.exitCode}`);
 }

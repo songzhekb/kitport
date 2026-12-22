@@ -15,9 +15,29 @@ RUNTIME_DIR="$KP_HOME/runtime"
 BACKUP_DIR="$KP_HOME/backups"
 MARK="# added by kitport"
 
+# 样式和 kp 一致（packages/cli/src/screen.ts）：缩进两格，低饱和的颜色，正在做的事在同一行更新
+esc="$(printf '\033')"
+TTY=0
+[ -t 1 ] && [ "${TERM:-dumb}" != "dumb" ] && TTY=1
+c_ok="" c_bad="" c_accent="" c_gray="" c_off=""
+if [ "$TTY" = "1" ] && [ -z "${NO_COLOR:-}" ]; then
+  c_off="$esc[39m" c_gray="$esc[90m"
+  case "${COLORTERM:-}" in
+    truecolor | 24bit) c_ok="$esc[38;2;143;185;150m" c_bad="$esc[38;2;208;135;135m" c_accent="$esc[38;2;122;162;214m" ;;
+    *) c_ok="$esc[32m" c_bad="$esc[31m" c_accent="$esc[36m" ;;
+  esac
+fi
+clear_status() { [ "$TTY" = "0" ] || printf '\r%s[2K' "$esc"; }
+status() {
+  if [ "$TTY" = "1" ]; then printf '\r%s[2K  %s%s%s' "$esc" "$c_gray" "$1" "$c_off"; else printf '  %s\n' "$1"; fi
+}
+say() { clear_status; printf '  %s\n' "$1"; }
+ok() { say "$c_ok✓$c_off $1"; }
+
 fail() {
-  printf '✗ %s\n' "$1" >&2
-  printf '本机的 shell 配置没有被修改。处理好后重新运行安装命令即可。\n' >&2
+  clear_status
+  printf '  %s✗%s %s\n' "$c_bad" "$c_off" "$1" >&2
+  printf '  本机的 shell 配置没有被修改。处理好后重新运行安装命令即可。\n' >&2
   exit 1
 }
 
@@ -71,20 +91,20 @@ esac
 mkdir -p "$BIN_DIR" "$LIB_DIR" "$RUNTIME_DIR"
 
 # 2. 发布信息
+status "正在读取版本信息…"
 fetch "$DOWNLOAD_BASE/release.json" "$TMP/release.json"
 version="$(json_field "$TMP/release.json" version)"
 bun_version="$(json_field "$TMP/release.json" bun)"
 [ -n "$version" ] && [ -n "$bun_version" ] || fail "发布信息缺少 version 或 bun：$DOWNLOAD_BASE/release.json"
-printf '正在安装 kitport %s…\n' "$version"
 
 # 3. Bun 运行时（已经是这个版本就跳过）
 bun_bin="$RUNTIME_DIR/bun"
 have_bun=""
 [ -x "$bun_bin" ] && have_bun="$("$bun_bin" --version 2>/dev/null || true)"
 if [ "$have_bun" = "$bun_version" ]; then
-  printf '✓ 运行时 Bun %s（已有，跳过）\n' "$bun_version"
+  ok "Bun       $c_gray$bun_version$c_off"
 else
-  printf '正在下载运行时 Bun %s（约 40 MB）…\n' "$bun_version"
+  status "正在下载 Bun $bun_version（运行 kp 需要，约 40 MB）…"
   fetch "$BUN_BASE/bun-v$bun_version/SHASUMS256.txt" "$TMP/bun-sums.txt"
   fetch "$BUN_BASE/bun-v$bun_version/$bun_zip" "$TMP/$bun_zip"
   check_hash "$TMP/$bun_zip" "$TMP/bun-sums.txt" "$bun_zip"
@@ -93,15 +113,16 @@ else
   [ -n "$found" ] || fail "$bun_zip 里没有 bun"
   # 先复制到同目录的临时文件再改名，替换是原子的
   { cp "$found" "$bun_bin.tmp" && chmod +x "$bun_bin.tmp" && mv -f "$bun_bin.tmp" "$bun_bin"; } || fail "无法写入 $bun_bin"
-  printf '✓ 运行时 Bun %s\n' "$bun_version"
+  ok "Bun       $c_gray$bun_version$c_off"
 fi
 
 # 4. kp.js：校验通过后再替换
+status "正在下载 kitport $version…"
 fetch "$DOWNLOAD_BASE/SHASUMS256.txt" "$TMP/kp-sums.txt"
 fetch "$DOWNLOAD_BASE/kp.js" "$TMP/kp.js"
 check_hash "$TMP/kp.js" "$TMP/kp-sums.txt" kp.js
 { cp "$TMP/kp.js" "$LIB_DIR/kp.js.tmp" && mv -f "$LIB_DIR/kp.js.tmp" "$LIB_DIR/kp.js"; } || fail "无法写入 $LIB_DIR/kp.js"
-printf '✓ kp %s\n' "$version"
+ok "kitport   $c_gray$version$c_off"
 
 # 5. 启动脚本：只是「运行时 kp.js 参数」
 cat > "$BIN_DIR/kp" <<'LAUNCHER'
@@ -112,40 +133,37 @@ LAUNCHER
 chmod +x "$BIN_DIR/kp"
 
 # 6. 把 bin 加进 PATH：zsh 写 ~/.zshrc；装了 fish 时写 fish 的 conf.d
-notes=""
+backed_up=0
 backup_file() { # backup_file <文件>
   [ -f "$1" ] || return 0
   mkdir -p "$BACKUP_DIR"
   b="$BACKUP_DIR/$(basename "$1")-$(date +%Y%m%d-%H%M%S).bak"
   cp "$1" "$b"
-  notes="$notes
-原 $(basename "$1") 已备份到 $b"
+  backed_up=1
 }
 if [ "$MODIFY_PATH" = "1" ]; then
   zshrc="${ZDOTDIR:-$HOME}/.zshrc"
   # 不能只找 $MARK：kp apply 加的运行环境 PATH 也带这个标记
   if [ -f "$zshrc" ] && grep -F "$MARK" "$zshrc" 2>/dev/null | grep -F "\"$BIN_DIR:" >/dev/null; then
-    notes="$notes
-~/.zshrc 里已经有 kitport 的 PATH 设置"
+    : # 已经设好了
   else
     backup_file "$zshrc"
     printf '\nexport PATH="%s:$PATH" %s\n' "$BIN_DIR" "$MARK" >> "$zshrc"
-    notes="$notes
-已把 $BIN_DIR 加进 ~/.zshrc"
   fi
   if command -v fish >/dev/null 2>&1 || [ -d "$HOME/.config/fish" ]; then
     mkdir -p "$HOME/.config/fish/conf.d"
     printf 'fish_add_path -g "%s" %s\n' "$BIN_DIR" "$MARK" > "$HOME/.config/fish/conf.d/kitport.fish"
-    notes="$notes
-已写入 ~/.config/fish/conf.d/kitport.fish"
   fi
 fi
 
-printf '✓ kitport %s 已安装到 %s%s\n' "$version" "$KP_HOME" "$notes"
+printf '\n'
 if [ "$MODIFY_PATH" = "1" ]; then
   # curl | sh 在子进程里运行，改不了当前终端的 PATH
-  printf '⚠ 请打开一个新的终端窗口，再运行 kp；或者在当前终端直接用：%s\n' "$BIN_DIR/kp"
+  ok "安装完成，打开新终端就能用 kp。"
+  say "想在当前终端用，写完整路径：$BIN_DIR/kp"
 else
-  printf '没有修改 PATH（KITPORT_NO_MODIFY_PATH=1），请用完整路径运行：%s\n' "$BIN_DIR/kp"
+  ok "安装完成。没有修改 PATH，请用完整路径运行：$BIN_DIR/kp"
 fi
-printf '下一步：运行 kp apply <清单>，例如 kp apply owner/repo\n还没有清单？参考示例写一份：https://github.com/songzhekb/kitport/blob/main/docs/manifest.md\n'
+say "按清单安装：${c_accent}kp apply owner/repo$c_off"
+say "清单怎么写：https://github.com/songzhekb/kitport/blob/main/docs/manifest.md"
+[ "$backed_up" = "0" ] || say "$c_gray备份  $BACKUP_DIR$c_off"

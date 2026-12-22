@@ -169,6 +169,40 @@ async function runScreen(sys: ReturnType<typeof machine>, input: string, options
   return { ...fake, code, removed, out: out.join("\n") };
 }
 
+describe("kp reset 卸载需要管理员权限的软件", () => {
+  /** 静默卸载返回 1603；不静默时弹出授权窗口，结果由 accept 决定 */
+  const adminOnly = (accept: boolean) => {
+    const sys = machine([RECORDS[1]!]);
+    const exec = sys.exec;
+    const calls: boolean[] = [];
+    sys.exec = async (command, args = [], options) => {
+      if (command !== "winget" || args[0] !== "uninstall") return exec(command, args, options);
+      const silent = args.includes("--silent");
+      calls.push(silent);
+      if (!silent && accept) return { exitCode: 0, stdout: "", stderr: "" };
+      return { exitCode: 0x30, stdout: `Uninstall failed with exit code: ${silent ? 1603 : 1602}\n`, stderr: "" };
+    };
+    return { sys, calls };
+  };
+
+  test("静默卸载失败后改用会弹窗的方式，并提前说明", async () => {
+    const { sys, calls } = adminOnly(true);
+    const { code, err } = await run(sys, [], ["--yes"]);
+    expect(code).toBe(0);
+    expect(calls).toEqual([true, false]);
+    expect(err).toContain("授权窗口，请选「是」");
+  });
+
+  test("拒绝授权：说明是取消了，记录还在，下次能继续删", async () => {
+    const { sys, calls } = adminOnly(false);
+    const { code, out } = await run(sys, [], ["--yes"]);
+    expect(code).toBe(1);
+    expect(calls).toHaveLength(2);
+    expect(out).toContain("jq 没有成功：已取消");
+    expect(JSON.parse(await sys.readFile(STATE)).installed).toEqual([RECORDS[1]]);
+  });
+});
+
 describe("kp reset 的勾选画面", () => {
   test("默认勾选 kitport 装的；回车后输入 yes 才删除；结束后每项留一行结果", async () => {
     const { code, removed, frames, kept, out } = await runScreen(machine(RECORDS), "\ryes\r");

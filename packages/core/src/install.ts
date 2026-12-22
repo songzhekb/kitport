@@ -6,7 +6,7 @@
 // - 一项失败不影响其他项；重新运行时会重新扫描，已经装好的自动跳过（中断后接着装）
 // 暂未做（要先在真机上实测 winget 的行为）：Windows 只授权一次、先并行下载再逐个安装。
 import type { ApplyPlan } from "./apply.ts";
-import { backupStamp, failureReason, joinFor, platformLabel, shortSource, wingetInstall, wingetInstallOk } from "./common.ts";
+import { backupStamp, failureReason, joinFor, platformLabel, shortSource, wingetFailure, wingetInstall, wingetInstallOk } from "./common.ts";
 import { proxyEnvFor } from "./network.ts";
 import { createProgressParser, InstallProgress, type ProgressSink } from "./progress.ts";
 import type { MachineState } from "./scan.ts";
@@ -161,7 +161,7 @@ export async function executeInstallPlan(
           ? await wingetInstall(sys, installer.name, execOptions)
           : await sys.exec("brew", installer.kind === "cask" ? ["install", "--cask", installer.name] : ["install", installer.name], execOptions);
       if (installer.kind === "winget" ? wingetInstallOk(res) : res.exitCode === 0) finish("done", undefined, res.exitCode === 0);
-      else finish("failed", failureReason(res, PACKAGE_TIMEOUT_MS));
+      else finish("failed", installer.kind === "winget" ? wingetFailure(res, PACKAGE_TIMEOUT_MS) : failureReason(res, PACKAGE_TIMEOUT_MS));
       return;
     }
 

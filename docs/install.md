@@ -30,6 +30,7 @@ curl -fsSL https://kitport.kelvoid.com/install.sh | sh
   state.json                    上次使用的清单地址、上次检查新版本的结果，以及 kitport 装过什么（kp reset 用）
 ```
 
+- Windows 的启动脚本以 `(goto) 2>nul &` 开头：按 Ctrl+C 时直接结束，不会再问「终止批处理操作吗(Y/N)?」。`kp update` 只替换 `kp.js`，0.0.9 及以前装的要重新运行一次安装命令才会换成新的启动脚本。
 - 启动脚本带 `--use-system-ca`：使用系统证书库，公司网络用自签名证书解密 HTTPS 时，只要证书装进了系统，kp 就能正常访问 GitHub（问题 3）。
 - 只把 `~/.kitport/bin` 加进 PATH：
   - Windows：加到**用户** PATH 末尾。保留注册表类型（`REG_EXPAND_SZ`）和 `%变量%`，改之前把原值备份到 `backups/`，改完通知系统，并更新当前终端的 PATH（`irm | iex` 在当前会话里运行，所以能做到）。
@@ -80,7 +81,7 @@ Bun 运行时从 Bun 官方发布下载（`https://github.com/oven-sh/bun/releas
 3. kp：下载 `kp.js`、校验，先写临时文件再替换 `lib/kp.js`（中途失败不会留下半个文件）。
 4. 写启动脚本。
 5. 把 `bin/` 加进 PATH（已经在 PATH 里就跳过）。
-6. 显示「✓ kitport X 已安装」和下一步命令。
+6. 显示「✓ 安装完成」和下一步命令。下载时在同一行显示正在做什么，样式和 kp 一致。
 
 重复运行就是升级或修复：已经对的步骤自动跳过。
 
@@ -122,6 +123,7 @@ $k.SetValue('Path', $new, $k.GetValueKind('Path')); $k.Dispose()
 
 - v0.0.2 及以前没有记录装过什么，那时装的会列在「其他已有的」里，要自己选中才会删除。
 - 会恢复 kitport 调整过的 PATH 顺序（见 PLAN.md「Windows 自带的假 python」）。
+- Windows 上先静默卸载软件；因为需要管理员权限而失败时（1603、1730），改用会弹出授权窗口的方式再试一次。
 - 不会删除 kp 本身、备份和 nvm 等版本管理器。软件的个人设置是否保留由各软件的卸载程序决定。
 
 ## 在模拟电脑上测试（`bun run demo`）
@@ -158,6 +160,5 @@ bun run demo new
 
 ## 待验证（真机）
 
-- `.cmd` 启动脚本按 Ctrl+C 时，是否出现「终止批处理操作吗(Y/N)?」。
 - 公司网络下 `--use-system-ca` 是否有效。
 - GitHub Pages 返回 `.ps1` 的文件类型；为防止 `irm` 按错误编码解码中文，发布的 `install.ps1` 只含 ASCII，中文提示在运行时从 UTF-8 解码（见 `scripts/build-installer.ts`）。

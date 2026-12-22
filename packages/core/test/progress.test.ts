@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { failureReason, stripAnsi } from "../src/common.ts";
+import { failureReason, wingetFailure, stripAnsi } from "../src/common.ts";
 import { createProgressParser, InstallProgress } from "../src/progress.ts";
 import { parseNumbers } from "../src/review.ts";
 
@@ -54,4 +54,12 @@ test("parseNumbers：支持空格、逗号、范围；有一个不对就整体�
   expect(parseNumbers("1 3", 4)).toEqual([1, 3]);
   expect(parseNumbers("2-4,1，2", 4)).toEqual([1, 2, 3, 4]);
   for (const bad of ["0", "5", "3-1", "1 x", ""]) expect(parseNumbers(bad, 4)).toBeUndefined();
+});
+
+test("winget 失败原因：不把日志位置当成原因；取消时直接说取消", () => {
+  const log = "Installer log is available at: C:\\Users\\a\\AppData\\Local\\Packages\\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\\LocalState\\DiagOutputDir\\7zip.7zip.log\n";
+  const failed = { exitCode: 6, stdout: `Installer failed with exit code: 1618\n${log}`, stderr: "" };
+  expect(wingetFailure(failed, 1000)).toBe("Installer failed with exit code: 1618（退出码 6）");
+  // 真机实测：在授权窗口选「否」
+  expect(wingetFailure({ exitCode: 12, stdout: log, stderr: "" }, 1000)).toStartWith("已取消（没有同意管理员授权");
 });

@@ -31,6 +31,7 @@ import {
   inactiveNames,
   installedRecords,
   InstallProgress,
+  isConfirmed,
   isGitHubRef,
   listInstallSteps,
   loadManifest,
@@ -591,7 +592,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
             usable: report && usableVersions(report),
             working: report && workingNames(results, report),
             notice: reportNotice(report),
-            confirmed: report?.ok,
+            confirmed: report && isConfirmed(report),
             backupDir: backupPath?.replace(/[\\/][^\\/]+$/, ""),
           },
         ),
@@ -693,7 +694,7 @@ async function handleReset(args: string[], sys: Sys, io: CliIO): Promise<number>
   const view = screen && showResetProgress(chosen, screen);
   let results: ResetResult[];
   try {
-    results = await executeReset(targets, sys, machine, view ?? { onProgress: io.status ?? io.err });
+    results = await executeReset(targets, sys, machine, view ?? { onProgress: io.status ?? io.err, onNote: io.err });
   } finally {
     if (view) view.finish();
     else io.status?.(undefined);

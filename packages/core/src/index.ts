@@ -1,4 +1,4 @@
-export const VERSION = "0.0.9";
+export const VERSION = "0.0.10";
 
 export { classifyWindows, filtersSchemaVersion } from "./filters.ts";
 export type { Verdict, WindowsItem } from "./filters.ts";
@@ -65,6 +65,7 @@ export {
   checkDetails,
   displayNames,
   inactiveNames,
+  isConfirmed,
   formatCheckReport,
   blockedNames,
   formatShadowedVersions,
