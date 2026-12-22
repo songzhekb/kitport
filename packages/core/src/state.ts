@@ -3,11 +3,11 @@
 import { joinFor } from "./common.ts";
 import type { Sys } from "./sys.ts";
 
-export type InstalledKind = "runtime" | "tool" | "package" | "mise" | "gh" | "shims" | "login";
+export type InstalledKind = "runtime" | "tool" | "package" | "mise" | "gh" | "shims" | "login" | "path-order";
 
 export interface InstalledRecord {
   kind: InstalledKind;
-  /** 运行环境 / 工具：mise 名称；软件：winget ID 或 brew 名称；其他为空 */
+  /** 运行环境 / 工具：mise 名称；软件：winget ID 或 brew 名称；path-order：WindowsApps 原来排在哪一项前面；其他为空 */
   name?: string;
   /** 运行环境 / 工具：清单里写的版本 */
   version?: string;

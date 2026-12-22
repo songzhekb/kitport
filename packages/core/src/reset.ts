@@ -2,7 +2,7 @@
 // 只默认删除有记录的「kitport 装的」；其他的只列出来，用户按编号明确指定才删。不碰 nvm 等版本管理器，也不删 kp 本身和备份。
 import { defaultFixFor, versionMatches } from "./apply.ts";
 import { backupStamp, failureReason, joinFor } from "./common.ts";
-import { removeShimsFromPath, type DepsState } from "./deps.ts";
+import { removeShimsFromPath, restoreWindowsAppsOrder, type DepsState } from "./deps.ts";
 import { backupMiseConfig } from "./install.ts";
 import type { ResolvedManifest } from "./manifest.ts";
 import type { MachineState } from "./scan.ts";
@@ -70,6 +70,8 @@ export function planReset({ deps, machine, ghLoggedIn, installed, manifest }: Re
   }
   items.push(...packages.values());
 
+  const order = installed.find((r) => r.kind === "path-order");
+  if (order) items.push({ record: order, label: "PATH 的顺序（恢复成 kitport 调整前的样子）", recorded: true });
   if (deps.miseShimsEnabled) items.push({ record: { kind: "shims" }, label: "PATH 里的 mise 目录（改动前先备份）", recorded: has("shims") });
   if (deps.miseInstalled) items.push({ record: { kind: "mise" }, label: "mise（删掉后，它装的版本都不能再用）", recorded: has("mise") });
   if (ghLoggedIn) items.push({ record: { kind: "login" }, label: "gh 的 GitHub 登录状态", recorded: has("login") });
@@ -94,7 +96,7 @@ export interface ResetResult {
 }
 
 const UNINSTALL_TIMEOUT_MS = 10 * 60 * 1000;
-const ORDER: InstalledRecord["kind"][] = ["runtime", "tool", "shims", "mise", "package", "login", "gh"];
+const ORDER: InstalledRecord["kind"][] = ["runtime", "tool", "path-order", "shims", "mise", "package", "login", "gh"];
 
 export async function executeReset(
   items: ResetItem[],
@@ -141,6 +143,10 @@ export async function executeReset(
         if (!error && defaultFixFor(entries, item.exactVersion!) === undefined) await run("mise", ["use", "--global", "--remove", name!]);
         break;
       }
+      case "path-order":
+        // 要在去掉 mise 目录之前：原来可能就排在它前面
+        ({ error, backupPath } = await restoreWindowsAppsOrder(sys, backupDir, stamp, name!));
+        break;
       case "shims":
         ({ error, backupPath } = await removeShimsFromPath(sys, backupDir, stamp));
         break;

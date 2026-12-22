@@ -91,6 +91,13 @@ export function createManifestReader(sys: Sys, options: CreateManifestReaderOpti
     if (res.exitCode !== 0) {
       const err = res.stderr.trim();
       if (/404|not found/i.test(err)) {
+        const repo = await sys.exec("gh", ["api", `repos/${parsed.owner}/${parsed.repo}`, "--silent"], {
+          env: proxyEnvFor(options.proxyUrl),
+          timeoutMs: 15000,
+        });
+        if (repo.exitCode !== 0 && /404|not found/i.test(repo.stderr)) {
+          throw new Error(`找不到仓库 ${parsed.owner}/${parsed.repo}，请检查用户名和仓库名（私有仓库还要确认当前账号有权限）`);
+        }
         throw new Error(`在仓库 ${parsed.owner}/${parsed.repo} 中找不到 ${parsed.path}（或当前账号没有访问权限）`);
       }
       throw new Error(maskProxyCredentials(err) || `gh api 退出码 ${res.exitCode}`);

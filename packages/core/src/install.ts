@@ -228,7 +228,7 @@ export function installedRecords(plan: ApplyPlan, result: InstallResult): Instal
 export function formatInstallSummary(
   result: InstallResult,
   plan: ApplyPlan,
-  options: { manifestRef?: string; newTerminalHint?: boolean; /** 装完后检查出的问题，放在「打开新终端」之前 */ notice?: string } = {},
+  options: { manifestRef?: string; newTerminalHint?: boolean; /** 装完后检查出的问题，放在「打开新终端」之前 */ notice?: string; /** 装完后已经确认能用，不需要再让用户运行 kp check */ confirmed?: boolean } = {},
 ): string {
   const ref = options.manifestRef ?? "<清单>";
   const lines: string[] = [];
@@ -263,7 +263,7 @@ export function formatInstallSummary(
   if (done.length > 0 && options.newTerminalHint !== false) {
     lines.push("");
     lines.push("⚠ 请打开一个新的终端窗口，新装的命令才能使用。");
-    lines.push(`  然后运行 kp check ${ref} 确认环境和清单一致。`);
+    if (!options.confirmed) lines.push(`  然后运行 kp check ${ref} 确认环境和清单一致。`);
   }
 
   lines.unshift(`清单：${plan.sources.map(shortSource).join(" → ")}`);
