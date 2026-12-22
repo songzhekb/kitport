@@ -1,9 +1,10 @@
 // kitport 自己的记录：~/.kitport/state.json。
 // 只记上次使用的清单地址、上次检查新版本的结果，以及 kitport 装过什么（kp reset 靠它区分「kitport 装的」和「本来就有的」）；不含凭据。
 import { joinFor } from "./common.ts";
+import { formatStored, parseSettings, type StoredAppSettings } from "./settings-file.ts";
 import type { Sys } from "./sys.ts";
 
-export type InstalledKind = "runtime" | "tool" | "package" | "mise" | "gh" | "shims" | "login" | "path-order";
+export type InstalledKind = "runtime" | "tool" | "package" | "mise" | "gh" | "mise-dir" | "shims" | "login" | "path-order";
 
 export interface InstalledRecord {
   kind: InstalledKind;
@@ -24,6 +25,8 @@ export interface UpdateCheck {
 interface KitportState {
   lastManifest?: string;
   updateCheck?: UpdateCheck;
+  /** 软件装到哪里，如 D: 或 D:\\Tools；记下后不再问。只存在本机：每台电脑的硬盘不一样 */
+  installDir?: string;
   installed: InstalledRecord[];
 }
 
@@ -34,11 +37,12 @@ function statePath(sys: Sys): string {
 /** 没有记录或记录损坏时返回空 */
 async function readState(sys: Sys): Promise<KitportState> {
   try {
-    const data = JSON.parse(await sys.readFile(statePath(sys))) as { lastManifest?: unknown; installed?: unknown; updateCheck?: { at?: unknown; latest?: unknown } };
+    const data = JSON.parse(await sys.readFile(statePath(sys))) as { lastManifest?: unknown; installed?: unknown; installDir?: unknown; updateCheck?: { at?: unknown; latest?: unknown } };
     const check = data?.updateCheck;
     return {
       lastManifest: typeof data?.lastManifest === "string" && data.lastManifest !== "" ? data.lastManifest : undefined,
       updateCheck: typeof check?.at === "number" ? { at: check.at, latest: typeof check.latest === "string" ? check.latest : undefined } : undefined,
+      installDir: typeof data?.installDir === "string" && /^[A-Z]:/.test(data.installDir) ? data.installDir : undefined,
       installed: Array.isArray(data?.installed) ? data.installed.filter((r) => typeof r?.kind === "string") : [],
     };
   } catch {
@@ -79,6 +83,14 @@ export async function saveUpdateCheck(sys: Sys, updateCheck: UpdateCheck): Promi
   await writeState(sys, { ...(await readState(sys)), updateCheck });
 }
 
+export async function readInstallDir(sys: Sys): Promise<string | undefined> {
+  return (await readState(sys)).installDir;
+}
+
+export async function saveInstallDir(sys: Sys, installDir: string): Promise<void> {
+  await writeState(sys, { ...(await readState(sys)), installDir });
+}
+
 export async function readInstalled(sys: Sys): Promise<InstalledRecord[]> {
   return (await readState(sys)).installed;
 }
@@ -95,14 +107,46 @@ export async function removeInstalled(sys: Sys, records: InstalledRecord[]): Pro
   await writeState(sys, { ...state, installed: state.installed.filter((r) => !records.some((x) => sameRecord(x, r))) });
 }
 
-/** kp init 选好但还没保存到 GitHub 的清单：中断后重新运行时接着保存 */
-const draftPath = (sys: Sys) => joinFor(sys.platform, sys.homeDir, ".kitport", "init-draft.yaml");
-
-export async function readInitDraft(sys: Sys): Promise<string | undefined> {
-  return sys.readFile(draftPath(sys)).catch(() => undefined);
+/** kp init 选好但还没保存到 GitHub 的内容：中断后重新运行时接着保存 */
+export interface InitDraft {
+  kit: string;
+  /** settings.json 的内容；没有选软件设置时为空 */
+  settings?: string;
 }
 
-/** text 为 undefined 时删除。写不进去时只是中断后要重新选 */
-export async function saveInitDraft(sys: Sys, text: string | undefined): Promise<void> {
-  await (text === undefined ? sys.removeFile(draftPath(sys)) : sys.writeFile(draftPath(sys), text)).catch(() => {});
+const draftPath = (sys: Sys) => joinFor(sys.platform, sys.homeDir, ".kitport", "init-draft.yaml");
+const settingsDraftPath = (sys: Sys) => joinFor(sys.platform, sys.homeDir, ".kitport", "init-draft-settings.json");
+
+/** 有没有草稿以清单为准：旧版本只留下清单 */
+export async function readInitDraft(sys: Sys): Promise<InitDraft | undefined> {
+  const read = (path: string) => sys.readFile(path).catch(() => undefined);
+  const kit = await read(draftPath(sys));
+  if (kit === undefined) return undefined;
+  const settings = await read(settingsDraftPath(sys));
+  return { kit, ...(settings !== undefined && { settings }) };
+}
+
+/** draft 为 undefined 时删除。写不进去时只是中断后要重新选 */
+export async function saveInitDraft(sys: Sys, draft: InitDraft | undefined): Promise<void> {
+  try {
+    // 先删旧清单、最后写新清单：中途失败时等于没有草稿，不会把新旧两次的清单和设置配在一起
+    await sys.removeFile(draftPath(sys));
+    await (draft?.settings === undefined ? sys.removeFile(settingsDraftPath(sys)) : sys.writeFile(settingsDraftPath(sys), draft.settings));
+    if (draft) await sys.writeFile(draftPath(sys), draft.kit);
+  } catch {
+    // 最坏情况：中断后要重新选
+  }
+}
+
+const syncedPath = (sys: Sys) => joinFor(sys.platform, sys.homeDir, ".kitport", "synced-settings.json");
+
+/** 上次同步时的软件设置。仓库里的和它相同，说明不同之处是本机改的，不能用仓库里的覆盖 */
+export async function readSyncedSettings(sys: Sys): Promise<StoredAppSettings[]> {
+  const text = await sys.readFile(syncedPath(sys)).catch(() => undefined);
+  return (text !== undefined && parseSettings(text)) || [];
+}
+
+/** 写不进去时只是下次会再问一遍 */
+export async function saveSyncedSettings(sys: Sys, apps: StoredAppSettings[]): Promise<void> {
+  await sys.writeFile(syncedPath(sys), formatStored(apps)).catch(() => {});
 }

@@ -6,17 +6,21 @@ import {
   findKitRepos,
   inspectRepo,
   KIT_REPO_DESCRIPTION,
-  saveKitFile,
+  saveKitFiles,
 } from "../src/kit-repo.ts";
 import type { ExecResult } from "../src/sys.ts";
 
 const KIT = "schema_version: 1\n";
+const SETTINGS = '{ "schema_version": 1, "apps": [] }\n';
 
 interface FakeRepo {
   private: boolean;
   description?: string;
   pushed?: string;
+  /** kit.yaml */
   file?: string;
+  /** settings.json */
+  settings?: string;
 }
 
 const out = (value: unknown): ExecResult => ({ exitCode: 0, stdout: typeof value === "string" ? value : JSON.stringify(value), stderr: "" });
@@ -64,15 +68,19 @@ function fakeGitHub(repos: Record<string, FakeRepo>, override?: (method: string,
       const repo = repos[name!];
       if (!repo) return httpError(404, "Not Found");
       if (!rest) return out(raw(name!));
+      const key = ({ "contents/kit.yaml": "file", "contents/settings.json": "settings" } as const)[rest];
+      if (!key) throw new Error(`没有预设的路径：${path}`);
+      const text = repo[key];
       if (method === "GET") {
-        if (repo.file === undefined) return httpError(404, "Not Found");
+        if (text === undefined) return httpError(404, "Not Found");
         // GitHub 返回的 base64 带换行
-        const content = Buffer.from(repo.file).toString("base64").replace(/(.{8})/g, "$1\n");
-        return out({ type: "file", encoding: "base64", content, sha: shaOf(repo.file) });
+        const content = Buffer.from(text).toString("base64").replace(/(.{8})/g, "$1\n");
+        return out({ type: "file", encoding: "base64", content, sha: shaOf(text) });
       }
-      if (body.sha !== (repo.file === undefined ? undefined : shaOf(repo.file))) return httpError(409, "kit.yaml does not match");
-      repo.file = Buffer.from(body.content, "base64").toString("utf8");
-      return out({ content: { sha: shaOf(repo.file) } });
+      if (body.sha !== (text === undefined ? undefined : shaOf(text))) return httpError(409, `${rest} does not match`);
+      const saved: string = Buffer.from(body.content, "base64").toString("utf8");
+      repo[key] = saved;
+      return out({ content: { sha: shaOf(saved) } });
     },
   });
   const writes = () => sys.execCalls.filter((c) => c.args.includes("--method"));
@@ -154,6 +162,25 @@ describe("inspectRepo", () => {
     expect(await inspectRepo(fakeGitHub({}, undefined, null).sys, "alice/my-kit")).toMatchObject({ info: { status: "missing", accessUnknown: true } });
     const offline = fakeGitHub({ "alice/my-kit": kitRepo() }, (_, p) => (p.includes("contents") ? httpError(503, "Unavailable") : undefined));
     expect(await inspectRepo(offline.sys, "alice/my-kit")).toMatchObject({ ok: false, reason: "network" });
+  });
+
+  test("带上软件设置；没有时不带这个字段", async () => {
+    const { sys } = fakeGitHub({ "alice/my-kit": kitRepo({ settings: SETTINGS }), "alice/old": kitRepo() });
+    expect(await inspectRepo(sys, "alice/my-kit")).toMatchObject({ info: { file: { text: KIT }, settings: { text: SETTINGS, sha: shaOf(SETTINGS) } } });
+    const old = await inspectRepo(sys, "alice/old");
+    expect(old.ok && old.info).not.toHaveProperty("settings");
+  });
+
+  test("软件设置读取失败：返回失败，不当成没有", async () => {
+    const { sys } = fakeGitHub({ "alice/my-kit": kitRepo({ settings: SETTINGS }) }, (_, p) => (p.endsWith("settings.json") ? httpError(503, "Unavailable") : undefined));
+    expect(await inspectRepo(sys, "alice/my-kit")).toMatchObject({ ok: false, reason: "network" });
+  });
+
+  test("不是 kitport 的仓库不读软件设置", async () => {
+    const { sys } = fakeGitHub({ "alice/blog": { private: true, settings: SETTINGS }, "alice/open": kitRepo({ private: false, settings: SETTINGS }) });
+    expect(await inspectRepo(sys, "alice/blog")).toMatchObject({ info: { status: "other" } });
+    expect(await inspectRepo(sys, "alice/open")).toMatchObject({ info: { status: "public" } });
+    expect(sys.execCalls.some((c) => c.args.some((a) => a.endsWith("settings.json")))).toBe(false);
   });
 
   test("地址不正确时不运行 gh", async () => {
@@ -239,49 +266,113 @@ describe("createKitRepo", () => {
   });
 });
 
-describe("saveKitFile", () => {
+describe("saveKitFiles", () => {
   const next = `${KIT}\n# 中文\n`;
+  const nextSettings = '{ "schema_version": 1, "apps": [{ "app": "软件" }] }\n';
+  const both = { kit: next, settings: nextSettings };
+  const message = (call: { options: { stdin?: string } }) => JSON.parse(call.options.stdin!).message;
 
-  test("第一次写入：内容走 stdin，不出现在命令行", async () => {
+  test("两个文件一起存：先设置后清单，内容走 stdin，不出现在命令行", async () => {
     const { sys, repos, writes } = fakeGitHub({ "alice/my-kit": kitRepo({ file: undefined }) });
-    expect(await saveKitFile(sys, "alice/my-kit", next)).toEqual({ ok: true, written: true, sha: shaOf(next) });
-    expect(repos["alice/my-kit"]!.file).toBe(next);
-    const call = writes()[0]!;
-    expect(call.args.join(" ")).not.toContain(Buffer.from(next).toString("base64"));
-    expect(JSON.parse(call.options.stdin!)).not.toHaveProperty("sha");
+    expect(await saveKitFiles(sys, "alice/my-kit", both)).toEqual({ ok: true, written: true });
+    expect(repos["alice/my-kit"]).toMatchObject({ file: next, settings: nextSettings });
+    expect(writes().map(message)).toEqual(["kitport：保存软件设置", "kitport：保存清单"]);
+    for (const call of writes()) {
+      expect(call.args.join(" ")).not.toContain(JSON.parse(call.options.stdin!).content);
+      expect(JSON.parse(call.options.stdin!)).not.toHaveProperty("sha");
+    }
   });
 
-  test("更新时带上 sha；内容相同不写", async () => {
-    const { sys, repos, writes } = fakeGitHub({ "alice/my-kit": kitRepo() });
-    expect(await saveKitFile(sys, "alice/my-kit", KIT)).toEqual({ ok: true, written: false, sha: shaOf(KIT) });
+  test("更新两个文件时各自带上 sha", async () => {
+    const { sys, repos } = fakeGitHub({ "alice/my-kit": kitRepo({ settings: SETTINGS }) });
+    const expected = { kit: shaOf(KIT), settings: shaOf(SETTINGS) };
+    expect(await saveKitFiles(sys, "alice/my-kit", both, { expected })).toEqual({ ok: true, written: true });
+    expect(repos["alice/my-kit"]).toMatchObject({ file: next, settings: nextSettings });
+  });
+
+  test("只存清单：完全不碰 settings.json", async () => {
+    const { sys, repos } = fakeGitHub({ "alice/my-kit": kitRepo({ settings: SETTINGS }) });
+    expect(await saveKitFiles(sys, "alice/my-kit", { kit: next }, { expected: { kit: shaOf(KIT) } })).toEqual({ ok: true, written: true });
+    expect(repos["alice/my-kit"]).toMatchObject({ file: next, settings: SETTINGS });
+    expect(sys.execCalls.some((c) => c.args.some((a) => a.endsWith("settings.json")))).toBe(false);
+  });
+
+  test("内容相同不写，sha 和读到的不同也算成功", async () => {
+    const { sys, writes } = fakeGitHub({ "alice/my-kit": kitRepo({ settings: SETTINGS }) });
+    const same = { kit: KIT, settings: SETTINGS };
+    expect(await saveKitFiles(sys, "alice/my-kit", same)).toEqual({ ok: true, written: false });
+    expect(await saveKitFiles(sys, "alice/my-kit", same, { expected: { kit: "old", settings: "old" } })).toEqual({ ok: true, written: false });
     expect(writes()).toEqual([]);
-    expect(await saveKitFile(sys, "alice/my-kit", next, { expectedSha: shaOf(KIT) })).toMatchObject({ ok: true, written: true });
-    expect(repos["alice/my-kit"]!.file).toBe(next);
   });
 
-  test("仓库里的内容和读到的不同：不覆盖", async () => {
-    const { sys, writes } = fakeGitHub({ "alice/my-kit": kitRepo(), "alice/empty": kitRepo({ file: undefined }) });
-    expect(await saveKitFile(sys, "alice/my-kit", next)).toMatchObject({ ok: false, reason: "conflict" });
-    expect(await saveKitFile(sys, "alice/my-kit", next, { expectedSha: "old" })).toMatchObject({ ok: false, reason: "conflict" });
-    expect(await saveKitFile(sys, "alice/empty", next, { expectedSha: "old" })).toMatchObject({ ok: false, reason: "conflict" });
+  test("只写有变化的那个文件", async () => {
+    const { sys, writes } = fakeGitHub({ "alice/my-kit": kitRepo({ settings: SETTINGS }) });
+    const expected = { kit: shaOf(KIT), settings: shaOf(SETTINGS) };
+    expect(await saveKitFiles(sys, "alice/my-kit", { kit: KIT, settings: nextSettings }, { expected })).toMatchObject({ written: true });
+    expect(writes().map(message)).toEqual(["kitport：保存软件设置"]);
+    expect(await saveKitFiles(sys, "alice/my-kit", both, { expected })).toMatchObject({ written: true });
+    expect(writes().map(message)).toEqual(["kitport：保存软件设置", "kitport：保存清单"]);
+  });
+
+  test("任何一个文件和读到的不同：两个都不写", async () => {
+    const { sys, writes } = fakeGitHub({ "alice/my-kit": kitRepo({ settings: SETTINGS }), "alice/empty": kitRepo({ file: undefined }) });
+    const kit = shaOf(KIT);
+    const settings = shaOf(SETTINGS);
+    const save = (name: string, expected?: { kit?: string; settings?: string }) => saveKitFiles(sys, `alice/${name}`, both, { expected });
+    for (const expected of [{ settings }, { settings, kit: "old" }]) {
+      expect(await save("my-kit", expected)).toMatchObject({ ok: false, reason: "conflict", message: expect.stringContaining("里的清单") });
+    }
+    for (const expected of [{ kit }, { kit, settings: "old" }]) {
+      expect(await save("my-kit", expected)).toMatchObject({ ok: false, reason: "conflict", message: expect.stringContaining("里的软件设置") });
+    }
+    // 确认时有、现在被删掉了
+    expect(await save("empty", { kit: "old" })).toMatchObject({ reason: "conflict" });
+    expect(await save("empty", { settings: "old" })).toMatchObject({ reason: "conflict" });
     expect(writes()).toEqual([]);
   });
 
   test("写入的瞬间被别处改动", async () => {
     for (const error of [httpError(409, "kit.yaml does not match abc"), httpError(422, 'Invalid request. "sha" wasn\'t supplied.')]) {
-      const { sys } = fakeGitHub({ "alice/my-kit": kitRepo() }, (m) => (m === "PUT" ? error : undefined));
-      expect(await saveKitFile(sys, "alice/my-kit", next, { expectedSha: shaOf(KIT) })).toMatchObject({ ok: false, reason: "conflict" });
+      for (const file of ["kit.yaml", "settings.json"]) {
+        const { sys, repos } = fakeGitHub({ "alice/my-kit": kitRepo() }, (m, p) => (m === "PUT" && p.endsWith(file) ? error : undefined));
+        expect(await saveKitFiles(sys, "alice/my-kit", both, { expected: { kit: shaOf(KIT) } })).toMatchObject({ ok: false, reason: "conflict" });
+        expect(repos["alice/my-kit"]!.file).toBe(KIT);
+      }
     }
+  });
+
+  test("写清单时失败：重新运行接着写，不重复写设置", async () => {
+    let offline = true;
+    const { sys, repos, writes } = fakeGitHub({ "alice/my-kit": kitRepo() }, (m, p) =>
+      offline && m === "PUT" && p.endsWith("kit.yaml") ? httpError(502, "Bad Gateway") : undefined,
+    );
+    const options = { expected: { kit: shaOf(KIT) } };
+    expect(await saveKitFiles(sys, "alice/my-kit", both, options)).toMatchObject({ ok: false, reason: "network" });
+    expect(repos["alice/my-kit"]).toMatchObject({ file: KIT, settings: nextSettings });
+    offline = false;
+    expect(await saveKitFiles(sys, "alice/my-kit", both, options)).toEqual({ ok: true, written: true });
+    expect(repos["alice/my-kit"]!.file).toBe(next);
+    expect(writes().map(message)).toEqual(["kitport：保存软件设置", "kitport：保存清单", "kitport：保存清单"]);
+  });
+
+  test("settings.json 读取失败：两个都不写；只存清单时不受影响", async () => {
+    const { sys, writes } = fakeGitHub({ "alice/my-kit": kitRepo({ settings: SETTINGS }) }, (m, p) =>
+      m === "GET" && p.endsWith("settings.json") ? httpError(503, "Unavailable") : undefined,
+    );
+    const options = { expected: { kit: shaOf(KIT) } };
+    expect(await saveKitFiles(sys, "alice/my-kit", both, options)).toMatchObject({ ok: false, reason: "network" });
+    expect(writes()).toEqual([]);
+    expect(await saveKitFiles(sys, "alice/my-kit", { kit: next }, options)).toMatchObject({ written: true });
   });
 
   test("公开、别的仓库、不存在、只读：都不写", async () => {
     const { sys, writes } = fakeGitHub({ "alice/open": kitRepo({ private: false }), "alice/blog": { private: true } });
-    expect(await saveKitFile(sys, "alice/open", next)).toMatchObject({ reason: "public" });
-    expect(await saveKitFile(sys, "alice/blog", next)).toMatchObject({ reason: "name-taken" });
-    expect(await saveKitFile(sys, "alice/none", next)).toMatchObject({ reason: "missing" });
+    expect(await saveKitFiles(sys, "alice/open", both)).toMatchObject({ reason: "public" });
+    expect(await saveKitFiles(sys, "alice/blog", both)).toMatchObject({ reason: "name-taken" });
+    expect(await saveKitFiles(sys, "alice/none", both)).toMatchObject({ reason: "missing" });
     expect(writes()).toEqual([]);
     const readonly = fakeGitHub({ "alice/my-kit": kitRepo({ file: undefined }) }, (m) => (m === "PUT" ? httpError(404, "Not Found") : undefined));
-    expect(await saveKitFile(readonly.sys, "alice/my-kit", next)).toMatchObject({ reason: "denied" });
+    expect(await saveKitFiles(readonly.sys, "alice/my-kit", both)).toMatchObject({ reason: "denied" });
   });
 });
 
@@ -289,6 +380,7 @@ test("从创建到保存、再到第二台电脑找到，整个流程", async ()
   const { sys } = fakeGitHub({});
   const created = await createKitRepo(sys);
   if (!created.ok) throw new Error(created.message);
-  expect(await saveKitFile(sys, created.repo.fullName, KIT)).toMatchObject({ written: true });
+  expect(await saveKitFiles(sys, created.repo.fullName, { kit: KIT, settings: SETTINGS })).toMatchObject({ written: true });
   expect(await findKitRepos(sys)).toMatchObject({ repos: [{ fullName: "alice/my-kit" }] });
+  expect(await inspectRepo(sys, "alice/my-kit")).toMatchObject({ info: { file: { text: KIT }, settings: { text: SETTINGS } } });
 });

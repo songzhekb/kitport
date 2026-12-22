@@ -1,5 +1,5 @@
 // 在模拟电脑上运行真实的 kp：界面、按键、流程都是真的，电脑是内存里的，不会安装或删除任何东西。
-// 用法：bun run demo [场景]（new / nvm / fail / store-python），进入后输入 init、sync、apply、check、reset、exit
+// 用法：bun run demo [场景]（new / nvm / fail / two-drives / many-drives / pick-cancel / store-python），进入后输入 init、sync、apply、check、reset、exit
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -14,10 +14,13 @@ const PATH_KEY = "HKCU\\Environment\\Path";
 const FULL: Record<string, string> = { "3.12": "3.12.10", "9": "9.15.4" };
 const COMMAND_OF: Record<string, string> = { "npm:pnpm": "pnpm" };
 
-export const SCENARIOS: Record<string, { about: string; nvm?: boolean; fail?: string; storePython?: boolean }> = {
+export const SCENARIOS: Record<string, { about: string; nvm?: boolean; fail?: string; storePython?: boolean; /** 盘符、剩余空间 */ drives?: string[]; /** 在选择文件夹的窗口里依次选了什么；空字符串是取消，没有时窗口弹不出来 */ picks?: string[] }> = {
   new: { about: "全新电脑" },
   nvm: { about: "已经用 nvm 装了 node 20", nvm: true },
   fail: { about: "安装 jq 时失败", fail: "jqlang.jq" },
+  "two-drives": { about: "有 D 盘的全新电脑", drives: ["D: 800"] },
+  "many-drives": { about: "有 D、E 盘的全新电脑", drives: ["D: 200", "E: 500"], picks: ["D:\\My Tools", "D:\\Tools"] },
+  "pick-cancel": { about: "有 D 盘，在选择位置的窗口里点了取消", drives: ["D: 200"], picks: [""] },
   "store-python": { about: "Windows 自带的假 python 排在前面", storePython: true },
 };
 
@@ -54,7 +57,7 @@ const notFound: ExecResult = { exitCode: -1, stdout: "", stderr: "", notFound: t
 const installerSha = (id: string) => createHash("sha256").update(id.toLowerCase()).digest("hex");
 
 /** 假 GitHub 上的仓库；传同一个给两台模拟电脑，就能测「第二台电脑找到清单」 */
-export type FakeRepos = Map<string, { description: string; file?: string }>;
+export type FakeRepos = Map<string, { description: string; file?: string; settings?: string }>;
 
 /** delay：下载进度每前进 20% 等多少毫秒。清单已经放好并记住，apply / check 可以不写地址 */
 export function simulatedMachine(name: string, delay = 120, repos: FakeRepos = new Map(), logins = ["alice", "bob"]): FakeSys {
@@ -62,6 +65,9 @@ export function simulatedMachine(name: string, delay = 120, repos: FakeRepos = n
   const manifest = resolve("demo.kit.yaml");
   const packages = new Set<string>();
   const tools = new Map<string, { version: string; requested: string; active: boolean }[]>();
+  /** mise 换了位置时在新位置 */
+  const shims = () => (sys.env("MISE_DATA_DIR") ? `${sys.env("MISE_DATA_DIR")}\\shims` : SHIMS);
+  const picks = [...(s.picks ?? [])];
   const has = (id: string) => packages.has(id.toLowerCase());
 
   const download = async (options: ExecOptions) => {
@@ -76,10 +82,10 @@ export function simulatedMachine(name: string, delay = 120, repos: FakeRepos = n
     const path = String((await sys.readUserEnv("Path")).value).split(";");
     for (const dir of path) {
       if (dir === APPS && command === "python" && s.storePython) return { path: `${APPS}\\python.exe`, version: undefined };
-      if (dir !== SHIMS) continue;
+      if (dir !== shims()) continue;
       const tool = [...tools].find(([n]) => (COMMAND_OF[n] ?? n) === command);
       const active = tool?.[1].find((v) => v.active);
-      if (active) return { path: `${SHIMS}\\${command}.exe`, version: active.version };
+      if (active) return { path: `${shims()}\\${command}.exe`, version: active.version };
     }
     return undefined;
   };
@@ -123,6 +129,9 @@ export function simulatedMachine(name: string, delay = 120, repos: FakeRepos = n
         await Bun.sleep(delay);
         await sys.removeFile(ready);
       } else await download(options);
+      // 9 开头的商店软件和 Zed 当作不支持换位置，和真的一样不报错
+      const at = args.indexOf("--location");
+      if (at >= 0 && id !== "ZedIndustries.Zed") await sys.writeFile(`${args[at + 1]}\\app.exe`, "");
       if (args[0] === "uninstall") packages.delete(id.toLowerCase());
       else if (id === s.fail) return failed("安装程序哈希不匹配");
       else packages.add(id.toLowerCase());
@@ -190,18 +199,21 @@ export function simulatedMachine(name: string, delay = 120, repos: FakeRepos = n
       return ok(raw(`${active}/${body.name}`));
     }
     if (path.startsWith("user/repos?")) return ok([...repos.keys()].filter((r) => !logins.some((l) => l !== active && r.startsWith(`${l}/`))).map(raw).join("\n"));
-    const [, name, contents] = path.match(/^repos\/([^/]+\/[^/]+)(\/contents\/kit\.yaml.*)?$/) ?? [];
+    const [, name, contents] = path.match(/^repos\/([^/]+\/[^/]+)(?:\/contents\/(kit\.yaml|settings\.json).*)?$/) ?? [];
     const repo = repos.get(name ?? "");
     if (!repo) return missing;
     if (!contents) return ok(raw(name!));
     const sha = (text: string) => String(Bun.hash(text));
+    const slot = contents === "settings.json" ? "settings" : "file";
     if (body) {
-      repo.file = Buffer.from(body.content, "base64").toString("utf8");
-      return ok(JSON.stringify({ content: { sha: sha(repo.file) } }));
+      const text = Buffer.from(body.content, "base64").toString("utf8");
+      repo[slot] = text;
+      return ok(JSON.stringify({ content: { sha: sha(text) } }));
     }
-    if (repo.file === undefined) return missing;
-    if (args.some((a) => a.includes("raw"))) return ok(repo.file);
-    return ok(JSON.stringify({ type: "file", encoding: "base64", content: Buffer.from(repo.file).toString("base64"), sha: sha(repo.file) }));
+    const text = repo[slot];
+    if (text === undefined) return missing;
+    if (args.some((a) => a.includes("raw"))) return ok(text);
+    return ok(JSON.stringify({ type: "file", encoding: "base64", content: Buffer.from(text).toString("base64"), sha: sha(text) }));
   };
 
   const sys: FakeSys = createFakeSys({
@@ -209,13 +221,18 @@ export function simulatedMachine(name: string, delay = 120, repos: FakeRepos = n
     homeDir: HOME,
     env: { LOCALAPPDATA: LOCAL, PATH: s.nvm ? "C:\\nvm4w\\nodejs" : "" },
     registry: { [PATH_KEY]: APPS },
-    files: { [manifest]: MANIFEST, [`${HOME}\\.kitport\\state.json`]: JSON.stringify({ lastManifest: manifest }) },
+    files: { "C:\\": "", ...Object.fromEntries((s.drives ?? []).map((d) => [`${d.slice(0, 2)}\\`, ""])), [manifest]: MANIFEST, [`${HOME}\\.kitport\\state.json`]: JSON.stringify({ lastManifest: manifest }) },
     http: (url) => ({ ok: true, status: 200, body: url.includes("displaycatalog") ? STORE_REPLY : "" }),
     commands: async (command, args, options) => {
       if (command === "winget") return winget(args, options);
       if (command === "mise") return mise(args, options);
       if (command === "gh") return gh(args, options);
-      if (command === "powershell") return ok(STORE_PACKAGES);
+      if (command === "powershell" && args.join(" ").includes("FolderPicker")) {
+        const folder = picks.shift();
+        return folder === undefined ? { exitCode: 1, stdout: "", stderr: "" } : ok(`${folder}\r\n`);
+      }
+      if (command === "powershell" && args.join(" ").includes("Win32_LogicalDisk")) return ok(["C: 120", ...(s.drives ?? [])].join("\r\n"));
+      if (command === "powershell") return ok(args.join(" ").includes("SystemFontFamilies") ? "Consolas\r\nSegoe UI\r\n" : STORE_PACKAGES);
       if (command === "where") {
         const found = await resolveCommand(args[0]!);
         return found ? ok(found.path) : failed("找不到");

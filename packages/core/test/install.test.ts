@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ApplyPlan } from "../src/apply.ts";
+import { wingetInstall } from "../src/common.ts";
 import { createFakeSys } from "../src/fake-sys.ts";
 import { executeInstallPlan, formatInstallSummary, listInstallSteps, miseGlobalConfigPath } from "../src/install.ts";
 import { mergePathEntries } from "../src/sys.ts";
@@ -156,6 +157,141 @@ describe("安装结果判断", () => {
     const result = await executeInstallPlan(node, sys);
     expect(result.results[0]!.error).toBe("备份运行环境的全局配置失败，没有改动：磁盘已满");
     expect(fake.execCalls.some((c) => c.args[0] === "use" || c.args[0] === "install")).toBe(false);
+  });
+});
+
+describe("软件装到其他盘", () => {
+  const appsRoot = "D:\\Apps";
+  const one = (name = "Git.Git") =>
+    makePlan({ packages: [{ id: "git", status: "install", installer: { kind: "winget", name } }] as ApplyPlan["packages"] });
+  /** 模拟 winget；codes 是每次 install 的退出码，honors 表示软件支持换位置 */
+  function machine({ codes = [0], honors = true, files = {} }: { codes?: number[]; honors?: boolean; files?: Record<string, string> } = {}) {
+    let n = 0;
+    const sys = createFakeSys({
+      platform: "windows",
+      files,
+      commands: async (_, args) => {
+        if (args[0] !== "install") return { exitCode: 0, stdout: "", stderr: "" };
+        const exitCode = codes[n++] ?? 0;
+        const at = args.indexOf("--location");
+        if (exitCode === 0 && honors && at >= 0) await sys.writeFile(`${args[at + 1]}\\app.exe`, "bin");
+        return { exitCode, stdout: "", stderr: "" };
+      },
+    });
+    /** 每次 install 传的位置 */
+    const locations = () =>
+      sys.execCalls.filter((c) => c.args[0] === "install").map((c) => (c.args.includes("--location") ? c.args[c.args.indexOf("--location") + 1] : undefined));
+    return { sys, locations };
+  }
+
+  test("每个软件装到自己的文件夹，装过去了就不标记", async () => {
+    const plan = makePlan({
+      packages: [
+        { id: "git", status: "install", installer: { kind: "winget", name: "Git.Git" } },
+        { id: "zed", status: "install", installer: { kind: "winget", name: "ZedIndustries.Zed" } },
+      ] as ApplyPlan["packages"],
+    });
+    const { sys, locations } = machine();
+    const result = await executeInstallPlan(plan, sys, { appsRoot });
+    expect(locations().sort()).toEqual(["D:\\Apps\\git", "D:\\Apps\\zed"]);
+    expect(result.results.map((r) => r.defaultLocation)).toEqual([undefined, undefined]);
+  });
+
+  test("XP 开头的商店软件照样传位置；9 开头的不传，并标记装在默认位置", async () => {
+    const xp = machine();
+    expect((await executeInstallPlan(one("XP89DCGQ3K6VLD"), xp.sys, { appsRoot })).results[0]!.defaultLocation).toBeUndefined();
+    expect(xp.locations()).toEqual(["D:\\Apps\\git"]);
+    const store = machine();
+    expect((await executeInstallPlan(one("9NKSQGP7F2NH"), store.sys, { appsRoot })).results[0]!.defaultLocation).toBe(true);
+    expect(store.locations()).toEqual([undefined]);
+  });
+
+  test("winget 说不支持换位置（0x59）时去掉位置重试一次", async () => {
+    for (const code of [0x59, -1978335143]) {
+      const { sys, locations } = machine({ codes: [code, 0] });
+      const result = await executeInstallPlan(one(), sys, { appsRoot });
+      expect(locations()).toEqual(["D:\\Apps\\git", undefined]);
+      expect(result.results[0]).toMatchObject({ status: "done", fresh: true, defaultLocation: true });
+    }
+  });
+
+  test("重试后仍失败就记为失败，不再试；其他错误（如用户取消）不重试", async () => {
+    const again = machine({ codes: [0x59, 0x59] });
+    const result = await executeInstallPlan(one(), again.sys, { appsRoot });
+    expect(result.results[0]!.status).toBe("failed");
+    expect(result.results[0]!.defaultLocation).toBeUndefined();
+    expect(again.locations()).toHaveLength(2);
+    const cancelled = machine({ codes: [0x0c] });
+    expect((await executeInstallPlan(one(), cancelled.sys, { appsRoot })).results[0]!.error).toContain("已取消");
+    expect(cancelled.locations()).toHaveLength(1);
+  });
+
+  test("装到当前用户时遇到 0x59：先去掉位置，仍按当前用户装；再失败才改用默认方式，也不再传位置", async () => {
+    const run = async (codes: number[]) => {
+      const { sys } = machine({ codes });
+      let elevated = 0;
+      await wingetInstall(sys, "Git.Git", { userScope: true, location: "D:\\Apps\\git", onElevate: () => elevated++, timeoutMs: 1000 });
+      return { elevated, calls: sys.execCalls.map((c) => c.args.slice(c.args.indexOf("--accept-source-agreements") + 1).join(" ")) };
+    };
+    expect(await run([0x59, 0])).toEqual({ elevated: 0, calls: ["--scope user --location D:\\Apps\\git", "--scope user"] });
+    expect(await run([0x59, 1, 0])).toEqual({ elevated: 1, calls: ["--scope user --location D:\\Apps\\git", "--scope user", ""] });
+    expect(await run([1, 0])).toEqual({ elevated: 1, calls: ["--scope user --location D:\\Apps\\git", "--location D:\\Apps\\git"] });
+  });
+
+  test("winget 成功但文件夹里没有东西：标记装在默认位置", async () => {
+    const { sys, locations } = machine({ honors: false });
+    const result = await executeInstallPlan(one(), sys, { appsRoot });
+    expect(locations()).toEqual(["D:\\Apps\\git"]);
+    expect(result.results[0]).toMatchObject({ status: "done", defaultLocation: true });
+  });
+
+  test("文件夹里原来就有东西：不传位置，原来的文件不动", async () => {
+    const { sys, locations } = machine({ files: { "D:\\Apps\\git\\我的笔记.txt": "a" } });
+    const result = await executeInstallPlan(one(), sys, { appsRoot });
+    expect(locations()).toEqual([undefined]);
+    expect(result.results[0]!.defaultLocation).toBe(true);
+    expect(await sys.readFile("D:\\Apps\\git\\我的笔记.txt")).toBe("a");
+  });
+
+  test("文件夹读不了：不影响安装，按没装过去处理", async () => {
+    const readDir = async () => { throw new Error("拒绝访问"); };
+    // 装之前就在、但看不了：不往里装
+    const before = machine({ files: { "D:\\Apps\\git\\a.txt": "a" } });
+    expect((await executeInstallPlan(one(), { ...before.sys, readDir }, { appsRoot })).results[0]).toMatchObject({ status: "done", defaultLocation: true });
+    expect(before.locations()).toEqual([undefined]);
+    // 装完后看不了
+    const after = machine();
+    expect((await executeInstallPlan(one(), { ...after.sys, readDir }, { appsRoot })).results[0]).toMatchObject({ status: "done", defaultLocation: true });
+    expect(after.locations()).toEqual(["D:\\Apps\\git"]);
+  });
+
+  test("本来就装好的不标记", async () => {
+    for (const code of [0x2b, 0x61]) {
+      const { sys } = machine({ codes: [code] });
+      const result = await executeInstallPlan(one(), sys, { appsRoot });
+      expect(result.results[0]).toMatchObject({ status: "done", fresh: false });
+      expect(result.results[0]!.defaultLocation).toBeUndefined();
+    }
+  });
+
+  test("不传 appsRoot、或用 brew 安装时，命令不变，也不标记", async () => {
+    const { sys } = machine();
+    const result = await executeInstallPlan(one(), sys);
+    expect(sys.execCalls.find((c) => c.args[0] === "install")!.args).toEqual([
+      "install", "--id", "Git.Git", "-e", "--source", "winget", "--silent", "--accept-package-agreements", "--accept-source-agreements",
+    ]);
+    expect(result.results[0]).not.toHaveProperty("defaultLocation");
+    const mac = createFakeSys({ platform: "macos", commands: () => ({ exitCode: 0, stdout: "", stderr: "" }) });
+    const plan = makePlan({ platform: "macos", packages: [{ id: "git", status: "install", installer: { kind: "brew", name: "git" } }] as ApplyPlan["packages"] });
+    expect((await executeInstallPlan(plan, mac, { appsRoot })).results[0]).not.toHaveProperty("defaultLocation");
+    expect(mac.execCalls.at(-1)!.args).toEqual(["install", "git"]);
+  });
+
+  test("总结里列出装在默认位置的软件：在结论之后、下一步之前，不算失败", () => {
+    const step = (name: string, defaultLocation?: boolean) => ({ step: { kind: "package" as const, name, detail: "" }, status: "done" as const, defaultLocation });
+    expect(formatInstallSummary({ results: [step("a", true), step("b", true), step("c")] }, { confirmed: true })).toBe(
+      ["✓ 完成", "这些软件没能换盘，装在默认位置：a、b", "打开新终端就能用。"].join("\n"),
+    );
   });
 });
 

@@ -36,6 +36,8 @@ export interface InstallStepResult {
   waitMs?: number;
   /** 用的是提前下载好的文件；没有提前下载这一步时不写 */
   prefetched?: boolean;
+  /** 选了其他盘，但这个软件没有装过去 */
+  defaultLocation?: boolean;
 }
 
 export interface InstallResult {
@@ -58,6 +60,8 @@ export interface ExecuteInstallOptions {
   now?: Date;
   /** 前面准备依赖时 mise 没装成功：运行环境和工具直接记为失败，原因用这句话 */
   miseUnavailable?: string;
+  /** 软件装到这个文件夹下，每个软件一个子文件夹，如 D:\Apps；没有选其他盘时不传。只对 winget 有效 */
+  appsRoot?: string;
   /** 每一项结束后调用（包括失败的），等它完成才开始下一项 */
   onStepDone?: (result: InstallStepResult) => Promise<void>;
 }
@@ -106,6 +110,10 @@ export async function backupMiseConfig(sys: Sys, backupDir: string, stamp: strin
   await sys.writeFile(target, await sys.readFile(configPath));
   return target;
 }
+
+/** 文件夹存在且不是空的；存在但读不了时返回 unreadable */
+const hasFiles = (sys: Sys, dir: string, unreadable: boolean): Promise<boolean> =>
+  sys.readDir(dir).then((files) => files.length > 0, async () => unreadable && (await sys.exists(dir)));
 
 /** 按计划安装（会改动电脑：调用前必须已经让用户确认过） */
 export async function executeInstallPlan(
@@ -161,8 +169,8 @@ export async function executeInstallPlan(
     if (downloaded) progress.update(1);
     const parse = createProgressParser(step.kind === "runtime" ? step.detail.split(", ").length : 1);
     const onOutput = (chunk: string) => progress.update(downloaded ? 1 : parse(chunk));
-    const finish = (status: "done" | "failed", error?: string, fresh = status === "done") => {
-      results.push({ step, status, error, fresh, totalMs: Date.now() - startedAt, waitMs, prefetched: waitMs === undefined ? undefined : downloaded !== undefined });
+    const finish = (status: "done" | "failed", error?: string, fresh = status === "done", defaultLocation?: boolean) => {
+      results.push({ step, status, error, fresh, totalMs: Date.now() - startedAt, waitMs, prefetched: waitMs === undefined ? undefined : downloaded !== undefined, ...(defaultLocation && { defaultLocation }) });
       progress.end(status === "done" ? undefined : (error ?? "失败"));
     };
 
@@ -176,15 +184,23 @@ export async function executeInstallPlan(
       }
       // winget 不读 HTTPS_PROXY（用系统代理），传 proxyEnv 只对 brew 有效
       const execOptions = { env: proxyEnv, timeoutMs: PACKAGE_TIMEOUT_MS, onOutput };
+      // 每个软件单独一个文件夹：有些卸载程序会删掉整个目录
+      const target = options.appsRoot && plan.platform === "windows" && installer.kind === "winget" ? joinFor("windows", options.appsRoot, pkg.id) : undefined;
+      // 里面已经有东西（或看不了）时可能是用户自己的，不往里装
+      const location = target && !(await hasFiles(sys, target, true)) ? target : undefined;
       const res =
         installer.kind === "winget"
-          ? await wingetInstall(sys, installer.name, execOptions)
+          ? await wingetInstall(sys, installer.name, { ...execOptions, location })
           : await sys.exec("brew", installer.kind === "cask" ? ["install", "--cask", installer.name] : ["install", installer.name], execOptions);
       const ok = installer.kind === "winget" ? wingetInstallOk(res) : res.exitCode === 0;
       // winget 用过会自己删；没用上的（如已经有别的版本）这里删。失败时留着，重新运行不用再下载
       if (ok && downloaded) await sys.removeFile(downloaded).catch(() => {});
-      if (ok) finish("done", undefined, res.exitCode === 0);
-      else finish("failed", installer.kind === "winget" ? wingetFailure(res, PACKAGE_TIMEOUT_MS) : failureReason(res, PACKAGE_TIMEOUT_MS));
+      if (ok) {
+        const fresh = res.exitCode === 0;
+        // 软件不支持换位置时 winget 多半不报错，只能看文件夹里有没有东西
+        const defaultLocation = target !== undefined && fresh && !(location && (await hasFiles(sys, location, false)));
+        finish("done", undefined, fresh, defaultLocation);
+      } else finish("failed", installer.kind === "winget" ? wingetFailure(res, PACKAGE_TIMEOUT_MS) : failureReason(res, PACKAGE_TIMEOUT_MS));
       return;
     }
 
@@ -330,6 +346,8 @@ export function formatInstallSummary(result: Pick<InstallResult, "results">, opt
       ].join("\n"),
     );
   }
+  const elsewhere = result.results.filter((r) => r.status === "done" && r.defaultLocation).map((r) => r.step.name);
+  if (elsewhere.length > 0) blocks.push(`这些软件没能换盘，装在默认位置：${elsewhere.join("、")}`);
   if (options.notice) blocks.push(options.notice);
 
   const next: string[] = [];

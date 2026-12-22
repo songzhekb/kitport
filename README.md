@@ -11,7 +11,7 @@
 irm https://kitport.kelvoid.com/install.ps1 | iex
 ```
 
-第一台电脑运行 `kp init`，其他电脑运行 `kp sync`。macOS 的安装脚本已写好，还没有在真机上验证；软件设置的同步和日常双向同步还在开发。
+第一台电脑运行 `kp init`，其他电脑运行 `kp sync`。macOS 的安装脚本已写好，还没有在真机上验证；设置同步目前支持 Zed 和 Obsidian（只在 Windows 之间）；有第二块硬盘时可以选软件装到哪个盘或文件夹。日常双向同步还在开发。
 
 `kp init` 会把从微软商店装的软件名称发给微软，用来查询安装用的 ID。
 

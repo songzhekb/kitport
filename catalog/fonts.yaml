@@ -1,0 +1,25 @@
+# 常见字体的官方下载页（2026-12-23 逐个打开核对过）
+#
+# 作用：设置用到、但本机没有的字体，告诉用户去哪里下载。没收录的只显示名称。
+# winget 几乎装不了这些字体（只有个别的 Nerd Font 和 Hack），所以都由用户自己装。
+# 键是字体名，不分大小写；* 代表任意文字，写在前面的先匹配。
+
+schema_version: 1
+
+fonts:
+  "*Nerd Font*": https://www.nerdfonts.com/font-downloads
+  JetBrains Mono*: https://www.jetbrains.com/lp/mono/
+  Cascadia *: https://github.com/microsoft/cascadia-code/releases
+  Fira Code*: https://github.com/tonsky/FiraCode/releases
+  Source Code Pro*: https://github.com/adobe-fonts/source-code-pro/releases
+  Hack: https://github.com/source-foundry/Hack/releases
+  Inter: https://rsms.me/inter/
+  Inter Variable: https://rsms.me/inter/
+  Inter Display: https://rsms.me/inter/
+  Maple Mono*: https://github.com/subframe7536/maple-font/releases
+  LXGW WenKai*: https://github.com/lxgw/LxgwWenKai/releases
+  霞鹜文楷*: https://github.com/lxgw/LxgwWenKai/releases
+  Sarasa *: https://github.com/be5invis/Sarasa-Gothic/releases
+  更纱黑体*: https://github.com/be5invis/Sarasa-Gothic/releases
+  IBM Plex *: https://github.com/IBM/plex/releases
+  Noto *: https://fonts.google.com/noto

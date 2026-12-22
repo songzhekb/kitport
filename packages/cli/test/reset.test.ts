@@ -298,3 +298,72 @@ describe("kp reset 的勾选画面", () => {
     expect(out).toContain("磁盘已满");
   });
 });
+
+describe("kp reset：开发环境装在其他盘", () => {
+  const DIR = "D:\\Dev\\mise";
+  const DIR_RECORDS = [...RECORDS, { kind: "mise-dir" }];
+
+  async function onOtherDrive(installed: object[]) {
+    const sys = machine(installed);
+    sys.setEnv("MISE_DATA_DIR", DIR);
+    await sys.writeUserEnv("MISE_DATA_DIR", DIR, "String");
+    await sys.writeUserEnv("Path", `C:\\bin;${DIR}\\shims`, "ExpandString");
+    sys.userEnvWrites.length = 0;
+    return sys;
+  }
+
+  test("和 mise 合成一行；最后才删位置设置，PATH 里去掉的是新位置", async () => {
+    const sys = await onOtherDrive(DIR_RECORDS);
+    const { code, out } = await run(sys, ["yes"]);
+    expect(code).toBe(0);
+    expect(out).toContain("3. mise（版本管理工具）\n其他已有的：");
+    expect(out).toContain("✓ 已删除：node 22.11.0、mise、jq\n✓ 用户 PATH 已恢复原样");
+    expect(sys.userEnvWrites.map((w) => w.value)).toEqual(["C:\\bin"]);
+    expect(sys.userEnvRemovals).toEqual(["MISE_DATA_DIR"]);
+    expect(sys.env("MISE_DATA_DIR")).toBeUndefined();
+    expect(JSON.parse(await sys.readFile(STATE))).toEqual({ installed: [] });
+  });
+
+  test("勾选画面里也只有一行 mise", async () => {
+    const sys = await onOtherDrive(DIR_RECORDS);
+    const { code, frames, kept } = await runScreen(sys, "\ryes\r");
+    expect(code).toBe(0);
+    expect(frames[0]).toContain("已选 3 项");
+    expect(kept[0]!.trim().split("\n")).toHaveLength(3);
+    expect(sys.userEnvRemovals).toEqual(["MISE_DATA_DIR"]);
+  });
+
+  test("没有记录（用户自己设的）、或没有选 mise：不动位置设置", async () => {
+    const own = await onOtherDrive(RECORDS);
+    await run(own, ["yes"]);
+    expect(own.userEnvRemovals).toEqual([]);
+    const onlyJq = await onOtherDrive(DIR_RECORDS);
+    await run(onlyJq, ["2", "yes"]);
+    expect(onlyJq.userEnvRemovals).toEqual([]);
+    expect(JSON.parse(await onlyJq.readFile(STATE)).installed).toContainEqual({ kind: "mise-dir" });
+  });
+
+  test("mise 没删掉时保留位置设置和记录", async () => {
+    const sys = await onOtherDrive(DIR_RECORDS);
+    const exec = sys.exec;
+    sys.exec = async (command, args = [], options) =>
+      command === "winget" && args.includes("jdx.mise") ? { exitCode: 1, stdout: "", stderr: "出错了" } : exec(command, args, options);
+    const { code, out } = await run(sys, ["yes"]);
+    expect(code).toBe(1);
+    expect(sys.userEnvRemovals).toEqual([]);
+    expect(out).toContain("开发环境的位置设置 没有成功：mise 还在，先保留");
+    expect(JSON.parse(await sys.readFile(STATE)).installed).toEqual([{ kind: "mise" }, { kind: "mise-dir" }]);
+  });
+
+  test("mise 已经被用户自己删掉时，位置设置单独一行", async () => {
+    const sys = await onOtherDrive([{ kind: "mise-dir" }]);
+    const exec = sys.exec;
+    sys.exec = async (command, args = [], options) =>
+      command === "mise" ? { exitCode: -1, stdout: "", stderr: "", notFound: true } : exec(command, args, options);
+    const { code, out } = await run(sys, ["1", "yes"]);
+    expect(code).toBe(0);
+    expect(out).toContain("1. 开发环境的位置设置");
+    expect(out).toContain("✓ 已删除：开发环境的位置设置");
+    expect(sys.userEnvRemovals).toEqual(["MISE_DATA_DIR"]);
+  });
+});

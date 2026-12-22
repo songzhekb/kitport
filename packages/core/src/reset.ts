@@ -2,7 +2,7 @@
 // 在终端里勾选（默认勾选有记录的「kitport 装的」）；不是终端时按编号选。不碰 nvm 等版本管理器，也不删 kp 本身和备份。
 import { defaultFixFor, versionMatches } from "./apply.ts";
 import { backupStamp, failureReason, joinFor, wingetFailure, wingetUninstall } from "./common.ts";
-import { removeShimsFromPath, restoreWindowsAppsOrder, type DepsState } from "./deps.ts";
+import { MISE_DATA_DIR, removeShimsFromPath, restoreWindowsAppsOrder, type DepsState } from "./deps.ts";
 import { backupMiseConfig } from "./install.ts";
 import type { ResolvedManifest } from "./manifest.ts";
 import type { MachineState } from "./scan.ts";
@@ -74,6 +74,12 @@ export function planReset({ deps, machine, ghLoggedIn, installed, manifest }: Re
   if (order) items.push({ record: order, label: "PATH 的顺序", recorded: true });
   if (deps.miseShimsEnabled) items.push({ record: { kind: "shims" }, label: "PATH 里的 mise 目录", recorded: has("shims") });
   if (deps.miseInstalled) items.push({ record: { kind: "mise" }, label: "mise", recorded: has("mise") });
+  // 只删 kitport 设的。mise 还在时跟着 mise 一起删，单独删会让它找不到装好的版本；
+  // mise 装着但当前终端找不到时先不列出
+  const miseDir = installed.find((r) => r.kind === "mise-dir");
+  if (miseDir && (deps.miseInstalled || !machine.wingetIds.has("jdx.mise"))) {
+    items.push({ record: miseDir, label: "开发环境的位置设置", recorded: !deps.miseInstalled || has("mise") });
+  }
   if (ghLoggedIn) items.push({ record: { kind: "login" }, label: "GitHub 登录", recorded: has("login") });
   if (deps.ghInstalled) items.push({ record: { kind: "gh" }, label: "gh", recorded: has("gh") });
 
@@ -81,9 +87,14 @@ export function planReset({ deps, machine, ghLoggedIn, installed, manifest }: Re
 }
 
 const isPath = (i: ResetItem) => i.record.kind === "shims" || i.record.kind === "path-order";
-const labels = (items: ResetItem[]) => items.filter((i) => !isPath(i)).map((i) => i.label);
+const isMiseDir = (i: ResetItem) => i.record.kind === "mise-dir";
+/** PATH 另外说明；位置设置和 mise 一起删时不单独说 */
+const labels = (items: ResetItem[]) => {
+  const withMise = items.some((i) => i.record.kind === "mise");
+  return items.filter((i) => !isPath(i) && !(withMise && isMiseDir(i))).map((i) => i.label);
+};
 
-/** 可以按编号选择的一行；gh 和它的登录状态、mise 和它的 PATH 设置各合成一行 */
+/** 可以按编号选择的一行；gh 和它的登录状态、mise 和它的 PATH、位置设置各合成一行 */
 export interface ResetChoice {
   label: string;
   /** 分两列显示时用：名称和补充说明（版本等） */
@@ -101,8 +112,10 @@ export function resetChoices(items: ResetItem[]): ResetChoice[] {
     const find = (kind: InstalledRecord["kind"]) => group.find((i) => i.record.kind === kind);
     const [mise, gh, login] = [find("mise"), find("gh"), find("login")];
     const paths = group.filter(isPath);
+    const dirs = group.filter(isMiseDir);
     return group.flatMap((i): ResetChoice[] => {
-      if (i === mise) return [{ label: "mise（版本管理工具）", name: "mise", detail: "版本管理工具", recorded, items: [...paths, i] }];
+      if (i === mise) return [{ label: "mise（版本管理工具）", name: "mise", detail: "版本管理工具", recorded, items: [...paths, i, ...dirs] }];
+      if (isMiseDir(i) && mise) return [];
       if (isPath(i)) return mise || i !== paths[0] ? [] : [{ label: "恢复用户 PATH", name: "恢复用户 PATH", recorded, items: paths }];
       if (i === login && gh) return [];
       if (i === gh && login) return [{ label: "gh（包括 GitHub 登录）", name: "gh", detail: "包括 GitHub 登录", recorded, items: [login, gh] }];
@@ -137,7 +150,7 @@ export interface ResetResult {
 }
 
 const UNINSTALL_TIMEOUT_MS = 10 * 60 * 1000;
-const ORDER: InstalledRecord["kind"][] = ["runtime", "tool", "path-order", "shims", "mise", "package", "login", "gh"];
+const ORDER: InstalledRecord["kind"][] = ["runtime", "tool", "path-order", "shims", "mise", "mise-dir", "package", "login", "gh"];
 
 /** 按执行顺序排列（mise 要在它装的版本之后删） */
 export function inResetOrder<T>(list: T[], itemOf: (entry: T) => ResetItem): T[] {
@@ -212,6 +225,19 @@ export async function executeReset(
         break;
       case "mise":
         error = await removePackage(native === "winget" ? "jdx.mise" : "mise", native);
+        break;
+      case "mise-dir":
+        // 前面几步要靠它找到位置，所以最后删；mise 没删掉时还要用
+        if (results.some((r) => r.item.record.kind === "mise" && r.error)) {
+          error = "mise 还在，先保留";
+          break;
+        }
+        try {
+          await sys.removeUserEnv(MISE_DATA_DIR);
+          sys.setEnv(MISE_DATA_DIR, undefined);
+        } catch (e) {
+          error = e instanceof Error ? e.message : String(e);
+        }
         break;
       case "package":
         error = await removePackage(name!, item.installer);

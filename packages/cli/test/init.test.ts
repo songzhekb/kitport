@@ -90,6 +90,70 @@ describe("kp init", () => {
     expect(other.text).toContain("✓ 已保存：https://github.com/bob/my-kit");
   });
 
+  describe("软件设置", () => {
+    const ZED = "C:\\Users\\demo\\AppData\\Roaming\\Zed\\settings.json";
+    const machine = async (repos: Parameters<typeof simulatedMachine>[2] = new Map()) => {
+      const sys = simulatedMachine("new", 0, repos);
+      await sys.exec("winget", ["install", "--id", "GitHub.cli"]);
+      await exec(sys, "auth", "login");
+      await sys.writeFile(ZED, '{"theme": "One Dark", "ui_font_size": 16, "proxy": "SECRET"}');
+      return { sys, repos };
+    };
+
+    test("和清单一起保存，只存允许的设置项；没变化时直接说明；改了设置会提醒替换", async () => {
+      const { sys, repos } = await machine();
+      const { code, text } = await init(sys, ["", ""]);
+      expect(code).toBe(0);
+      expect(text).toContain("软件 2 项，软件设置 1 项");
+      const repo = repos.get("alice/my-kit")!;
+      expect(JSON.parse(repo.settings!)).toEqual({ schema_version: 1, apps: [{ app: "zed", platform: "windows", files: { "settings.json": { theme: "One Dark", ui_font_size: 16 } } }] });
+      expect(repo.settings).not.toContain("SECRET");
+      expect(repo.file).not.toContain("zed");
+
+      expect((await init(sys, ["", ""])).text).toContain("✓ 清单没有变化");
+
+      await sys.writeFile(ZED, '{"theme": "Ayu", "ui_font_size": 16}');
+      const changed = await init(sys, ["", "y"]);
+      expect(changed.text).toContain("会替换仓库里的旧清单");
+      expect(repo.settings).toContain("Ayu");
+    });
+
+    test("都不勾选：仓库里没有时不写空的，已有时清空", async () => {
+      const { sys, repos } = await machine();
+      // 第二页是设置，按空格取消勾选
+      await init(sys, ["", ""], "\r \r");
+      expect(repos.get("alice/my-kit")!.settings).toBeUndefined();
+      await init(sys, ["", ""], "\r\r");
+      expect(repos.get("alice/my-kit")!.settings).toContain("One Dark");
+      await init(sys, ["", "y"], "\r \r");
+      expect(JSON.parse(repos.get("alice/my-kit")!.settings!).apps).toEqual([]);
+    });
+
+    test("以前只存过清单：加上设置不算替换", async () => {
+      const { sys, repos } = await machine();
+      await init(sys, ["", ""], "\r \r");
+      const { text } = await init(sys, ["", ""]);
+      expect(text).not.toContain("会替换");
+      expect(repos.get("alice/my-kit")!.settings).toContain("One Dark");
+    });
+
+    test("本机没有可以同步的设置：不动仓库里的", async () => {
+      const { sys, repos } = await machine();
+      await init(sys, ["", ""]);
+      await sys.removeFile(ZED);
+      expect((await init(sys, ["", ""], "\r")).text).toContain("✓ 清单没有变化");
+      expect(repos.get("alice/my-kit")!.settings).toContain("One Dark");
+    });
+
+    test("没保存就退出：重新运行时设置也接着保存", async () => {
+      const { sys, repos } = await machine();
+      await init(sys, ["", "n"]);
+      const again = await init(sys, ["", ""], "");
+      expect(again.text).toContain("上次的清单还没保存（软件 2 项，软件设置 1 项）。");
+      expect(repos.get("alice/my-kit")!.settings).toContain("One Dark");
+    });
+  });
+
   test("仓库名被别的仓库占用：换一个名字", async () => {
     const sys = simulatedMachine("new", 0);
     await sys.exec("winget", ["install", "--id", "GitHub.cli"]);

@@ -9,6 +9,7 @@ import {
   detectPlatform,
   parseRegQueryOutput,
 } from "../src/index.ts";
+import { REMOVE_USER_ENV_PS } from "../src/sys.ts";
 
 describe("detectPlatform", () => {
   test("映射 Node/Bun 平台名", () => {
@@ -289,4 +290,58 @@ describe("exec 的实时输出", () => {
     expect(slow.timedOut).toBe(true);
     expect((await sys.exec("no-such-command-kitport", [], { pty: true })).notFound).toBe(true);
   });
+});
+
+describe("setEnv / removeUserEnv", () => {
+  test("setEnv 只改当前进程，env() 和启动的程序都能看到；undefined 为删除", async () => {
+    const sys = createRealSys();
+    const print = async () => (await sys.exec(process.execPath, ["-e", 'console.log(process.env.KITPORT_TEST_SETENV ?? "空")'])).stdout.trim();
+    try {
+      sys.setEnv("KITPORT_TEST_SETENV", "D:\\开发");
+      expect(sys.env("KITPORT_TEST_SETENV")).toBe("D:\\开发");
+      expect(await print()).toBe("D:\\开发");
+      // Windows 上大小写不同也是同一个变量
+      if (process.platform === "win32") sys.setEnv("kitport_test_setenv", undefined);
+      else sys.setEnv("KITPORT_TEST_SETENV", undefined);
+      expect(sys.env("KITPORT_TEST_SETENV")).toBeUndefined();
+      expect(await print()).toBe("空");
+    } finally {
+      delete process.env.KITPORT_TEST_SETENV;
+    }
+  });
+
+  test("FakeSys：setEnv 在 Windows 上不区分大小写；removeUserEnv 有记录，变量不存在时不报错", async () => {
+    const sys = createFakeSys({ env: { Mise_Data_Dir: "C:\\a" }, registry: { "HKCU\\Environment\\MISE_DATA_DIR": "C:\\a" } });
+    sys.setEnv("MISE_DATA_DIR", "D:\\b");
+    expect(sys.env("mise_data_dir")).toBe("D:\\b");
+    sys.setEnv("mise_data_dir", undefined);
+    expect(sys.env("MISE_DATA_DIR")).toBeUndefined();
+    await sys.removeUserEnv("MISE_DATA_DIR");
+    await sys.removeUserEnv("MISE_DATA_DIR");
+    expect(await sys.readUserEnv("MISE_DATA_DIR")).toEqual({ value: "", kind: undefined });
+    expect(sys.userEnvRemovals).toEqual(["MISE_DATA_DIR", "MISE_DATA_DIR"]);
+  });
+
+  // 只对临时键运行，不碰真实的 HKCU\Environment
+  test.if(process.platform === "win32")("删除脚本：只删指定的变量；变量或键不存在时不报错", async () => {
+    const sys = createRealSys();
+    const subkey = `Software\\kitport-test-${process.pid}-${Date.now()}`;
+    const key = `HKCU\\${subkey}`;
+    const remove = async () =>
+      (await sys.exec("powershell", ["-NoProfile", "-NonInteractive", "-Command", REMOVE_USER_ENV_PS], {
+        env: { KITPORT_REG_SUBKEY: subkey, KITPORT_ENV_NAME: "MISE_DATA_DIR" },
+        timeoutMs: 15000,
+      })).exitCode;
+    try {
+      expect(await remove()).toBe(0);
+      for (const name of ["MISE_DATA_DIR", "Other"]) await sys.exec("reg", ["add", key, "/v", name, "/d", "D:\\x", "/f"]);
+      expect(await sys.readRegistryValue(key, "MISE_DATA_DIR")).toBe("D:\\x");
+      expect(await remove()).toBe(0);
+      expect(await sys.readRegistryValue(key, "MISE_DATA_DIR")).toBeUndefined();
+      expect(await sys.readRegistryValue(key, "Other")).toBe("D:\\x");
+      expect(await remove()).toBe(0);
+    } finally {
+      await sys.exec("reg", ["delete", key, "/f"]);
+    }
+  }, 30000);
 });

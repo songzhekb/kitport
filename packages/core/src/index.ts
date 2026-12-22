@@ -1,4 +1,4 @@
-export const VERSION = "0.1.6";
+export const VERSION = "0.2.0";
 
 export { classifyBrew, classifyStore, classifyWindows, filtersSchemaVersion } from "./filters.ts";
 export type { Verdict, WindowsItem } from "./filters.ts";
@@ -32,7 +32,7 @@ export type {
   ProxySource,
 } from "./network.ts";
 
-export { addInstalled, readInitDraft, readInstalled, readLastManifest, readUpdateCheck, removeInstalled, saveInitDraft, saveLastManifest, saveUpdateCheck } from "./state.ts";
+export { addInstalled, readInitDraft, readInstallDir, readInstalled, readLastManifest, readSyncedSettings, readUpdateCheck, removeInstalled, saveInitDraft, saveInstallDir, saveLastManifest, saveSyncedSettings, saveUpdateCheck } from "./state.ts";
 export type { InstalledKind, InstalledRecord, UpdateCheck } from "./state.ts";
 export { depNames, formatReview, reviewNotes, reviewPrompt, reviewRows, parseNumbers, parseReviewAnswer, reviewNames, withoutSteps } from "./review.ts";
 export type { ReviewAnswer, ReviewRow } from "./review.ts";
@@ -141,8 +141,19 @@ export type { SelfUpdateOptions, SelfUpdateResult } from "./self-update.ts";
 
 export { formatManifest } from "./manifest-writer.ts";
 export type { ManifestContent } from "./manifest-writer.ts";
-export { createKitRepo, currentAccount, DEFAULT_KIT_REPO_NAME, findKitRepos, inspectRepo, saveKitFile } from "./kit-repo.ts";
+export { createKitRepo, currentAccount, DEFAULT_KIT_REPO_NAME, findKitRepos, inspectRepo, readSettingsFile, saveKitFiles } from "./kit-repo.ts";
 export type { GitHubAccount, KitFile, KitRepo, KitRepoFailure, KitRepoFailureReason, KitRepoOptions, KitRepoResult, RepoInspection } from "./kit-repo.ts";
-export { categoryOf, findApp, packageKeyFor } from "./apps.ts";
+export { appName, categoryOf, findApp, packageKeyFor } from "./apps.ts";
 export type { AppCategory, AppInfo } from "./apps.ts";
 export { composeManifest, describeApp, withoutCurrent } from "./compose.ts";
+export { parseJsonc, pickKeys, scanSettings, settingsRules } from "./settings.ts";
+export type { AppSettings, SettingsFile, SettingsRules, SettingsScan } from "./settings.ts";
+export { applyRestore, planRestore, runningApps } from "./settings-restore.ts";
+export type { RestoreChange, RestorePlan, RestoreResult, RestoreSkip } from "./settings-restore.ts";
+export { pickFolder } from "./pick-folder.ts";
+export { appsRoot, checkDrive, devRoot, listDrives, parseInstallDir, systemDrive } from "./drives.ts";
+export type { Drive } from "./drives.ts";
+export { findMissingFonts } from "./fonts.ts";
+export type { MissingFont } from "./fonts.ts";
+export { formatSettings, formatStored, parseSettings, SETTINGS_FILE } from "./settings-file.ts";
+export type { StoredAppSettings } from "./settings-file.ts";

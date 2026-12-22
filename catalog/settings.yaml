@@ -1,0 +1,133 @@
+# 软件设置的位置，和允许同步的设置项（2026-12-23，Zed 的名称按官方默认设置核对过）
+#
+# 作用：kp 只取这里列出的设置项，其余的不保存、不上传，只告诉用户名称。加一个软件只要加一段，不用改程序。
+# - 键：软件 ID，和 apps.yaml 一致
+# - dir：设置所在的文件夹，按系统写；没写的系统不处理。开头可以用 %APPDATA%
+# - vaults：设置分散在各个笔记库里时，写记录笔记库位置的文件；dir 是笔记库里的文件夹
+# - files：文件名 → 规则
+#   - keys：允许同步的设置项。写名称表示整项都取；写「名称: [子项]」表示只取里面的几项；末尾可以写 *
+#   - whole: true：整个文件都是可以同步的内容（如快捷键）
+#   - label：整个文件同步时显示的名称
+#   - os_specific: true：内容和系统绑定，只在相同系统之间同步
+#   - fonts：值是字体名的设置项（写法和 keys 一样）
+# - process：软件运行时会把设置写回文件的，写进程名，还原前要先关闭（Zed 会自己读取文件的改动，不用写）
+# - builtin_fonts：软件自带的字体，不用另外安装
+#
+# 不要列入：可能放密钥的（账号、代理、AI 服务、MCP、环境变量）、本机路径、要运行的命令。
+# 设置跟着账号走的软件（登录后自己会同步）不用收录。
+
+schema_version: 1
+
+settings:
+  zed:
+    dir: { windows: "%APPDATA%/Zed" }
+    builtin_fonts: [.ZedMono, .ZedSans, Zed Plex Mono, Zed Plex Sans, Zed Mono, Zed Sans]
+    files:
+      settings.json:
+        fonts: [buffer_font_family, buffer_font_fallbacks, ui_font_family, ui_font_fallbacks, agent_ui_font_family, agent_buffer_font_family, { terminal: [font_family, font_fallbacks] }]
+        keys:
+          # 外观
+          - theme
+          - icon_theme
+          - buffer_font_*
+          - buffer_line_height
+          - ui_font_*
+          - agent_ui_font_*
+          - agent_buffer_font_*
+          - git_commit_buffer_font_size
+          - text_rendering_mode
+          - unnecessary_code_fade
+          - active_pane_modifiers
+          - centered_layout
+          - markdown_preview
+          - minimum_contrast_for_highlights
+          # 界面
+          - bottom_dock_layout
+          - pane_split_direction_*
+          - title_bar
+          - toolbar
+          - tab_bar
+          - tabs
+          - preview_tabs
+          - max_tabs
+          - scrollbar
+          - minimap
+          - gutter
+          - indent_guides
+          - sticky_scroll
+          - status_bar
+          - project_panel
+          - outline_panel
+          - git_panel
+          - collaboration_panel
+          - cli_default_open_behavior
+          - default_open_behavior
+          - restore_on_startup
+          - confirm_quit
+          - when_closing_with_no_tabs
+          - on_last_window_closed
+          # 编辑
+          - base_keymap
+          - vim_mode
+          - vim
+          - helix_mode
+          - multi_cursor_modifier
+          - cursor_blink
+          - cursor_shape
+          - current_line_highlight
+          - selection_highlight
+          - rounded_selection
+          - hide_mouse
+          - relative_line_numbers
+          - show_whitespaces
+          - show_wrap_guides
+          - wrap_guides
+          - soft_wrap
+          - soft_wrap_indent
+          - preferred_line_length
+          - tab_size
+          - hard_tabs
+          - auto_indent
+          - auto_indent_on_paste
+          - use_autoclose
+          - use_auto_surround
+          - colorize_brackets
+          - inlay_hints
+          - autosave
+          - format_on_save
+          - remove_trailing_whitespace_on_save
+          - ensure_final_newline_on_save
+          - scroll_beyond_last_line
+          - vertical_scroll_margin
+          - scroll_sensitivity
+          - mouse_wheel_zoom
+          - search
+          - use_smartcase_search
+          - show_completions_on_input
+          - show_completion_documentation
+          - auto_signature_help
+          - diff_view_style
+          # 功能开关
+          - show_edit_predictions
+          - disable_ai
+          - auto_update
+          - telemetry
+          - auto_install_extensions
+          - agent: [enabled, button, dock, default_width, default_height, default_model, favorite_models, model_parameters, notify_when_agent_waiting, play_sound_when_agent_done, use_modifier_to_send]
+          # shell、env、working_directory 是命令、环境变量和本机路径
+          - terminal: [dock, button, default_width, default_height, font_*, line_height, blinking, cursor_shape, copy_on_select, keep_selection_on_copy, toolbar, scrollbar, max_scroll_history_lines, scroll_multiplier, minimum_contrast, bell]
+      keymap.json: { whole: true, label: 快捷键, os_specific: true }
+
+  obsidian:
+    vaults: { windows: "%APPDATA%/obsidian/obsidian.json" }
+    dir: { windows: .obsidian }
+    process: { windows: Obsidian.exe }
+    files:
+      appearance.json:
+        fonts: [interfaceFontFamily, textFontFamily, monospaceFontFamily]
+        keys: [theme, cssTheme, accentColor, baseFontSize, baseFontSizeAction, interfaceFontFamily, textFontFamily, monospaceFontFamily, nativeMenus, showRibbon, showViewHeader, translucency]
+      app.json:
+        # attachmentFolderPath、userIgnoreFilters 等含有笔记库里的文件夹名，不取
+        keys: [readableLineLength, strictLineBreaks, showLineNumber, showIndentGuide, showInlineTitle, showFrontmatter, propertiesInDocument, foldHeading, foldIndent, spellcheck, spellcheckLanguages, vimMode, livePreview, defaultViewMode, autoPairBrackets, autoPairMarkdown, smartIndentList, useTab, tabSize, rightToLeft, autoConvertHtml, focusNewTab, alwaysUpdateLinks, promptDelete, trashOption, newLinkFormat, useMarkdownLinks]
+      core-plugins.json: { whole: true, label: 核心插件开关 }
+      hotkeys.json: { whole: true, label: 快捷键, os_specific: true }

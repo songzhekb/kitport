@@ -82,6 +82,8 @@ export interface WingetInstallOptions {
   /** 装到当前用户，不需要管理员权限；没有这种安装包时自动改用默认方式，改用前调用 onElevate */
   userScope?: boolean;
   onElevate?: () => void;
+  /** 装到这个文件夹；软件不支持时会装到默认位置，winget 不一定报错，要自己核对 */
+  location?: string;
   onOutput?: (chunk: string) => void;
   env?: Record<string, string>;
   timeoutMs: number;
@@ -90,16 +92,29 @@ export interface WingetInstallOptions {
 /** 微软商店的 ID：9 开头 12 位，或 XP 开头 14 位 */
 export const isStoreId = (id: string) => /^(9[A-Z0-9]{11}|XP[A-Z0-9]{12})$/i.test(id);
 
+/** 清单写明不支持 --location：0x8A150059（只剩低 8 位，见 ExecResult.exitCode） */
+const UNSUPPORTED_ARGUMENT_CODE = 0x59;
+
 /** 用 winget 安装一个软件。指定软件源：不指定时，任何一个源连不上（如公司网络挡了微软商店）都会装不上。winget 只在终端里显示下载进度，所以在伪终端里运行 */
 export async function wingetInstall(sys: Sys, id: string, options: WingetInstallOptions): Promise<ExecResult> {
   const args = ["install", "--id", id, "-e", "--source", isStoreId(id) ? "msstore" : "winget", "--silent", "--accept-package-agreements", "--accept-source-agreements"];
   const execOptions = { env: options.env, timeoutMs: options.timeoutMs, pty: true, onOutput: options.onOutput };
+  // 9 开头的商店软件由系统决定位置
+  let location = isStoreId(id) && id.startsWith("9") ? undefined : options.location;
+  const run = async (extra: string[]): Promise<ExecResult> => {
+    if (location) {
+      const res = await sys.exec("winget", [...args, ...extra, "--location", location], execOptions);
+      if (res.timedOut || res.notFound || (res.exitCode & 0xff) !== UNSUPPORTED_ARGUMENT_CODE) return res;
+      location = undefined;
+    }
+    return sys.exec("winget", [...args, ...extra], execOptions);
+  };
   if (options.userScope) {
-    const res = await sys.exec("winget", [...args, "--scope", "user"], execOptions);
+    const res = await run(["--scope", "user"]);
     if (wingetInstallOk(res) || res.timedOut || res.notFound) return res;
     options.onElevate?.();
   }
-  return sys.exec("winget", args, execOptions);
+  return run([]);
 }
 
 /**
