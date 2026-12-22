@@ -49,7 +49,7 @@ describe("selfUpdate", () => {
     const sys = installedSys({});
     const r = await selfUpdate(sys, { ...base, scriptPath: "C:\\src\\kitport\\packages\\cli\\src\\main.ts" });
     expect(r.kind).toBe("not-installed");
-    expect(formatSelfUpdateResult(r, "windows")).toContain("irm kitport.kelvoid.com/install.ps1 | iex");
+    expect(formatSelfUpdateResult(r, "windows")).toContain("irm https://kitport.kelvoid.com/install.ps1 | iex");
     expect(sys.httpCalls).toEqual([]);
   });
 
@@ -63,7 +63,7 @@ describe("selfUpdate", () => {
     const sys = installedSys({ [`${BASE}/release.json`]: release("0.2.0", "1.6.0") });
     const r = await selfUpdate(sys, base);
     expect(r.kind).toBe("needs-runtime");
-    expect(formatSelfUpdateResult(r, "macos")).toContain("curl -fsSL kitport.kelvoid.com/install.sh | sh");
+    expect(formatSelfUpdateResult(r, "macos")).toContain("curl -fsSL https://kitport.kelvoid.com/install.sh | sh");
     expect(await sys.readFile(SCRIPT)).toBe("old kp");
   });
 

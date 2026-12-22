@@ -53,11 +53,11 @@ README 首屏只放两行，按系统分开（README 同时写明依赖 GitHub�
 
 ```powershell
 # Windows
-irm kitport.kelvoid.com/install.ps1 | iex
+irm https://kitport.kelvoid.com/install.ps1 | iex
 ```
 ```bash
 # macOS
-curl -fsSL kitport.kelvoid.com/install.sh | sh
+curl -fsSL https://kitport.kelvoid.com/install.sh | sh
 ```
 
 安装成功后只提示一件事：

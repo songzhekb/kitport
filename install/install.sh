@@ -1,5 +1,5 @@
 #!/bin/sh
-# kitport 安装脚本（macOS）：curl -fsSL kitport.kelvoid.com/install.sh | sh
+# kitport 安装脚本（macOS）：curl -fsSL https://kitport.kelvoid.com/install.sh | sh
 # 用 POSIX sh 写（curl | sh 时不一定是 bash）。说明见 docs/install.md。
 set -eu
 
@@ -57,7 +57,7 @@ arch="${KITPORT_ARCH:-$(uname -m)}"
 case "$os" in
   Darwin) bun_os=darwin ;;
   Linux) bun_os=linux ;;
-  *) fail "这个安装脚本只支持 macOS（当前系统：$os）。Windows 请在 PowerShell 里运行：irm kitport.kelvoid.com/install.ps1 | iex" ;;
+  *) fail "这个安装脚本只支持 macOS（当前系统：$os）。Windows 请在 PowerShell 里运行：irm https://kitport.kelvoid.com/install.ps1 | iex" ;;
 esac
 case "$arch" in
   arm64 | aarch64) bun_zip="bun-$bun_os-aarch64.zip" ;;

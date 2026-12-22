@@ -1,4 +1,4 @@
-﻿# kitport 安装脚本（Windows）：irm kitport.kelvoid.com/install.ps1 | iex
+﻿# kitport 安装脚本（Windows）：irm https://kitport.kelvoid.com/install.ps1 | iex
 # 这是源文件。发布的 dist/install.ps1 由 scripts/build-installer.ts 生成：去掉注释，
 # 把单引号里的中文转成 Base64（irm 可能按错误的编码解码中文），保证文件只含 ASCII。
 # 中文只能写在单引号字符串里，需要插值时用 -f。

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { resolve } from "node:path";
 import {
   createFakeSys,
   createManifestReader,
@@ -307,18 +308,20 @@ describe("scanMachine + planApply + formatApplyPlan", () => {
 
 describe("默认版本是否在全局生效", () => {
   const manifestText = 'schema_version: 1\nruntimes:\n  node: "22.11.0"\ntools:\n  "npm:pnpm": "9"\n';
+  // 清单路径按运行测试的系统解析，不能写死 C:\\（CI 在 Linux 上也要跑）
+  const manifestPath = resolve("team.kit.yaml");
 
   async function planWith(miseLs: Record<string, unknown>) {
     const sys = createFakeSys({
       platform: "windows",
       homeDir: "C:\\Users\\a",
-      files: { "C:\\m\\team.kit.yaml": manifestText },
+      files: { [manifestPath]: manifestText },
       commands: (cmd, args) =>
         cmd === "mise" && args[0] === "ls"
           ? { exitCode: 0, stdout: JSON.stringify(miseLs), stderr: "" }
           : { exitCode: -1, stdout: "", stderr: "", notFound: true },
     });
-    const loaded = await loadManifest("C:\\m\\team.kit.yaml", createManifestReader(sys));
+    const loaded = await loadManifest(manifestPath, createManifestReader(sys));
     const state = await scanMachine(sys);
     return { sys, plan: planApply(loaded.resolved!, state) };
   }

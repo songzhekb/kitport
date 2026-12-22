@@ -1,5 +1,6 @@
 name: Deploy Install Scripts to GitHub Pages
 
+# 只从 main 部署：github-pages 环境默认只允许默认分支，用标签触发会被拒绝
 on:
   push:
     branches: [main]
@@ -8,8 +9,6 @@ on:
       - "scripts/build-installer.ts"
       - "scripts/build-release.ts"
       - ".github/workflows/pages.yml"
-    tags:
-      - "v*"
   workflow_dispatch:
 
 permissions:
@@ -25,7 +24,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.5.0"

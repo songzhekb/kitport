@@ -4,7 +4,7 @@
 //   dist/SHASUMS256.txt       <sha256>  kp.js
 //   dist/pages/install.ps1    纯 ASCII Windows 安装脚本
 //   dist/pages/install.sh     macOS 安装脚本（LF）
-//   dist/pages/CNAME          kitport.kelvoid.com
+//   dist/pages/CNAME          kitport.kelvoid.com（仅作记录；域名要在仓库 Settings → Pages 里填才生效）
 //   dist/pages/index.html     浏览器直接打开域名时的安装指引页
 //
 // 用法：bun run build:release [-- --tag v0.1.0]
@@ -23,6 +23,15 @@ export function assertTagMatchesVersion(tag: string | undefined, version: string
   if (normalized !== version) {
     throw new Error(`标签版本（${tag}）与代码里的 VERSION（${version}）不一致，请先同步 packages/core/src/index.ts`);
   }
+}
+
+/** 读取 --tag 的值；写了 --tag 却没有值时报错，避免悄悄跳过版本校验 */
+export function parseTagArg(args: string[]): string | undefined {
+  const i = args.indexOf("--tag");
+  if (i < 0) return undefined;
+  const tag = args[i + 1];
+  if (!tag || tag.startsWith("--")) throw new Error("--tag 后面要写标签，如 --tag v0.1.0");
+  return tag;
 }
 
 export function buildReleaseMetadata(version: string, bunVersion: string, kpJsBytes: Uint8Array): {
@@ -61,10 +70,7 @@ const INDEX_HTML = `<!doctype html>
 `;
 
 if (import.meta.main) {
-  const args = process.argv.slice(2);
-  const tagIdx = args.indexOf("--tag");
-  const tag = tagIdx >= 0 ? args[tagIdx + 1] : undefined;
-  assertTagMatchesVersion(tag, VERSION);
+  assertTagMatchesVersion(parseTagArg(process.argv.slice(2)), VERSION);
 
   await mkdir("dist/pages", { recursive: true });
 
