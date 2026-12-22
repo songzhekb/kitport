@@ -58,6 +58,8 @@ export interface FakeSys extends Sys {
   readonly files: Map<string, string>;
   /** writeUserEnv 的调用记录 */
   readonly userEnvWrites: { name: string; value: string; kind: UserEnvKind }[];
+  /** removeUserEnv 的调用记录（变量名） */
+  readonly userEnvRemovals: string[];
   /** refreshPath 被调用的次数 */
   readonly pathRefreshes: number;
   readonly execCalls: ExecCall[];
@@ -98,6 +100,13 @@ export function createFakeSys(options: FakeSysOptions = {}): FakeSys {
       if (k.toLowerCase() === lower) return v;
     }
     return undefined;
+  };
+
+  const setEnv = (name: string, value: string | undefined): void => {
+    for (const key of [...envMap.keys()]) {
+      if (platform === "windows" ? key.toLowerCase() === name.toLowerCase() : key === name) envMap.delete(key);
+    }
+    if (value !== undefined) envMap.set(name, value);
   };
 
   const exec = async (command: string, args: string[] = [], execOpts: ExecOptions = {}): Promise<ExecResult> => {
@@ -176,6 +185,7 @@ export function createFakeSys(options: FakeSysOptions = {}): FakeSys {
     Object.entries(options.userEnvKinds ?? {}).map(([k, v]) => [k.toLowerCase(), v]),
   );
   const userEnvWrites: { name: string; value: string; kind: UserEnvKind }[] = [];
+  const userEnvRemovals: string[] = [];
   let pathRefreshes = 0;
 
   const readUserEnv = async (name: string): Promise<UserEnvValue> => {
@@ -190,6 +200,13 @@ export function createFakeSys(options: FakeSysOptions = {}): FakeSys {
     userEnvWrites.push({ name, value, kind });
     registry.set(registryKey("HKCU\\Environment", name), value);
     userEnvKinds.set(name.toLowerCase(), kind);
+  };
+
+  const removeUserEnv = async (name: string): Promise<void> => {
+    if (platform !== "windows") throw new Error("只有 Windows 有用户环境变量注册表");
+    userEnvRemovals.push(name);
+    registry.delete(registryKey("HKCU\\Environment", name));
+    userEnvKinds.delete(name.toLowerCase());
   };
 
   const readRegistryValue = async (keyPath: string, valueName: string): Promise<RegistryValue | undefined> => {
@@ -217,6 +234,7 @@ export function createFakeSys(options: FakeSysOptions = {}): FakeSys {
     execCalls,
     httpCalls,
     env,
+    setEnv,
     exec,
     execInteractive: async (command, args = [], opts = {}) => {
       const res = await exec(command, args, opts);
@@ -232,7 +250,9 @@ export function createFakeSys(options: FakeSysOptions = {}): FakeSys {
     readRegistryValue,
     readUserEnv,
     writeUserEnv,
+    removeUserEnv,
     userEnvWrites,
+    userEnvRemovals,
     get pathRefreshes() {
       return pathRefreshes;
     },

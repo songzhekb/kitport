@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   appendWindowsPath,
+  countInstallActions,
   createFakeSys,
   detectDepsState,
   executeDepsPlan,
@@ -320,5 +321,129 @@ describe("executeDepsPlan", () => {
     const text = formatDepsProblems(execResult);
     expect(text).toContain("没有执行（mise 没装成功，没有修改 PATH）");
     expect(text).not.toContain("已存在，跳过");
+  });
+});
+
+describe("开发环境装到其他盘", () => {
+  const DIR = "D:\\Dev\\mise";
+  const LOCAL = "C:\\Users\\alice\\AppData\\Local";
+  const DEFAULT_SHIMS = `${LOCAL}\\mise\\shims`;
+  const REQ = { needMise: true, needGh: false, miseDataDir: DIR };
+
+  /** 还没装 mise 的电脑；installExit 是 winget install 的退出码 */
+  const fresh = (options: { installExit?: number; env?: Record<string, string>; saved?: string; path?: string } = {}) =>
+    createFakeSys({
+      platform: "windows",
+      homeDir: "C:\\Users\\alice",
+      env: { LOCALAPPDATA: LOCAL, ...options.env },
+      registry: {
+        [`${WINDOWS_USER_ENV_KEY}\\Path`]: options.path ?? "C:\\bin",
+        ...(options.saved ? { [`${WINDOWS_USER_ENV_KEY}\\MISE_DATA_DIR`]: options.saved } : {}),
+      },
+      commands: (cmd, args) =>
+        cmd === "winget"
+          ? { exitCode: args[0] === "install" ? (options.installExit ?? 0) : 0, stdout: "", stderr: "" }
+          : { exitCode: -1, stdout: "", stderr: "", notFound: true },
+    });
+  const makePlan = async (sys: ReturnType<typeof fresh>, req = REQ) => planDeps(await detectDepsState(sys), req, sys.homeDir);
+  const summary = (r: Awaited<ReturnType<typeof executeDepsPlan>>) => r.results.map((s) => [s.action.kind, s.status, s.fresh ?? false]);
+
+  test("先设位置再装 mise，shims 用新位置；同一次运行里马上生效", async () => {
+    const sys = fresh();
+    const plan = await makePlan(sys);
+    expect(plan.actions.map((a) => a.label)).toEqual([`开发环境装到 ${DIR}`, "mise", `把 ${DIR}\\shims 加入用户 PATH`]);
+    expect(countInstallActions(plan)).toBe(1);
+
+    const result = await executeDepsPlan(plan, sys);
+    expect(summary(result)).toEqual([
+      ["set-mise-dir", "done", true],
+      ["install-mise", "done", true],
+      ["enable-mise-shims", "done", true],
+    ]);
+    expect(sys.userEnvWrites).toEqual([
+      { name: "MISE_DATA_DIR", value: DIR, kind: "String" },
+      { name: "Path", value: `C:\\bin;${DIR}\\shims`, kind: "ExpandString" },
+    ]);
+    expect(resolveMiseShimsDir(sys)).toBe(`${DIR}\\shims`);
+    expect(sys.userEnvRemovals).toEqual([]);
+  });
+
+  test("PATH 里留着默认位置的 shims 时，仍会加上新位置", async () => {
+    const plan = await makePlan(fresh({ path: DEFAULT_SHIMS }));
+    expect(plan.actions.at(-1)?.shimsDir).toBe(`${DIR}\\shims`);
+  });
+
+  test("没选其他盘、已有 mise、不需要 mise、不是 Windows：都不设位置", async () => {
+    const state = await detectDepsState(fresh());
+    const kinds = (s: typeof state, req: Parameters<typeof planDeps>[1]) => planDeps(s, req, "C:\\Users\\alice").actions.map((a) => a.kind);
+    expect(kinds(state, { needMise: true, needGh: false })).toEqual(["install-mise", "enable-mise-shims"]);
+    expect(kinds({ ...state, miseInstalled: true }, REQ)).toEqual(["enable-mise-shims"]);
+    expect(kinds(state, { ...REQ, needMise: false })).toEqual([]);
+    expect(kinds({ ...state, platform: "macos", brewInstalled: true }, REQ)).toEqual(["install-mise", "enable-mise-shims"]);
+  });
+
+  test("已经设过 MISE_DATA_DIR 时不改，包括当前终端还没更新的情况", async () => {
+    for (const sys of [fresh({ env: { MISE_DATA_DIR: "E:\\mise" } }), fresh({ saved: "E:\\mise" })]) {
+      const plan = await makePlan(sys);
+      expect(plan.actions.map((a) => a.kind)).toEqual(["install-mise", "enable-mise-shims"]);
+      expect(plan.actions[1]?.shimsDir).toBe("E:\\mise\\shims");
+      expect(sys.env("MISE_DATA_DIR")).toBe("E:\\mise");
+      expect(sys.userEnvWrites).toEqual([]);
+    }
+  });
+
+  test("位置没设成：退回默认位置，PATH 里不会出现 D 盘", async () => {
+    const sys = fresh();
+    const write = sys.writeUserEnv;
+    sys.writeUserEnv = async (name, value, kind) => {
+      if (name === "MISE_DATA_DIR") throw new Error("拒绝访问");
+      return write(name, value, kind);
+    };
+    const result = await executeDepsPlan(await makePlan(sys), sys);
+    expect(summary(result)).toEqual([
+      ["set-mise-dir", "failed", false],
+      ["install-mise", "done", true],
+      ["enable-mise-shims", "done", true],
+    ]);
+    expect(sys.env("MISE_DATA_DIR")).toBeUndefined();
+    expect(sys.userEnvWrites.map((w) => w.value)).toEqual([`C:\\bin;${DEFAULT_SHIMS}`]);
+    expect(result.results[2]!.action.label).toBe(`把 ${DEFAULT_SHIMS} 加入用户 PATH`);
+    expect(formatDepsProblems(result)).toBe(`✗ 开发环境装到 ${DIR}：没有设成，改用默认位置（拒绝访问）`);
+  });
+
+  test("mise 没装成功：撤销位置设置，不改 PATH", async () => {
+    const sys = fresh({ installExit: 1 });
+    const result = await executeDepsPlan(await makePlan(sys), sys);
+    expect(summary(result)).toEqual([
+      ["set-mise-dir", "skipped", false],
+      ["install-mise", "failed", false],
+      ["enable-mise-shims", "skipped", false],
+    ]);
+    expect(result.needNewTerminal).toBe(false);
+    expect(sys.userEnvRemovals).toEqual(["MISE_DATA_DIR"]);
+    expect(sys.env("MISE_DATA_DIR")).toBeUndefined();
+    expect(sys.userEnvWrites.map((w) => w.name)).toEqual(["MISE_DATA_DIR"]);
+    expect(formatDepsProblems(result)).toContain(`— 开发环境装到 ${DIR}：没有执行（mise 没装成功）`);
+  });
+
+  test("撤销失败时仍算设过，留给 kp reset 处理", async () => {
+    const sys = fresh({ installExit: 1 });
+    sys.removeUserEnv = async () => {
+      throw new Error("拒绝访问");
+    };
+    const result = await executeDepsPlan(await makePlan(sys), sys);
+    expect(summary(result)[0]).toEqual(["set-mise-dir", "done", true]);
+  });
+
+  test("winget 说 mise 早就装过：位置不变，shims 用默认位置", async () => {
+    const sys = fresh({ installExit: 0x2b });
+    const result = await executeDepsPlan(await makePlan(sys), sys);
+    expect(summary(result)).toEqual([
+      ["set-mise-dir", "skipped", false],
+      ["install-mise", "done", false],
+      ["enable-mise-shims", "done", true],
+    ]);
+    expect(sys.env("MISE_DATA_DIR")).toBeUndefined();
+    expect(sys.userEnvWrites.at(-1)?.value).toBe(`C:\\bin;${DEFAULT_SHIMS}`);
   });
 });

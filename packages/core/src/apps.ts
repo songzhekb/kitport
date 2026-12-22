@@ -51,6 +51,9 @@ export function findApp(source: "winget" | "msstore" | "brew" | "cask", id: stri
   return byId.get(`winget:${lower}`) ?? byPrefix.find(([prefix]) => lower.startsWith(prefix))?.[1];
 }
 
+/** 软件 ID 对应的显示名称，如 vscode → Visual Studio Code */
+export const appName = (key: string): string => CATEGORIES.map((c) => file[c][key]?.name).find(Boolean) ?? key;
+
 /** 数据里没有的一律算「其他软件」，默认不选 */
 export function categoryOf(source: "winget" | "msstore" | "brew" | "cask", id: string): AppCategory {
   return findApp(source, id)?.category ?? "other";

@@ -28,7 +28,9 @@ curl -fsSL https://kitport.kelvoid.com/install.sh | sh
   bin/kp.cmd 或 bin/kp          启动脚本：bun --use-system-ca kp.js 参数…
   backups/                      改用户 PATH / shell 配置前的备份（永不自动删除）
   init-draft.yaml               kp init 选好但还没保存到 GitHub 的清单（保存后删除）
+  init-draft-settings.json      同上，选好的软件设置（保存后删除）
   logs/                         最近 10 次安装每一项的用时，只存在本机
+  synced-settings.json          上次同步的软件设置，用来分清是本机改的还是清单改的，只存在本机
   state.json                    上次使用的清单地址、上次检查新版本的结果，以及 kitport 装过什么（kp reset 用）
 ```
 

@@ -55,6 +55,15 @@ import {
   resetChoices,
   proxyEnvFor,
   readInitDraft,
+  readInstallDir,
+  saveInstallDir,
+  appsRoot,
+  checkDrive,
+  devRoot,
+  listDrives,
+  parseInstallDir,
+  pickFolder,
+  systemDrive,
   readInstalled,
   readLastManifest,
   removeInstalled,
@@ -64,13 +73,18 @@ import {
   reviewPrompt,
   reviewRows,
   saveInitDraft,
-  saveKitFile,
+  saveKitFiles,
   saveLastManifest,
+  saveSyncedSettings,
   addStoreApps,
   scanApps,
   scanFor,
   scanMachine,
   scanRuntimes,
+  scanSettings,
+  formatSettings,
+  parseSettings,
+  type SettingsScan,
   suggestGitHubRef,
   unconfirmedNames,
   usableVersions,
@@ -105,7 +119,8 @@ import {
 import { pickReset, showResetProgress } from "./reset-view.ts";
 import { pickInstall, showInstallProgress, type InstallProgressView } from "./apply-view.ts";
 import { checkLines } from "./check-view.ts";
-import { pickApps, pickVersions, scanLines } from "./scan-view.ts";
+import { prepareSettings } from "./settings-sync.ts";
+import { pickApps, pickSettings, pickVersions, scanLines, settingsLines } from "./scan-view.ts";
 import { createScreen, paint, stripColor, type Screen } from "./screen.ts";
 import { startSpinner } from "./views.ts";
 
@@ -119,6 +134,7 @@ const HELP = `kitport ${VERSION}
     --dev-only     只装开发工具，不装软件
     --dry-run      只看会装什么，不安装
     --yes          不提问，直接安装
+    --dir 位置     换安装位置并记住，如 D 或 D:\\Tools（kp sync 也可以用）
   kp check [清单]  检查本机和清单是否一致
   kp update        升级 kp 本身
   kp reset         删除 kitport 装过的内容（测试用）
@@ -477,6 +493,81 @@ async function switchAccount(current: string, proxyUrl: string | undefined, sys:
 /** kp sync 找到清单后走 kp apply 的流程：提示里写 kp sync，不重复检查网络，本机已经在用的版本不重装 */
 interface SyncContext {
   memo: NetCheckMemo;
+  /** 用户在确认安装时取消了：后面的软件设置也不动 */
+  cancelled?: boolean;
+}
+
+/** 取出 --dir D:\Tools（也可以写 --dir=…）；后面没写时 dir 为空字符串 */
+function takeDir(args: string[]): { rest: string[]; dir?: string } {
+  const at = args.findIndex((a) => a === "--dir" || a.startsWith("--dir="));
+  if (at < 0) return { rest: args };
+  const joined = args[at]!.startsWith("--dir=");
+  const next = args[at + 1];
+  const dir = joined ? args[at]!.slice("--dir=".length) : next === undefined || next.startsWith("-") ? "" : next;
+  return { rest: args.filter((_, i) => i !== at && (joined || dir === "" || i !== at + 1)), dir };
+}
+
+/** 这次要装的内容里，哪些可以换位置 */
+interface Movable {
+  apps: boolean;
+  dev: boolean;
+}
+
+/** 软件和开发环境各装到哪个文件夹；不支持换位置的软件装完才知道，在完成页列出，这里不提 */
+const placesIn = (dir: string, movable: Movable): string[] => [
+  ...(movable.apps ? [`软件装到 ${appsRoot(dir)}`] : []),
+  ...(movable.dev ? [`开发环境装到 ${devRoot(dir).replace(/\\mise$/, "")}`] : []),
+];
+
+/**
+ * 软件装到哪里，返回盘符或文件夹；没有选过、也不用问时 dir 为空，用各软件的默认位置。
+ * asked：用户用 --dir 写的。以前没选过、又有几块硬盘时才问
+ */
+async function chooseDir(asked: string | undefined, canPrompt: boolean, movable: Movable, sys: Sys, io: CliIO): Promise<{ dir?: string; error?: string }> {
+  if (sys.platform !== "windows") return asked === undefined ? {} : { error: "--dir 目前只支持 Windows" };
+  const drivesOf = () => withBusy(io, "正在检查硬盘…", () => listDrives(sys));
+
+  if (asked !== undefined) {
+    const parsed = parseInstallDir(asked, sys);
+    const problem = "error" in parsed ? parsed.error : await checkDrive(parsed.dir, await drivesOf(), sys);
+    if ("error" in parsed || problem) return { error: `✗ --dir：${problem}。没有安装。` };
+    await saveInstallDir(sys, parsed.dir);
+    return { dir: parsed.dir };
+  }
+  const saved = await readInstallDir(sys);
+  if (saved !== undefined) {
+    // 不悄悄改装到别的盘
+    const problem = await checkDrive(saved, [], sys);
+    return problem ? { error: `✗ ${problem}，没有安装。接上后重新运行，或用 --dir ${systemDrive(sys)[0]} 装到 ${systemDrive(sys)[0]} 盘。` } : { dir: saved };
+  }
+  if (!canPrompt) return {};
+  const drives = await drivesOf();
+  if (drives.length < 2) return {};
+  // 窗口默认停在剩余空间最大的非系统盘
+  const start = `${drives.sort((a, b) => Number(a.system) - Number(b.system) || b.freeBytes - a.freeBytes)[0]!.name}\\`;
+  io.out(`请在弹出的窗口里选择安装位置。\n例如选 ${start}，${placesIn(start.slice(0, 2), movable).join("，")}。`);
+  let title = "选择安装位置";
+  let tries = 0;
+  while (tries < 3) {
+    let answer = await withBusy(io, "等待选择…", () => pickFolder(sys, title, start));
+    if (answer === "") break;
+    if (answer === undefined) {
+      // 窗口弹不出来（如远程命令行），改成输入
+      tries++;
+      answer = (await (io.ask ?? defaultAsk)(`窗口没有弹出，请输入安装位置，回车选 ${start}：`)).trim() || start;
+    }
+    const parsed = parseInstallDir(answer, sys);
+    const problem = "error" in parsed ? parsed.error : await checkDrive(parsed.dir, drives, sys);
+    if ("error" in parsed || problem) {
+      io.err(`✗ ${problem}。`);
+      // 窗口会挡住终端，原因也写在窗口标题里
+      title = `${problem}，请重新选择`;
+      continue;
+    }
+    await saveInstallDir(sys, parsed.dir);
+    return { dir: parsed.dir };
+  }
+  return { error: CANCELLED };
 }
 
 async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncContext): Promise<number> {
@@ -484,8 +575,9 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
   let dryRun = false;
   let devOnly = false;
   let yes = false;
+  const { rest, dir } = takeDir(args);
 
-  for (const arg of args) {
+  for (const arg of rest) {
     if (arg === "--dry-run") {
       dryRun = true;
     } else if (arg === "--dev-only") {
@@ -493,15 +585,15 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
     } else if (arg === "--yes" || arg === "-y") {
       yes = true;
     } else if (arg === "-h" || arg === "--help") {
-      io.out("用法：kp apply [地址] [--dry-run] [--dev-only] [--yes]");
+      io.out("用法：kp apply [地址] [--dry-run] [--dev-only] [--yes] [--dir 位置]");
       return 0;
     } else if (arg.startsWith("-")) {
-      io.err(`未知选项：${arg}\n用法：kp apply [地址] [--dry-run] [--dev-only] [--yes]`);
+      io.err(`未知选项：${arg}\n用法：kp apply [地址] [--dry-run] [--dev-only] [--yes] [--dir 位置]`);
       return 1;
     } else if (input === undefined) {
       input = arg;
     } else {
-      io.err(`参数过多：${arg}\n用法：kp apply [地址] [--dry-run] [--dev-only] [--yes]`);
+      io.err(`参数过多：${arg}\n用法：kp apply [地址] [--dry-run] [--dev-only] [--yes] [--dir 位置]`);
       return 1;
     }
   }
@@ -531,12 +623,13 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
     Promise.all([detectDepsState(sys), scanFor(sys, manifest), sync ? scanRuntimes(sys) : undefined]),
   );
   if (env) manifest = withoutCurrent(manifest, env);
+  let installDir: string | undefined;
   const makePlans = (resolved: ResolvedManifest) => {
     const plan = planApply(resolved, machine);
     const needPython = "python" in resolved.runtimes;
     const needMise = Object.keys(resolved.runtimes).length + Object.keys(resolved.tools).length > 0;
     // 有软件要用 brew 装时才需要 Homebrew；要用它装 mise 的情况由 planDeps 判断。gh 只在读私有清单时才装，这里不需要
-    return { plan, depsPlan: planDeps(deps, { needMise, needGh: false, needBrew: plan.needBrew, needPython }, sys.homeDir) };
+    return { plan, depsPlan: planDeps(deps, { needMise, needGh: false, needBrew: plan.needBrew, needPython, miseDataDir: installDir && devRoot(installDir) }, sys.homeDir) };
   };
   let { plan, depsPlan } = makePlans(manifest);
 
@@ -552,6 +645,23 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
 
   const { screen } = io;
   const planned = listInstallSteps(plan);
+  // 已经装过 mise 的电脑，开发环境留在原来的位置：换了位置，已装的版本就认不出来了
+  const movable: Movable = {
+    apps: planned.some((s) => s.kind === "package"),
+    dev: planned.some((s) => s.kind !== "package") && !deps.miseInstalled && !deps.miseDirCustomized,
+  };
+  // 写了 --dir 时，没有要装的也记住，以后装的软件用这个位置
+  if (movable.apps || movable.dev || dir !== undefined) {
+    const chosen = await chooseDir(dir, !yes && io.isInteractive?.() !== false, movable, sys, io);
+    if (chosen.error) {
+      io.err(chosen.error);
+      if (sync) sync.cancelled = true;
+      return 1;
+    }
+    installDir = chosen.dir;
+    ({ plan, depsPlan } = makePlans(manifest));
+  }
+  const driveNotes = installDir ? placesIn(installDir, movable) : [];
   // 有画面时，勾选页和进度里会列出要装的内容，不重复输出
   const canPick = screen !== undefined && !yes && planned.length > 0 && io.isInteractive?.() !== false;
   if (canPick) {
@@ -561,13 +671,14 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
         ...review,
         notes: (skip) => {
           const next = makePlans(withoutSteps(manifest, skip));
-          return reviewNotes(next.plan, next.depsPlan).map((text) => ({ text, warn: text.startsWith("⚠") }));
+          return [...driveNotes, ...reviewNotes(next.plan, next.depsPlan)].map((text) => ({ text, warn: text.startsWith("⚠") }));
         },
       },
       screen,
     );
     if (!skipped) {
       io.out(CANCELLED);
+      if (sync) sync.cancelled = true;
       return 0;
     }
     if (skipped.length > 0) {
@@ -575,9 +686,9 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
       ({ plan, depsPlan } = makePlans(manifest));
     }
   } else if (screen && yes && planned.length > 0) {
-    const notes = reviewNotes(plan, depsPlan);
+    const notes = [...driveNotes, ...reviewNotes(plan, depsPlan)];
     if (notes.length > 0) io.out(notes.join("\n"));
-  } else io.out(formatReview(plan, depsPlan));
+  } else io.out([formatReview(plan, depsPlan), ...driveNotes].join("\n"));
   if (depsPlan.actions.length === 0 && listInstallSteps(plan).length === 0) {
     const report = await checkActualVersions(manifest, machine, deps.miseShimsDir, sys, io);
     const shadowed = report && formatShadowedVersions(report);
@@ -594,6 +705,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
     if (steps.length === 0) {
       if (!(await confirm("继续？[Y/n] ", io))) {
         io.out(CANCELLED);
+        if (sync) sync.cancelled = true;
         return 0;
       }
     } else {
@@ -607,6 +719,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
       );
       if (!answer || answer.kind === "cancel" || (answer.kind === "skip" && answer.steps.length === steps.length)) {
         io.out(CANCELLED);
+        if (sync) sync.cancelled = true;
         return 0;
       }
       if (answer.kind === "skip") {
@@ -647,6 +760,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
       const fresh = (kind: string) => depsResult.results.some((r) => r.action.kind === kind && r.fresh);
       await addInstalled(sys, [
         ...(fresh("install-mise") ? [{ kind: "mise" as const }] : []),
+        ...(fresh("set-mise-dir") ? [{ kind: "mise-dir" as const }] : []),
         ...(fresh("enable-mise-shims") ? [{ kind: "shims" as const }] : []),
         ...depsResult.results.flatMap((r) => (r.movedFromBefore ? [{ kind: "path-order" as const, name: r.movedFromBefore }] : [])),
       ]);
@@ -656,7 +770,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
       // 刚装的 mise 在当前进程里还找不到：刷新 PATH，接下来的安装才能用上
       if (depsResult.needNewTerminal) await sys.refreshPath();
     }
-    return steps.length > 0 ? executeInstallPlan(plan, sys, { proxyUrl, miseUnavailable, progress, onStepDone: recordStep }) : undefined;
+    return steps.length > 0 ? executeInstallPlan(plan, sys, { proxyUrl, miseUnavailable, progress, onStepDone: recordStep, appsRoot: installDir && appsRoot(installDir) }) : undefined;
   });
   if (problemText) io.out(problemText);
   const totalMs = Date.now() - startedAt.getTime();
@@ -821,17 +935,31 @@ async function handleCheck(args: string[], sys: Sys, io: CliIO): Promise<number>
   return report.ok ? 0 : 1;
 }
 
-/** 选软件和版本，返回清单文字；取消时返回 undefined */
-async function chooseKit(scan: AppScan, env: RuntimeScan, screen: Screen): Promise<string | undefined> {
-  const apps = await pickApps(scan, env, screen);
-  const versions = apps && (await pickVersions(env, screen));
-  return versions && formatManifest(composeManifest(apps, versions.runtimes, versions.tools));
+/** 选好的内容，都是要写进仓库的文字。本机没有可以同步的设置时没有 settings：不动仓库里的 */
+interface ChosenKit {
+  kit: string;
+  settings?: string;
 }
 
-/** 清单里各类有几项；具体内容勾选时已经看过，不再列出 */
-function describeKit({ packages, runtimes, tools }: Manifest): string {
-  const counts = [["软件", packages], ["运行环境", runtimes], ["命令行工具", tools]] as const;
-  return counts.flatMap(([label, items]) => (Object.keys(items).length > 0 ? [`${label} ${Object.keys(items).length} 项`] : [])).join("，");
+/** 选软件、版本和设置；取消时返回 undefined */
+async function chooseKit(scan: AppScan, env: RuntimeScan, settings: SettingsScan, sys: Sys, screen: Screen): Promise<ChosenKit | undefined> {
+  const apps = await pickApps(scan, env, screen);
+  const versions = apps && (await pickVersions(env, screen));
+  const chosen = versions && (await pickSettings(settings, scan, apps, screen));
+  if (!chosen) return undefined;
+  return {
+    kit: formatManifest(composeManifest(apps, versions.runtimes, versions.tools)),
+    ...(settings.apps.length > 0 && { settings: formatSettings(chosen, sys.platform) }),
+  };
+}
+
+const settingsCount = (text: string | undefined) => (text === undefined ? 0 : (parseSettings(text)?.length ?? 0));
+
+/** 各类有几项；具体内容勾选时已经看过，不再列出 */
+function describeKit({ packages, runtimes, tools }: Manifest, settings: string | undefined): string {
+  const size = (items: object) => Object.keys(items).length;
+  const counts: [string, number][] = [["软件", size(packages)], ["运行环境", size(runtimes)], ["命令行工具", size(tools)], ["软件设置", settingsCount(settings)]];
+  return counts.flatMap(([label, n]) => (n > 0 ? [`${label} ${n} 项`] : [])).join("，");
 }
 
 /** 找一个能用的仓库名：被占用或公开时让用户换一个。取消或出错时返回 undefined */
@@ -844,7 +972,7 @@ async function chooseRepo(login: string, proxyUrl: string | undefined, sys: Sys,
       return undefined;
     }
     if (res.ok && (res.info.status === "missing" || res.info.status === "kitport")) {
-      return { name, fullName, exists: res.info.status === "kitport", file: res.info.status === "kitport" ? res.info.file : undefined };
+      return { name, fullName, exists: res.info.status === "kitport", ...(res.info.status === "kitport" && { file: res.info.file, settings: res.info.settings }) };
     }
     io.out(!res.ok ? res.message : res.info.status === "public" ? `${fullName} 已经存在，而且是公开的，不能用来保存清单。` : `${fullName} 已经存在，而且不是 kitport 的仓库。`);
     name = (await (io.ask ?? defaultAsk)("换一个仓库名（回车取消）：")).trim();
@@ -853,7 +981,7 @@ async function chooseRepo(login: string, proxyUrl: string | undefined, sys: Sys,
 }
 
 /** 确定存到哪个账号的哪个仓库，并让用户确认；按 s 可以换账号。没有确认时返回退出码 */
-async function chooseTarget(text: string, kit: Manifest, later: string, proxyUrl: string | undefined, sys: Sys, io: CliIO) {
+async function chooseTarget(chosen: ChosenKit, kit: Manifest, later: string, proxyUrl: string | undefined, sys: Sys, io: CliIO) {
   // 清单内容只写一次，换账号后不再重复
   let described = false;
   for (;;) {
@@ -867,24 +995,28 @@ async function chooseTarget(text: string, kit: Manifest, later: string, proxyUrl
       io.out(later);
       return 1;
     }
-    if (target.file?.text === text) {
+    // 一个都没选、仓库里也没有时，不用写一份空的
+    const settings = target.settings || settingsCount(chosen.settings) > 0 ? chosen.settings : undefined;
+    const next: ChosenKit = { kit: chosen.kit, ...(settings !== undefined && { settings }) };
+    const sameSettings = settings === undefined || target.settings?.text === settings;
+    if (target.file?.text === next.kit && sameSettings) {
       io.out(`✓ 清单没有变化：https://github.com/${target.fullName}`);
       // 不用保存；仍然可以换账号，存到别的账号下
-      if ((await confirmOrSwitch("回车结束，s 换账号：", io, true)) !== "switch") return target;
+      if ((await confirmOrSwitch("回车结束，s 换账号：", io, true)) !== "switch") return { ...target, next, unchanged: true };
       await switchAccount(account.login, proxyUrl, sys, io);
       continue;
     }
-    const replaces = target.file !== undefined;
+    const replaces = target.file !== undefined && (target.file.text !== next.kit || (target.settings !== undefined && !sameSettings));
     io.out(
       [
         `保存到 ${target.fullName}（私有仓库，${target.exists ? "已有" : "新建"}）`,
-        ...(described ? [] : [describeKit(kit)]),
+        ...(described ? [] : [describeKit(kit, settings)]),
         ...(replaces ? ["⚠ 会替换仓库里的旧清单，可在 GitHub 历史记录里找回。"] : []),
       ].join("\n"),
     );
     described = true;
     const answer = await confirmOrSwitch(replaces ? "y 替换，s 换账号，回车取消：" : "回车保存，n 取消，s 换账号：", io, !replaces);
-    if (answer === "yes") return target;
+    if (answer === "yes") return { ...target, next, unchanged: false };
     if (answer === "no") {
       io.out(`没有保存。${later}`);
       return 0;
@@ -910,10 +1042,10 @@ async function handleInit(args: string[], sys: Sys, io: CliIO): Promise<number> 
     return 1;
   }
 
-  let text = await readInitDraft(sys);
-  let kit = text === undefined ? undefined : parseManifest(text, "清单").manifest;
+  let chosen = await readInitDraft(sys);
+  let kit = chosen && parseManifest(chosen.kit, "清单").manifest;
   if (kit) {
-    io.out(`上次的清单还没保存（${describeKit(kit)}）。`);
+    io.out(`上次的清单还没保存（${describeKit(kit, chosen?.settings)}）。`);
     if (!(await confirm("回车接着保存，n 重新选择：", io))) kit = undefined;
   }
   if (!kit) {
@@ -922,7 +1054,7 @@ async function handleInit(args: string[], sys: Sys, io: CliIO): Promise<number> 
       io.out(CANCELLED);
       return 0;
     }
-    const [scan, env] = await withBusy(io, SCANNING, () => Promise.all([scanApps(sys), scanRuntimes(sys)]));
+    const [scan, env, settings] = await withBusy(io, SCANNING, () => Promise.all([scanApps(sys), scanRuntimes(sys), scanSettings(sys)]));
     // 列表为空时没有勾选页可以显示提醒；软件没扫描出来就不要接着保存
     const noApps = scan.apps.length + scan.optional.length === 0;
     if (noApps && scan.warnings.length > 0) {
@@ -930,17 +1062,17 @@ async function handleInit(args: string[], sys: Sys, io: CliIO): Promise<number> 
       return 1;
     }
     if (env.runtimes.length + env.tools.length === 0) for (const w of env.warnings) io.err(`⚠ ${w}`);
-    text = await chooseKit(scan, env, io.screen);
-    if (text === undefined) {
+    chosen = await chooseKit(scan, env, settings, sys, io.screen);
+    if (!chosen) {
       io.out(CANCELLED);
       return 0;
     }
-    kit = parseManifest(text, "清单").manifest!;
-    if (Object.keys({ ...kit.packages, ...kit.runtimes, ...kit.tools }).length === 0) {
+    kit = parseManifest(chosen.kit, "清单").manifest!;
+    if (Object.keys({ ...kit.packages, ...kit.runtimes, ...kit.tools }).length + settingsCount(chosen.settings) === 0) {
       io.out("什么都没有选，没有保存。");
       return 0;
     }
-    await saveInitDraft(sys, text);
+    await saveInitDraft(sys, chosen);
   }
 
   const later = "选好的内容留在本机，运行 kp init 接着保存。";
@@ -950,13 +1082,13 @@ async function handleInit(args: string[], sys: Sys, io: CliIO): Promise<number> 
     return exitCode;
   }
   const { proxyUrl } = memo;
-  const target = await chooseTarget(text!, kit, later, proxyUrl, sys, io);
+  const target = await chooseTarget(chosen!, kit, later, proxyUrl, sys, io);
   if (typeof target === "number") return target;
-  const unchanged = target.file?.text === text;
+  const { next, unchanged } = target;
   const saved = unchanged || await withBusy(io, "正在保存…", async () => {
     const repo = await createKitRepo(sys, { name: target.name, proxyUrl });
     // 带上确认时看到的那一版：之后被别处改过就不会覆盖
-    return repo.ok ? saveKitFile(sys, repo.repo.fullName, text!, { expectedSha: target.file?.sha, proxyUrl }) : repo;
+    return repo.ok ? saveKitFiles(sys, repo.repo.fullName, next, { expected: { kit: target.file?.sha, settings: target.settings?.sha }, proxyUrl }) : repo;
   });
   if (saved !== true && !saved.ok) {
     io.err(`✗ ${saved.message}\n${later}`);
@@ -964,6 +1096,8 @@ async function handleInit(args: string[], sys: Sys, io: CliIO): Promise<number> 
   }
   await saveInitDraft(sys, undefined);
   await saveLastManifest(sys, `github:${target.fullName}`);
+  const savedSettings = next.settings === undefined ? undefined : parseSettings(next.settings);
+  if (savedSettings) await saveSyncedSettings(sys, savedSettings);
   if (!unchanged) io.out(`✓ 已保存：https://github.com/${target.fullName}\n其他电脑装好 kitport 后，运行 kp sync`);
   return 0;
 }
@@ -999,9 +1133,9 @@ async function pickKitRepo(repos: KitRepo[], canSwitch: boolean, sys: Sys, io: C
 
 /** kp sync：在登录的 GitHub 账号下找到清单，按它安装。日常的双向同步还没做 */
 async function handleSync(args: string[], sys: Sys, io: CliIO): Promise<number> {
-  const unknown = args.filter((a) => !["--dry-run", "--yes", "-y"].includes(a));
+  const unknown = takeDir(args).rest.filter((a) => !["--dry-run", "--yes", "-y"].includes(a));
   if (unknown.length > 0) {
-    io.err(`未知参数：${unknown.join(" ")}\n用法：kp sync [--dry-run] [--yes]`);
+    io.err(`未知参数：${unknown.join(" ")}\n用法：kp sync [--dry-run] [--yes] [--dir 位置]`);
     return 1;
   }
   const memo: NetCheckMemo = {};
@@ -1047,7 +1181,20 @@ async function handleSync(args: string[], sys: Sys, io: CliIO): Promise<number> 
   }
   io.out(`✓ 找到你的清单 ${repo.fullName}（${repo.updatedAt.slice(0, 10)} 更新）`);
   if (!repo.private) io.out("⚠ 这个仓库是公开的，任何人都能看到你的清单。建议在 GitHub 上改为私有。");
-  return handleApply([`github:${repo.fullName}`, ...args], sys, io, { memo });
+  // 不能提问又没加 --yes 时，下面会说明并停下，不用看设置
+  const canProceed = yes || args.includes("--dry-run") || io.isInteractive?.() !== false;
+  const settings =
+    canProceed &&
+    (await prepareSettings(sys, repo.fullName, { proxyUrl: memo.proxyUrl, yes, dryRun: args.includes("--dry-run") }, {
+      out: io.out,
+      err: io.err,
+      busy: (text, run) => withBusy(io, text, run),
+      confirm: (prompt, fallback) => confirm(prompt, io, fallback),
+    }));
+  const sync: SyncContext = { memo };
+  const exitCode = await handleApply([`github:${repo.fullName}`, ...args], sys, io, sync);
+  if (!settings || sync.cancelled) return exitCode;
+  return (await settings()) ? 1 : exitCode;
 }
 
 /** kp init --dry-run：在终端里选好后显示会生成的清单；不能勾选或加了 --all 时只列出扫描结果。都不保存 */
@@ -1058,17 +1205,19 @@ async function handleInitPreview(args: string[], sys: Sys, io: CliIO): Promise<n
     return 1;
   }
   io.out("预览，不保存，也不改动本机。");
-  const [scan, env] = await withBusy(io, SCANNING, () => Promise.all([scanApps(sys), scanRuntimes(sys)]));
+  const [scan, env, settings] = await withBusy(io, SCANNING, () => Promise.all([scanApps(sys), scanRuntimes(sys), scanSettings(sys)]));
+  const settingsPart = settingsLines(settings, io.screen?.columns() ?? 100);
+  if (settingsPart.length > 0) settingsPart.unshift("");
   if (io.screen && !args.includes("--all") && io.isInteractive?.() !== false) {
-    const text = await chooseKit(scan, env, io.screen);
-    if (text === undefined) {
+    const chosen = await chooseKit(scan, env, settings, sys, io.screen);
+    if (!chosen) {
       io.out(CANCELLED);
       return 0;
     }
-    io.screen.print(["", "  会生成这样的清单（没有保存）", "", ...text.trimEnd().split("\n").map((l) => (l ? `  ${l}` : ""))]);
+    io.screen.print(["", "  会生成这样的清单（没有保存）", "", ...chosen.kit.trimEnd().split("\n").map((l) => (l ? `  ${l}` : "")), ...settingsPart]);
     return 0;
   }
-  const lines = scanLines(scan, env, args.includes("--all"));
+  const lines = [...scanLines(scan, env, args.includes("--all")), ...settingsPart];
   if (io.screen) io.screen.print(["", ...lines]);
   else io.out(lines.map((l) => stripColor(l).replace(/^ {2}/, "").trimEnd()).join("\n"));
   return scan.apps.length === 0 && scan.warnings.length > 0 ? 1 : 0;

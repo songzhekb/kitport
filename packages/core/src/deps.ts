@@ -16,6 +16,8 @@ export interface DepsState {
   miseInstalled: boolean;
   ghInstalled: boolean;
   miseShimsDir: string;
+  /** 已经设过 MISE_DATA_DIR（用户自己设的，或上次 kitport 设的），不再改 */
+  miseDirCustomized?: boolean;
   /** Windows 用户级 PATH 原文（来自 HKCU\Environment\Path，不展开 %变量%） */
   userPath?: string;
   /** 用户级 PATH 的注册表类型；写回时必须保留，否则 %变量% 会失效 */
@@ -34,9 +36,11 @@ export interface DepsRequirements {
   needBrew?: boolean;
   /** 清单里有 python：被 Windows 自带的占位程序挡住时要处理 */
   needPython?: boolean;
+  /** 开发环境装到哪里（如 D:\Dev\mise）；没有选其他盘时不传 */
+  miseDataDir?: string;
 }
 
-export type DepsActionKind = "install-brew" | "install-mise" | "install-gh" | "enable-mise-shims" | "unblock-python";
+export type DepsActionKind = "install-brew" | "set-mise-dir" | "install-mise" | "install-gh" | "enable-mise-shims" | "unblock-python";
 
 export interface DepsAction {
   kind: DepsActionKind;
@@ -45,6 +49,8 @@ export interface DepsAction {
   detail: string;
   /** 启用 shims 时的目标目录 */
   shimsDir?: string;
+  /** set-mise-dir：开发环境的新位置 */
+  dataDir?: string;
 }
 
 export interface DepsPlan {
@@ -127,9 +133,12 @@ export function appendWindowsPath(
   return { next: parts.join(";"), changed: true };
 }
 
+/** mise 用这个变量决定把版本和 shims 放在哪里 */
+export const MISE_DATA_DIR = "MISE_DATA_DIR";
+
 /** 计算当前系统下 mise shims 目录路径 */
 export function resolveMiseShimsDir(sys: Sys): string {
-  const customDataDir = sys.env("MISE_DATA_DIR");
+  const customDataDir = sys.env(MISE_DATA_DIR);
   if (customDataDir && customDataDir.trim() !== "") {
     return joinFor(sys.platform, customDataDir.trim(), "shims");
   }
@@ -175,8 +184,16 @@ async function isPythonBlocked(sys: Sys): Promise<boolean> {
   return placeholderFix(sys, user.value, String(system ?? "")) === "apply";
 }
 
+/** 设过 MISE_DATA_DIR、但终端是在那之前打开的：补到当前进程，否则会按默认位置安装和查找 */
+async function loadMiseDataDir(sys: Sys): Promise<void> {
+  if (sys.platform !== "windows" || sys.env(MISE_DATA_DIR)?.trim()) return;
+  const saved = String((await sys.readRegistryValue(WINDOWS_USER_ENV_KEY, MISE_DATA_DIR)) ?? "").trim();
+  if (saved) sys.setEnv(MISE_DATA_DIR, expandWindowsEnv(saved, (n) => sys.env(n)));
+}
+
 /** 检测本机依赖状态（只读，不改动电脑） */
 export async function detectDepsState(sys: Sys): Promise<DepsState> {
+  await loadMiseDataDir(sys);
   const miseShimsDir = resolveMiseShimsDir(sys);
   const [wingetRes, brewRes, miseRes, ghRes, userPathEnv, pythonBlocked] = await Promise.all([
     // 第一次运行或杀毒软件扫描时可能很慢：留 15 秒；超时也算已安装（命令是存在的），避免重复安装
@@ -211,6 +228,7 @@ export async function detectDepsState(sys: Sys): Promise<DepsState> {
     miseInstalled: commandPresent(miseRes),
     ghInstalled: commandPresent(ghRes),
     miseShimsDir,
+    miseDirCustomized: Boolean(sys.env(MISE_DATA_DIR)?.trim()),
     userPath,
     userPathKind: userPathEnv?.kind,
     miseShimsEnabled,
@@ -218,6 +236,9 @@ export async function detectDepsState(sys: Sys): Promise<DepsState> {
     conflictingManagers: detectConflictingManagers(sys.env("PATH")),
   };
 }
+
+const shimsLabel = (platform: Platform, dir: string) =>
+  platform === "windows" ? `把 ${dir} 加入用户 PATH` : `在 ~/.zshrc 中加入 ${dir}`;
 
 /** 根据当前状态与需求生成依赖准备计划（纯函数） */
 export function planDeps(state: DepsState, req: DepsRequirements, homeDir: string): DepsPlan {
@@ -263,6 +284,14 @@ export function planDeps(state: DepsState, req: DepsRequirements, homeDir: strin
   }
 
   if (req.needMise) {
+    // 已有 mise 的电脑不换位置：换了以后，已经装好的版本就找不到了
+    const dataDir =
+      state.platform === "windows" && !state.miseInstalled && !state.miseDirCustomized ? req.miseDataDir : undefined;
+    const shimsDir = dataDir ? joinFor("windows", dataDir, "shims") : state.miseShimsDir;
+    if (dataDir) {
+      actions.push({ kind: "set-mise-dir", label: `开发环境装到 ${dataDir}`, detail: "Node、Java 等都放在这里", dataDir });
+    }
+
     if (state.miseInstalled) {
       alreadyReady.push("运行环境管理工具 (mise)");
     } else {
@@ -273,17 +302,15 @@ export function planDeps(state: DepsState, req: DepsRequirements, homeDir: strin
       });
     }
 
-    if (state.miseShimsEnabled) {
+    // miseShimsEnabled 说的是默认位置，换了位置要重新加
+    if (state.miseShimsEnabled && !dataDir) {
       alreadyReady.push("终端已能使用 kitport 安装的版本");
     } else {
       actions.push({
         kind: "enable-mise-shims",
-        label:
-          state.platform === "windows"
-            ? `把 ${state.miseShimsDir} 加入用户 PATH`
-            : `在 ~/.zshrc 中加入 ${state.miseShimsDir}`,
+        label: shimsLabel(state.platform, shimsDir),
         detail: "让装好的命令可以直接使用",
-        shimsDir: state.miseShimsDir,
+        shimsDir,
       });
     }
 
@@ -316,7 +343,7 @@ export interface ExecuteDepsOptions {
   now?: Date;
 }
 
-/** 准备工作里要安装的项数（改 PATH 不算） */
+/** 准备工作里要安装的项数（改 PATH、换位置不算） */
 export function countInstallActions(plan: DepsPlan): number {
   return plan.actions.filter((a) => a.kind.startsWith("install-")).length;
 }
@@ -332,8 +359,42 @@ export async function executeDepsPlan(
   const stamp = backupStamp(options.now);
   const progress = options.progress ?? new InstallProgress(countInstallActions(plan));
   let miseInstallFailed = false;
+  /** 这次设好的 MISE_DATA_DIR；没设成或已撤销时为空 */
+  let miseDirStep: DepsStepResult | undefined;
+  /** 计划换位置但没换成：shims 退回默认位置 */
+  let miseDirDropped = false;
+
+  /** 撤销 MISE_DATA_DIR；删不掉时保持已设置的状态，留下记录让 kp reset 处理 */
+  const undoMiseDir = async (reason: string) => {
+    if (!miseDirStep) return;
+    try {
+      await sys.removeUserEnv(MISE_DATA_DIR);
+    } catch {
+      return;
+    }
+    sys.setEnv(MISE_DATA_DIR, undefined);
+    Object.assign(miseDirStep, { status: "skipped", error: reason, fresh: false });
+    miseDirStep = undefined;
+    miseDirDropped = true;
+  };
 
   for (const action of plan.actions) {
+    if (action.kind === "set-mise-dir") {
+      const dir = action.dataDir!;
+      try {
+        await sys.writeUserEnv(MISE_DATA_DIR, dir, "String");
+        sys.setEnv(MISE_DATA_DIR, dir);
+        miseDirStep = { action, status: "done", fresh: true };
+        results.push(miseDirStep);
+      } catch (e) {
+        miseDirDropped = true;
+        // 超时的话可能其实已经写进去了，删一次，免得和实际安装位置不一致
+        await sys.removeUserEnv(MISE_DATA_DIR).catch(() => {});
+        results.push({ action, status: "failed", error: `没有设成，改用默认位置（${errorText(e)}）` });
+      }
+      continue;
+    }
+
     if (action.kind === "install-brew") {
       // 未在真机验证（暂无 Mac）。安装脚本需要输入电脑密码，而这里 stdin 是关闭的：
       // 设 NONINTERACTIVE=1 让它在需要交互时直接失败，而不是一直卡住。第 8 项再改成在终端里交互运行
@@ -379,8 +440,13 @@ export async function executeDepsPlan(
       if (plan.platform === "windows" ? wingetInstallOk(res) : res.exitCode === 0) {
         progress.end();
         results.push({ action, status: "done", fresh: res.exitCode === 0 });
+        // 其实早就装过 mise（只是当前终端找不到）：和「已有 mise 的电脑」一样不换位置
+        if (!isGh && res.exitCode !== 0) await undoMiseDir("本机已有 mise，位置不变");
       } else {
-        if (!isGh) miseInstallFailed = true;
+        if (!isGh) {
+          miseInstallFailed = true;
+          await undoMiseDir("mise 没装成功");
+        }
         const error = plan.platform === "windows" ? wingetFailure(res, timeoutMs) : failureReason(res, timeoutMs);
         progress.end(error);
         results.push({ action, status: "failed", error });
@@ -389,16 +455,17 @@ export async function executeDepsPlan(
     }
 
     if (action.kind === "enable-mise-shims") {
+      const shimsDir = miseDirDropped ? resolveMiseShimsDir(sys) : (action.shimsDir ?? resolveMiseShimsDir(sys));
+      const shimsAction = miseDirDropped ? { ...action, shimsDir, label: shimsLabel(plan.platform, shimsDir) } : action;
       if (miseInstallFailed) {
-        results.push({ action, status: "skipped", error: "mise 没装成功，没有修改 PATH" });
+        results.push({ action: shimsAction, status: "skipped", error: "mise 没装成功，没有修改 PATH" });
         continue;
       }
-      const shimsDir = action.shimsDir ?? resolveMiseShimsDir(sys);
       if (plan.platform === "windows") {
         const { status, error, backupPath } = await updateUserPath(sys, plan.backupDir, stamp, (current) =>
           appendWindowsPath(current, shimsDir, (n) => sys.env(n)).next,
         );
-        results.push({ action, status, error, backupPath, fresh: status === "done" });
+        results.push({ action: shimsAction, status, error, backupPath, fresh: status === "done" });
       } else {
         const zshrc = joinFor(plan.platform, sys.homeDir, ".zshrc");
         let backupPath: string | undefined;

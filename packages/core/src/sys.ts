@@ -105,6 +105,14 @@ export const WRITE_USER_ENV_PS = [
   "if ($env:KITPORT_REG_SUBKEY -eq 'Environment') { [Environment]::SetEnvironmentVariable('KITPORT_SETTINGCHANGE', $null, 'User') }",
 ].join("; ");
 
+export const REMOVE_USER_ENV_PS = [
+  "$ErrorActionPreference = 'Stop'",
+  "$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($env:KITPORT_REG_SUBKEY, $true)",
+  // 第二个参数 $false：变量不存在时不报错
+  "if ($k) { $k.DeleteValue($env:KITPORT_ENV_NAME, $false); $k.Close() }",
+  "if ($env:KITPORT_REG_SUBKEY -eq 'Environment') { [Environment]::SetEnvironmentVariable('KITPORT_SETTINGCHANGE', $null, 'User') }",
+].join("; ");
+
 /** 命令退出后，等待输出管道关闭的最长时间 */
 const PIPE_DRAIN_MS = 2000;
 
@@ -114,6 +122,8 @@ export interface Sys {
   readonly tempDir: string;
   /** 读取环境变量（Windows 上不区分大小写） */
   env(name: string): string | undefined;
+  /** 只改当前进程的环境变量（undefined 为删除），之后 env() 和 exec 启动的程序都能看到；Windows 上不区分大小写 */
+  setEnv(name: string, value: string | undefined): void;
   /** 运行外部命令；命令不存在或超时不会抛异常，而是通过结果字段标明 */
   exec(command: string, args?: string[], options?: ExecOptions): Promise<ExecResult>;
   /** 在当前终端里运行命令，用户可以直接操作（如 gh auth login）；返回退出码，命令不存在时为 -1 */
@@ -135,6 +145,8 @@ export interface Sys {
   readUserEnv(name: string): Promise<UserEnvValue>;
   /** 写入 Windows 用户环境变量并保留指定类型，写完通知系统；失败时抛异常 */
   writeUserEnv(name: string, value: string, kind: UserEnvKind): Promise<void>;
+  /** 删除 Windows 用户环境变量，删完通知系统；变量不存在时不报错，失败时抛异常 */
+  removeUserEnv(name: string): Promise<void>;
   /**
    * 重新读取系统和用户的 PATH，更新到当前进程（之后 exec 的命令能找到刚装好的程序）。
    * winget 装完软件会改注册表里的 PATH，但正在运行的进程不会自动更新。非 Windows 上不做任何事
@@ -224,6 +236,14 @@ export function createRealSys(): Sys {
       if (k.toLowerCase() === lower) return v;
     }
     return undefined;
+  };
+
+  const setEnv = (name: string, value: string | undefined): void => {
+    // 先删掉大小写不同的同名变量，避免留下两份
+    for (const key of Object.keys(process.env)) {
+      if (platform === "windows" ? key.toLowerCase() === name.toLowerCase() : key === name) delete process.env[key];
+    }
+    if (value !== undefined) process.env[name] = value;
   };
 
   const exec = async (command: string, args: string[] = [], options: ExecOptions = {}): Promise<ExecResult> => {
@@ -358,6 +378,7 @@ export function createRealSys(): Sys {
     homeDir: home,
     tempDir: temp,
     env,
+    setEnv,
     exec,
     execInteractive: async (command, args = [], options = {}) => {
       try {
@@ -412,6 +433,14 @@ export function createRealSys(): Sys {
         timeoutMs: 15000,
       });
       if (res.exitCode !== 0) throw new Error(res.stderr.trim() || `写入用户环境变量失败（退出码 ${res.exitCode}）`);
+    },
+    removeUserEnv: async (name) => {
+      if (platform !== "windows") throw new Error("只有 Windows 有用户环境变量注册表");
+      const res = await exec("powershell", ["-NoProfile", "-NonInteractive", "-Command", REMOVE_USER_ENV_PS], {
+        env: { KITPORT_REG_SUBKEY: "Environment", KITPORT_ENV_NAME: name },
+        timeoutMs: 15000,
+      });
+      if (res.exitCode !== 0) throw new Error(res.stderr.trim() || `删除用户环境变量失败（退出码 ${res.exitCode}）`);
     },
     refreshPath: async () => {
       if (platform === "macos") {

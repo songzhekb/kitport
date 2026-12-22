@@ -1,5 +1,5 @@
 // kp init 的画面：扫描结果列表、选择软件、选择运行环境。
-import { describeApp, type AppCategory, type AppScan, type RuntimeScan, type ScannedApp, type ScannedRuntime, type ScannedTool } from "@kitport/core";
+import { appName, describeApp, findApp, type AppCategory, type AppScan, type AppSettings, type RuntimeScan, type ScannedApp, type ScannedRuntime, type ScannedTool, type SettingsScan } from "@kitport/core";
 import { bold, gray, padTo, yellow, type Screen } from "./screen.ts";
 import { columnWidth, createPickList, type Note, type PickListOptions, type PickRow } from "./views.ts";
 
@@ -60,6 +60,35 @@ export function scanLines(scan: AppScan, env: RuntimeScan, showHidden: boolean):
   return [...(lines.length > 0 ? lines : ["  没有找到可以同步的内容"]), ...(notes.length > 0 ? ["", ...notes] : [])];
 }
 
+/** 用「、」连起来，放不下时在两项之间换行 */
+function joinItems(items: string[], width: number): string[] {
+  const lines: string[] = [];
+  for (const [i, item] of items.entries()) {
+    const text = i < items.length - 1 ? `${item}、` : item;
+    const last = lines.at(-1);
+    if (last !== undefined && Bun.stringWidth(last + text) <= width) lines[lines.length - 1] = last + text;
+    else lines.push(text);
+  }
+  return lines;
+}
+
+export const settingsName = (a: { app: string; vault?: string }) => `${appName(a.app)}${a.vault === undefined ? "" : `（笔记库 ${a.vault}）`}`;
+
+/** 预览里的软件设置：每个软件同步哪些、不同步哪些、用到什么字体 */
+export function settingsLines({ apps, warnings }: SettingsScan, columns: number): string[] {
+  if (apps.length + warnings.length === 0) return [];
+  const labels = ["同步", "不同步", "用到的字体"];
+  const width = columnWidth(labels);
+  const room = Math.max(20, columns - 5 - width);
+  const lines = apps.flatMap((a) => [
+    `  ${settingsName(a)}`,
+    ...[a.synced, a.skipped, a.fonts].flatMap((items, i) =>
+      joinItems(items, room).map((l, n) => `    ${gray(padTo(n === 0 ? labels[i]! : "", width))}${l}`),
+    ),
+  ]);
+  return [`  ${bold("软件设置")}${gray("  其他电脑还不会还原，正在开发")}`, ...lines, ...warnings.map((w) => `  ${yellow("!")} ${w}`)];
+}
+
 async function pick<T extends PickRow>(screen: Screen, options: PickListOptions<T>): Promise<T[] | undefined> {
   const list = createPickList(screen, options);
   try {
@@ -94,4 +123,25 @@ export async function pickVersions(env: RuntimeScan, screen: Screen): Promise<{ 
   const notes = [{ text: "本机现有的安装不变" }, ...env.warnings.map(warn)];
   const chosen = await pick(screen, { title: "其他电脑也装这些版本？", rows, picked: new Set(rows), enter: "下一步", long: true, notes: () => notes });
   return chosen && { runtimes: chosen.flatMap((r) => r.runtime ?? []), tools: chosen.flatMap((r) => r.tool ?? []) };
+}
+
+/** 选择要同步哪些软件的设置；没选中的软件不列。没有可以同步的设置时返回空列表 */
+export async function pickSettings({ apps, warnings }: SettingsScan, scan: AppScan, chosen: ScannedApp[], screen: Screen): Promise<AppSettings[] | undefined> {
+  const keyOf = (a: ScannedApp) => findApp(a.source, a.id)?.key;
+  const picked = new Set(chosen.map(keyOf));
+  const dropped = new Set([...scan.apps, ...scan.optional].map(keyOf).filter((k) => !picked.has(k)));
+  const rows = apps
+    .filter((a) => !dropped.has(a.app) && a.synced.length > 0)
+    .map((settings) => ({ settings, name: settingsName(settings), detail: `${settings.synced.length} 项`, group: "软件设置" }));
+  if (rows.length === 0) return [];
+  const selected = new Set(rows);
+  const notes = () => {
+    const skipped = rows.filter((r) => selected.has(r) && r.settings.skipped.length > 0);
+    return [
+      ...(skipped.length > 0 ? [{ text: `不会同步：${skipped.map((r) => `${r.name} 的 ${r.settings.skipped.join("、")}`).join("；")}` }] : []),
+      ...warnings.map(warn),
+    ];
+  };
+  const result = await pick(screen, { title: "一起同步这些软件的设置？", rows, picked: selected, enter: "下一步", long: true, notes });
+  return result?.map((r) => r.settings);
 }

@@ -1,7 +1,8 @@
-// 在 GitHub 上查找、创建和读写保存清单的私有仓库。
+// 在 GitHub 上查找、创建和读写保存清单和软件设置的私有仓库。
 // 全部通过 gh 完成，kp 不接触 token。每一步都可以重复运行：已经完成的部分会跳过。
 import { DEFAULT_GITHUB_MANIFEST_PATH } from "./manifest-reader.ts";
 import { maskProxyCredentials, proxyEnvFor } from "./network.ts";
+import { SETTINGS_FILE } from "./settings-file.ts";
 import type { Sys } from "./sys.ts";
 
 export const DEFAULT_KIT_REPO_NAME = "my-kit";
@@ -29,7 +30,7 @@ export type KitRepoFailureReason =
   | "public"
   /** 仓库名被别的仓库占用 */
   | "name-taken"
-  /** 仓库里的清单已被改动，和调用方读到的不同 */
+  /** 仓库里的清单或软件设置已被改动，和调用方读到的不同 */
   | "conflict"
   | "other";
 
@@ -72,8 +73,8 @@ export interface GitHubAccount {
 
 export type RepoInspection =
   | { status: "missing"; accessUnknown: boolean }
-  /** kitport 仓库；没有 file 表示上次创建后中断，还没写入清单 */
-  | { status: "kitport"; repo: KitRepo; file?: KitFile }
+  /** kitport 仓库；没有 file 表示上次创建后中断，还没写入清单；没有 settings 表示没存过软件设置 */
+  | { status: "kitport"; repo: KitRepo; file?: KitFile; settings?: KitFile }
   | { status: "other"; repo: KitRepo }
   | { status: "public"; repo: KitRepo };
 
@@ -156,19 +157,20 @@ export async function currentAccount(sys: Sys, options: KitRepoOptions = {}): Pr
   return { ok: true, login: user.value.login, accessUnknown: !scopes };
 }
 
-/** 读取仓库里的 kit.yaml；没有这个文件时 file 为空 */
-async function readKitFile(sys: Sys, fullName: string, options: KitRepoOptions): Promise<KitRepoResult<{ file?: KitFile }>> {
-  const res = await ghApi(sys, [`repos/${fullName}/contents/${DEFAULT_GITHUB_MANIFEST_PATH}`], options);
+/** 读取仓库根目录的一个文件；没有这个文件时 file 为空 */
+async function readKitFile(sys: Sys, fullName: string, name: string, options: KitRepoOptions): Promise<KitRepoResult<{ file?: KitFile }>> {
+  const res = await ghApi(sys, [`repos/${fullName}/contents/${name}`], options);
   if (!res.ok) return res.reason === "missing" ? { ok: true } : res;
   const parsed = parseJson<{ type?: string; encoding?: string; content?: string; sha?: string }>(res.stdout);
   if (!parsed.ok) return parsed;
   const { type, encoding, content, sha } = parsed.value;
   if (type !== "file" || encoding !== "base64" || content === undefined || !sha) {
-    return fail("other", `${fullName} 里的 ${DEFAULT_GITHUB_MANIFEST_PATH} 不是普通文件，或者太大`);
+    return fail("other", `${fullName} 里的 ${name} 不是普通文件，或者太大`);
   }
   return { ok: true, file: { text: Buffer.from(content, "base64").toString("utf8"), sha } };
 }
 
+/** 不读软件设置：创建仓库和只存清单时用不到，读不出来也不该影响它们 */
 async function inspect(
   sys: Sys,
   fullName: string,
@@ -188,7 +190,7 @@ async function inspect(
   const repo = toKitRepo(raw);
   if (!repo.private) return { ok: true, info: { status: "public", repo }, raw };
 
-  const read = await readKitFile(sys, repo.fullName, options);
+  const read = await readKitFile(sys, repo.fullName, DEFAULT_GITHUB_MANIFEST_PATH, options);
   if (!read.ok) return read;
   // 标记被用户删掉了，但里面确实是清单，也算
   const isKit = isMarked(raw) || /^schema_version:/m.test(read.file?.text ?? "");
@@ -199,8 +201,17 @@ async function inspect(
 /** 查看一个仓库（如 alice/my-kit）是不存在、kitport 仓库、别的仓库，还是公开的 */
 export async function inspectRepo(sys: Sys, fullName: string, options: KitRepoOptions = {}): Promise<KitRepoResult<{ info: RepoInspection }>> {
   const res = await inspect(sys, fullName, options);
-  return res.ok ? { ok: true, info: res.info } : res;
+  if (!res.ok) return res;
+  const { info } = res;
+  if (info.status !== "kitport") return { ok: true, info };
+  const read = await readKitFile(sys, info.repo.fullName, SETTINGS_FILE, options);
+  if (!read.ok) return read;
+  return { ok: true, info: { ...info, ...(read.file && { settings: read.file }) } };
 }
+
+/** 读取仓库里存的软件设置；没存过时 file 为空 */
+export const readSettingsFile = (sys: Sys, fullName: string, options: KitRepoOptions = {}): Promise<KitRepoResult<{ file?: KitFile }>> =>
+  readKitFile(sys, fullName, SETTINGS_FILE, options);
 
 /**
  * 在当前账号下找出已经保存了清单的 kitport 仓库，最近更新的在前。
@@ -228,7 +239,7 @@ export async function findKitRepos(
     const raw = parsed.value;
     const isDefaultName = raw.full_name.split("/")[1]?.toLowerCase() === DEFAULT_KIT_REPO_NAME;
     if (!isMarked(raw) && !isDefaultName) continue;
-    const read = await readKitFile(sys, raw.full_name, options);
+    const read = await readKitFile(sys, raw.full_name, DEFAULT_GITHUB_MANIFEST_PATH, options);
     if (!read.ok) return read;
     if (read.file && (isMarked(raw) || /^schema_version:/m.test(read.file.text))) repos.push(toKitRepo(raw));
   }
@@ -288,17 +299,49 @@ export async function createKitRepo(
   return { ok: true, repo: toKitRepo(raw), created: !found.raw, ...(file && { file }) };
 }
 
+/** 要写入仓库的一个文件 */
+interface PendingFile {
+  name: string;
+  /** 给用户看的名称 */
+  label: string;
+  text: string;
+  /** 仓库里现在的那一版 */
+  current?: KitFile;
+  /** 调用方确认时看到的那一版；没有文件时为空 */
+  expectedSha?: string;
+}
+
+const conflictMessage = (fullName: string, label: string): string =>
+  `${fullName} 里的${label}已经被改动过（可能来自其他电脑），没有覆盖。请重新运行，读取最新内容后再保存`;
+
+async function writeKitFile(sys: Sys, fullName: string, file: PendingFile, options: KitRepoOptions): Promise<KitRepoResult<{}>> {
+  const body = {
+    message: `kitport：保存${file.label}`,
+    content: Buffer.from(file.text, "utf8").toString("base64"),
+    ...(file.current && { sha: file.current.sha }),
+  };
+  const res = await ghApi(sys, ["--method", "PUT", `repos/${fullName}/contents/${file.name}`], options, { body });
+  if (res.ok) return { ok: true };
+  // 读取和写入之间被别处改动：sha 对不上是 409，文件刚被别处创建（没带 sha）是 422
+  if (res.httpStatus === 409 || (res.httpStatus === 422 && /sha/i.test(res.detail ?? ""))) {
+    return { ...res, reason: "conflict", message: conflictMessage(fullName, file.label) };
+  }
+  // 仓库读得到却返回 404：只有读取权限
+  return res.reason === "missing" ? { ...res, reason: "denied", message: `当前登录没有写入 ${fullName} 的权限` } : res;
+}
+
 /**
- * 把清单写入仓库的 kit.yaml。写入前重新确认仓库是私有的 kitport 仓库。
- * expectedSha：调用方读到的那一版（没有文件时不传）。仓库里的内容和它不同时返回 conflict，不覆盖；
- * 内容本来就相同时不写（written: false）。
+ * 把清单和软件设置写入仓库。写入前重新确认仓库是私有的 kitport 仓库。
+ * next.settings 为空时完全不看 settings.json。
+ * expected：调用方确认时看到的两个文件的 sha（没有文件时不传）。任何一个和仓库里的不同就返回 conflict，两个都不写；
+ * 内容本来就相同的文件跳过，都相同时 written 为 false。
  */
-export async function saveKitFile(
+export async function saveKitFiles(
   sys: Sys,
   fullName: string,
-  text: string,
-  options: KitRepoOptions & { expectedSha?: string } = {},
-): Promise<KitRepoResult<{ written: boolean; sha: string }>> {
+  next: { kit: string; settings?: string },
+  options: KitRepoOptions & { expected?: { kit?: string; settings?: string } } = {},
+): Promise<KitRepoResult<{ written: boolean }>> {
   const found = await inspect(sys, fullName, options);
   if (!found.ok) return found;
   const { info } = found;
@@ -308,28 +351,23 @@ export async function saveKitFile(
   if (info.status === "public") return publicFailure(info.repo.fullName);
   if (info.status === "other") return fail("name-taken", `${fullName} 不是 kitport 的仓库，没有保存`);
 
-  const { file, repo } = info;
-  if (file?.text === text) return { ok: true, written: false, sha: file.sha };
-  const conflict = `${repo.fullName} 里的清单已经被改动过（可能来自其他电脑），没有覆盖。请重新运行，读取最新内容后再保存`;
-  if (file?.sha !== options.expectedSha) return fail("conflict", conflict);
-
-  const body = {
-    message: "kitport：保存清单",
-    content: Buffer.from(text, "utf8").toString("base64"),
-    ...(file && { sha: file.sha }),
-  };
-  const path = `repos/${repo.fullName}/contents/${DEFAULT_GITHUB_MANIFEST_PATH}`;
-  const res = await ghApi(sys, ["--method", "PUT", path], options, { body });
-  if (!res.ok) {
-    // 读取和写入之间被别处改动：sha 对不上是 409，文件刚被别处创建（没带 sha）是 422
-    if (res.httpStatus === 409 || (res.httpStatus === 422 && /sha/i.test(res.detail ?? ""))) {
-      return { ...res, reason: "conflict", message: conflict };
-    }
-    // 仓库读得到却返回 404：只有读取权限
-    return res.reason === "missing" ? { ...res, reason: "denied", message: `当前登录没有写入 ${repo.fullName} 的权限` } : res;
+  const repoName = info.repo.fullName;
+  const files: PendingFile[] = [];
+  if (next.settings !== undefined) {
+    const read = await readKitFile(sys, repoName, SETTINGS_FILE, options);
+    if (!read.ok) return read;
+    files.push({ name: SETTINGS_FILE, label: "软件设置", text: next.settings, current: read.file, expectedSha: options.expected?.settings });
   }
-  const saved = parseJson<{ content?: { sha?: string } }>(res.stdout);
-  if (!saved.ok) return saved;
-  const sha = saved.value.content?.sha;
-  return sha ? { ok: true, written: true, sha } : fail("other", "看不懂 GitHub 返回的内容");
+  // 清单最后写：中途失败时重新运行，已写好的设置内容相同会跳过，接着写清单
+  files.push({ name: DEFAULT_GITHUB_MANIFEST_PATH, label: "清单", text: next.kit, current: info.file, expectedSha: options.expected?.kit });
+
+  const changed = files.filter((f) => f.current?.text !== f.text);
+  const conflict = changed.find((f) => f.current?.sha !== f.expectedSha);
+  if (conflict) return fail("conflict", conflictMessage(repoName, conflict.label));
+
+  for (const file of changed) {
+    const res = await writeKitFile(sys, repoName, file, options);
+    if (!res.ok) return res;
+  }
+  return { ok: true, written: changed.length > 0 };
 }

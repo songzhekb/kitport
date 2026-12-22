@@ -43,6 +43,19 @@ describe("kp init --dry-run", () => {
     expect(screen.printed[0]).toContain('node: "20.11.0"');
   });
 
+  test("列出会同步的软件设置；没列入规则的只写名称", async () => {
+    const sys = simulatedMachine("new", 0);
+    await sys.writeFile("C:\\Users\\demo\\AppData\\Roaming\\Zed\\settings.json", '{"theme": "One Dark", "buffer_font_family": "JetBrains Mono", "proxy": "SECRET"}');
+    const lines: string[] = [];
+    const say = (t: string) => void lines.push(t);
+    await runCli(["init", "--dry-run"], sys, { out: say, err: say });
+    expect(lines.join("\n")).toContain("软件设置  其他电脑还不会还原，正在开发\nZed\n  同步         theme、buffer_font_family\n  不同步       proxy\n  用到的字体   JetBrains Mono");
+    expect(lines.join("\n")).not.toContain("SECRET");
+    const screen = fakeScreen("\r\r\r");
+    await runCli(["init", "--dry-run"], sys, { out: say, err: say, screen: screen.screen });
+    expect(screen.printed[0]).toContain("  Zed\n    同步");
+  });
+
   test("按 q 取消", async () => {
     const screen = fakeScreen("q");
     const { text } = await run(["--dry-run"], screen);
