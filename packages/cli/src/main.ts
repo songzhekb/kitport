@@ -854,8 +854,9 @@ async function chooseRepo(login: string, proxyUrl: string | undefined, sys: Sys,
 
 /** 确定存到哪个账号的哪个仓库，并让用户确认；按 s 可以换账号。没有确认时返回退出码 */
 async function chooseTarget(text: string, kit: Manifest, later: string, proxyUrl: string | undefined, sys: Sys, io: CliIO) {
-  // 换账号后只写新的仓库，不再重复清单内容
-  for (let first = true; ; first = false) {
+  // 清单内容只写一次，换账号后不再重复
+  let described = false;
+  for (;;) {
     const account = await currentAccount(sys, { proxyUrl });
     if (!account.ok) {
       io.err(`✗ ${account.message}\n${later}`);
@@ -866,14 +867,22 @@ async function chooseTarget(text: string, kit: Manifest, later: string, proxyUrl
       io.out(later);
       return 1;
     }
-    const replaces = target.file !== undefined && target.file.text !== text;
+    if (target.file?.text === text) {
+      io.out(`✓ 清单没有变化：https://github.com/${target.fullName}`);
+      // 不用保存；仍然可以换账号，存到别的账号下
+      if ((await confirmOrSwitch("回车结束，s 换账号：", io, true)) !== "switch") return target;
+      await switchAccount(account.login, proxyUrl, sys, io);
+      continue;
+    }
+    const replaces = target.file !== undefined;
     io.out(
       [
         `保存到 ${target.fullName}（私有仓库，${target.exists ? "已有" : "新建"}）`,
-        ...(first ? [describeKit(kit)] : []),
+        ...(described ? [] : [describeKit(kit)]),
         ...(replaces ? ["⚠ 会替换仓库里的旧清单，可在 GitHub 历史记录里找回。"] : []),
       ].join("\n"),
     );
+    described = true;
     const answer = await confirmOrSwitch(replaces ? "y 替换，s 换账号，回车取消：" : "回车保存，n 取消，s 换账号：", io, !replaces);
     if (answer === "yes") return target;
     if (answer === "no") {
@@ -943,18 +952,19 @@ async function handleInit(args: string[], sys: Sys, io: CliIO): Promise<number> 
   const { proxyUrl } = memo;
   const target = await chooseTarget(text!, kit, later, proxyUrl, sys, io);
   if (typeof target === "number") return target;
-  const saved = await withBusy(io, "正在保存…", async () => {
+  const unchanged = target.file?.text === text;
+  const saved = unchanged || await withBusy(io, "正在保存…", async () => {
     const repo = await createKitRepo(sys, { name: target.name, proxyUrl });
     // 带上确认时看到的那一版：之后被别处改过就不会覆盖
     return repo.ok ? saveKitFile(sys, repo.repo.fullName, text!, { expectedSha: target.file?.sha, proxyUrl }) : repo;
   });
-  if (!saved.ok) {
+  if (saved !== true && !saved.ok) {
     io.err(`✗ ${saved.message}\n${later}`);
     return 1;
   }
   await saveInitDraft(sys, undefined);
   await saveLastManifest(sys, `github:${target.fullName}`);
-  io.out(`✓ 已保存：https://github.com/${target.fullName}\n其他电脑装好 kitport 后，运行 kp sync`);
+  if (!unchanged) io.out(`✓ 已保存：https://github.com/${target.fullName}\n其他电脑装好 kitport 后，运行 kp sync`);
   return 0;
 }
 
