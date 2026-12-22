@@ -6,6 +6,7 @@ import {
   createFakeSys,
   formatCheckReport,
   formatShadowedVersions,
+  isConfirmed,
   parseJavaVersion,
   parseZuluBuildVersion,
 } from "../src/index.ts";
@@ -581,6 +582,21 @@ describe("运行不到真正的程序", () => {
   });
 });
 
+test("几项都是当前终端找不到时，合成一条处理步骤", async () => {
+  const sys = createFakeSys({ platform: "windows", commands: () => ({ exitCode: -1, stdout: "", stderr: "", notFound: true }) });
+  const from = "team.kit.yaml";
+  const report = await checkMachine(
+    { sources: [from], packages: {}, tools: {}, runtimes: { node: { versions: ["22.11.0"], from }, go: { versions: ["1.23"], from } } },
+    sys,
+    {
+      ...EMPTY_STATE,
+      miseInstalled: true,
+      miseTools: { node: [{ version: "22.11.0", installed: true, active: true }], go: [{ version: "1.23.4", installed: true, active: true }] },
+    },
+  );
+  expect(formatCheckReport(report)).toContain("怎么修：打开新终端再试 node、go；还不行就运行 kp apply");
+});
+
 describe("PATH 修复建议", () => {
   const SYSTEM = "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment\\Path";
   const USER = "HKCU\\Environment\\Path";
@@ -613,8 +629,11 @@ describe("PATH 修复建议", () => {
 
   test("formatShadowedVersions：只报 kp apply 解决不了的；还没设为默认时不报", async () => {
     const text = formatShadowedVersions(await run({ [SYSTEM]: DIR }))!;
-    expect(text).toContain("⚠ node 正在用电脑上原来的 24.22.1；清单的 22.11.0 已装好，但没有生效\n想用清单的版本：\n· node：卸载原来那份");
-    expect(text).not.toContain("kp apply");
+    // 怎么处理放在 kp check 里
+    expect(text).toBe("⚠ node 正在用电脑上原来的 24.22.1，清单的 22.11.0 没有生效\n想用清单的 node，运行 kp check 查看处理方法。");
+    // 已经说明了没有生效，其他都确认过，不用再让用户运行 kp check 确认
+    expect(isConfirmed(await run({ [SYSTEM]: DIR }))).toBe(true);
+    expect(isConfirmed(await run({ [SYSTEM]: DIR }, false))).toBe(false);
     expect(formatShadowedVersions(await run({ [SYSTEM]: DIR }, false))).toBeUndefined();
   });
 

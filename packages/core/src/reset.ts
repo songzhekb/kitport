@@ -1,7 +1,7 @@
 // kp reset：清空测试环境，方便从头再测一遍。
 // 在终端里勾选（默认勾选有记录的「kitport 装的」）；不是终端时按编号选。不碰 nvm 等版本管理器，也不删 kp 本身和备份。
 import { defaultFixFor, versionMatches } from "./apply.ts";
-import { backupStamp, failureReason, joinFor } from "./common.ts";
+import { backupStamp, failureReason, joinFor, wingetFailure, wingetUninstall } from "./common.ts";
 import { removeShimsFromPath, restoreWindowsAppsOrder, type DepsState } from "./deps.ts";
 import { backupMiseConfig } from "./install.ts";
 import type { ResolvedManifest } from "./manifest.ts";
@@ -152,6 +152,8 @@ export async function executeReset(
     onProgress?: (text: string) => void;
     onStart?: (item: ResetItem) => void;
     onEnd?: (item: ResetItem, error?: string) => void;
+    /** 正在处理的这一项要用户留意的事 */
+    onNote?: (text: string) => void;
     now?: Date;
   } = {},
 ): Promise<ResetResult[]> {
@@ -164,9 +166,15 @@ export async function executeReset(
     if (res.notFound) return `找不到 ${command}`;
     return res.exitCode === 0 ? undefined : failureReason(res, UNINSTALL_TIMEOUT_MS);
   };
+  const removeWinget = async (name: string): Promise<string | undefined> => {
+    const onElevate = () => options.onNote?.("需要管理员权限：如果弹出 Windows 授权窗口，请选「是」");
+    const res = await wingetUninstall(sys, name, { timeoutMs: UNINSTALL_TIMEOUT_MS, onElevate });
+    if (res.notFound) return "找不到 winget";
+    return res.exitCode === 0 ? undefined : wingetFailure(res, UNINSTALL_TIMEOUT_MS);
+  };
   const removePackage = (name: string, installer: ResetItem["installer"]) =>
     installer === "winget"
-      ? run("winget", ["uninstall", "--id", name, "-e", "--silent", "--accept-source-agreements"])
+      ? removeWinget(name)
       : run("brew", installer === "cask" ? ["uninstall", "--cask", name] : ["uninstall", name]);
   const native: ResetItem["installer"] = sys.platform === "windows" ? "winget" : "brew";
 

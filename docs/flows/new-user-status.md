@@ -43,7 +43,7 @@
 | 2-2 登录 GitHub | 🟡🔍 | 新电脑运行 `kp apply github:…` 时：确认后用 winget / brew 装好 gh，刷新 PATH，直接在当前终端运行 `gh auth login`（先说明用途，以及 kitport 不读取密码和令牌），登录后接着读清单。不能交互或登录没完成时，说明怎么手动登录。**缺**：权限范围的说明 |
 | 2-3 扫描 | 🟡 | 扫描**只用于和清单对比**：Windows 读 `winget export`，macOS 读 `brew info --json`，运行环境和工具读 `mise ls --json`。扫描失败时在计划页顶部警告，不会当成「都没装」。过滤名单（`catalog/filters.yaml`，隐藏运行库、驱动等）已经写好并有测试，但还没接到任何命令上。注册表补充名称和版本 ⬜ |
 | 2-4 选择软件 | ⬜ | M2。软件分类数据 ⬜ |
-| 2-5 运行环境 | ⬜ | M2（记录本机版本）。但 `kp check` 已经能识别本机版本的来源：nvm、fnm、Volta、pyenv、Homebrew、Microsoft Store、单独安装 |
+| 2-5 运行环境 | ⬜ | M2（记录本机版本）。但 `kp check` 已经能识别本机版本的来源：nvm、fnm、Volta、nodenv、pyenv、conda、rbenv、RVM、jEnv、SDKMAN、goenv、asdf、Homebrew、Microsoft Store、单独安装 |
 | 2-6 选择设置 / 字体 | ⬜ | M3（chezmoi、设置文件位置库、字体） |
 | 2-8 确认并保存（建私有仓库） | ⬜ | M2 |
 | 2-9 完成页 | ⬜ | M2 |
@@ -93,7 +93,7 @@
 | 14 | 全局命令行工具 | ✅ | 清单 `tools` 段，如 `npm:@salesforce/cli` |
 | 19 | 管理员是另一个账号 | ⬜ | 和「只授权一次」一起做 |
 | 20 | Mac 上已有同名应用 | ⬜ | 同上；Mac 暂时搁置 |
-| 23 | PATH 顺序导致实际用的不是清单版本 | ✅ | `kp check` 检查**实际执行到的** `node -v` 等。由 nvm、fnm、Volta、pyenv 管理的：**只提醒**，不算不一致（退出码 0），不建议卸载或调整 PATH，只给出用它们切换版本的命令。单独安装的：算不一致，修复步骤区分目录在系统 PATH 还是用户 PATH（Windows 总是先用系统 PATH）。`kp apply` 结束前也会检查 |
+| 23 | PATH 顺序导致实际用的不是清单版本 | ✅ | `kp check` 检查**实际执行到的** `node -v` 等；其他工具没有写版本读取方法，用 `mise bin-paths` 找出它提供的命令，看实际运行的是不是 mise 装的那份。由 nvm、pyenv、rbenv 等版本管理器管理的：**只提醒**，不算不一致（退出码 0），不建议卸载或调整 PATH，只给出用它们切换版本的命令。单独安装的：算不一致，修复步骤区分目录在系统 PATH 还是用户 PATH（Windows 总是先用系统 PATH）。`kp apply` 结束前也会检查 |
 | 28 | 清单格式升级 | 🟡 | 清单必须写 `schema_version: 1`；以后的升级读旧格式还没做 |
 
 ## 7. 设计之外、已经做了的

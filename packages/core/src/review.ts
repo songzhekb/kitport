@@ -1,6 +1,6 @@
 // 安装前的审阅清单：把要装的全部列出来并编号，用户可以按编号跳过；确认后才改动电脑。
 import type { ApplyPlan, DefaultFix } from "./apply.ts";
-import { platformLabel, shortSource } from "./common.ts";
+import { platformLabel, shortSource, VERSION_MANAGER_PATTERNS } from "./common.ts";
 import type { DepsPlan } from "./deps.ts";
 import { listInstallSteps, type InstallStep } from "./install.ts";
 import type { ResolvedManifest } from "./manifest.ts";
@@ -38,9 +38,6 @@ function describeStep(step: InstallStep, plan: ApplyPlan): { name: string; detai
   return { name: t.name, detail: `${t.wanted}${versionNote(t)}${from(t.from)}` };
 }
 
-/** 哪些版本管理器管哪个运行环境：只在这次要装它时才提示 */
-const MANAGED_RUNTIME: Record<string, string> = { pyenv: "python" };
-
 const sourceLine = (plan: ApplyPlan) => `清单：${plan.sources.map(shortSource).join(" → ")}`;
 
 function groupTitles(plan: ApplyPlan, steps: InstallStep[]): { dev: string; packages: string } {
@@ -61,8 +58,9 @@ function changeNotes(plan: ApplyPlan, deps: DepsPlan): string[] {
     notes.push(plan.platform === "windows" ? "会修改用户 PATH" : "会修改 ~/.zshrc");
   }
   for (const manager of deps.conflictingManagers) {
-    const runtime = MANAGED_RUNTIME[manager] ?? "node";
-    if (steps.some((s) => s.name === runtime)) notes.push(`本机的 ${runtime} 由 ${manager} 管理，kitport 不会改动它，装好后可能仍会用 ${manager} 的版本`);
+    const runtime = VERSION_MANAGER_PATTERNS.find((m) => m.label === manager)?.runtime;
+    // 只在这次要装它管的那个运行环境时才提示
+    if (runtime && steps.some((s) => s.name === runtime)) notes.push(`本机的 ${runtime} 由 ${manager} 管理，kitport 不会改动它，装好后可能仍会用 ${manager} 的版本`);
   }
   if (plan.needWinget) notes.push("⚠ 本机未检测到 winget，软件会安装失败。请先从 Microsoft Store 安装「应用安装程序」");
   return notes;

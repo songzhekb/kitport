@@ -137,6 +137,7 @@ export function createScreen(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStrea
   const columns = () => stdout.columns || 80;
   const restoreCursor = () => stdout.write(SHOW_CURSOR);
   const interrupted = () => {
+    stdout.write("\n  已中断。重新运行同一条命令，会接着处理剩下的。\n");
     restoreCursor();
     process.exit(130);
   };

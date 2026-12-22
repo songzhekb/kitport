@@ -13,10 +13,21 @@
   $ProgressPreference = 'SilentlyContinue'
 
   function D([string]$b64) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64)) }
-  function Say([string]$text) { Write-Host $text }
+  # 样式和 kp 一致（packages/cli/src/screen.ts）：缩进两格，低饱和的颜色，正在做的事在同一行更新
+  $esc = [string][char]27
+  $vt = $false
+  try { $vt = [bool]$Host.UI.SupportsVirtualTerminal -and -not [Console]::IsOutputRedirected } catch {}
+  function Paint([string]$rgb, [string]$text) { if ($vt -and -not $env:NO_COLOR) { "$esc[38;2;${rgb}m$text$esc[39m" } else { $text } }
+  function Gray([string]$text) { if ($vt -and -not $env:NO_COLOR) { "$esc[90m$text$esc[39m" } else { $text } }
+  function Accent([string]$text) { Paint '122;162;214' $text }
+  function Clear-Status { if ($vt) { Write-Host "`r$esc[2K" -NoNewline } }
+  function Status([string]$text) { if ($vt) { Write-Host "`r$esc[2K  $(Gray $text)" -NoNewline } else { Write-Host "  $text" } }
+  function Say([string]$text) { Clear-Status; if ($text) { Write-Host "  $text" } else { Write-Host '' } }
+  function Done([string]$text) { Say ('{0} {1}' -f (Paint '143;185;150' '✓'), $text) }
+  function Bad([string]$text) { Say ('{0} {1}' -f (Paint '208;135;135' '✗'), $text) }
   function Fail([string]$text) {
-    Write-Host ('✗ {0}' -f $text) -ForegroundColor Red
-    Write-Host '本机 PATH 没有被修改。处理好后重新运行安装命令即可。'
+    Bad $text
+    Say '本机 PATH 没有被修改。处理好后重新运行安装命令即可。'
     throw 'kitport-install-failed'
   }
 
@@ -70,12 +81,12 @@
     New-Item -ItemType Directory -Force -Path $tmp, $binDir, $libDir, $runtimeDir | Out-Null
 
     # 1. 读发布信息
+    Status '正在读取版本信息…'
     $releaseText = Get-Text "$downloadBase/release.json"
     try { $release = $releaseText | ConvertFrom-Json } catch { Fail ('发布信息格式不对：{0}/release.json' -f $downloadBase) }
     $version = if ($release.PSObject.Properties['version']) { [string]$release.version } else { '' }
     $bunVersion = if ($release.PSObject.Properties['bun']) { [string]$release.bun } else { '' }
     if (-not $version -or -not $bunVersion) { Fail ('发布信息缺少 version 或 bun：{0}/release.json' -f $downloadBase) }
-    Say ('正在安装 kitport {0}…' -f $version)
 
     # 2. Bun 运行时（已经是这个版本就跳过）
     $bunExe = Join-Path $runtimeDir 'bun.exe'
@@ -84,11 +95,11 @@
       try { $haveBun = (& $bunExe --version 2>$null | Select-Object -First 1) } catch { $haveBun = $null }
     }
     if ($haveBun -eq $bunVersion) {
-      Say ('✓ 运行时 Bun {0}（已有，跳过）' -f $bunVersion)
+      Done ('Bun       {0}' -f (Gray $bunVersion))
     } else {
       $zipName = 'bun-windows-x64-baseline.zip'
       $zipPath = Join-Path $tmp $zipName
-      Say ('正在下载运行时 Bun {0}（约 40 MB）…' -f $bunVersion)
+      Status ('正在下载 Bun {0}（运行 kp 需要，约 40 MB）…' -f $bunVersion)
       $sums = Get-Text "$bunBase/bun-v$bunVersion/SHASUMS256.txt"
       Get-File "$bunBase/bun-v$bunVersion/$zipName" $zipPath
       Assert-Hash $zipPath (Find-Hash $sums $zipName) $zipName
@@ -101,23 +112,25 @@
       } catch {
         Fail ('无法替换 {0}：kp 可能正在运行，请关掉正在运行的 kp 后重试' -f $bunExe)
       }
-      Say ('✓ 运行时 Bun {0}' -f $bunVersion)
+      Done ('Bun       {0}' -f (Gray $bunVersion))
     }
 
     # 3. kp.js：先写临时文件，校验通过后再替换
+    Status ('正在下载 kitport {0}…' -f $version)
     $kpTmp = Join-Path $tmp 'kp.js'
     $kpSums = Get-Text "$downloadBase/SHASUMS256.txt"
     Get-File "$downloadBase/kp.js" $kpTmp
     Assert-Hash $kpTmp (Find-Hash $kpSums 'kp.js') 'kp.js'
     Move-Item -Path $kpTmp -Destination (Join-Path $libDir 'kp.js') -Force
-    Say ('✓ kp {0}' -f $version)
+    Done ('kitport   {0}' -f (Gray $version))
 
     # 4. 启动脚本：只是「运行时 kp.js 参数」，不是我们自己编译的 exe
-    $cmd = "@`"%~dp0..\runtime\bun.exe`" --use-system-ca `"%~dp0..\lib\kp.js`" %*`r`n"
+    # 前面的 (goto) 让 cmd 先结束这个批处理再运行后面的命令，按 Ctrl+C 时不会再问「终止批处理操作吗」（npm 的启动脚本也这样做）
+    $cmd = "@(goto) 2>nul & `"%~dp0..\runtime\bun.exe`" --use-system-ca `"%~dp0..\lib\kp.js`" %*`r`n"
     [IO.File]::WriteAllText((Join-Path $binDir 'kp.cmd'), $cmd, (New-Object Text.ASCIIEncoding))
 
     # 5. 把 bin 加到用户 PATH 末尾（保留注册表类型和 %变量%，改前备份）
-    $pathNote = $null
+    $backup = $null
     if ($modifyPath) {
       if (-not (Test-Path $envKey)) { New-Item -Path $envKey -Force | Out-Null }
       $key = Get-Item -Path $envKey
@@ -130,9 +143,7 @@
       $target = & $norm $binDir
       $present = $false
       foreach ($entry in ($old -split ';')) { if ($entry.Trim() -and (& $norm $entry) -eq $target) { $present = $true } }
-      if ($present) {
-        $pathNote = '已在用户 PATH 里'
-      } else {
+      if (-not $present) {
         New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
         $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
         $backup = Join-Path $backupDir "user-path-$stamp.txt"
@@ -147,7 +158,6 @@
         if ($envKey -eq 'HKCU:\Environment') {
           try { [Environment]::SetEnvironmentVariable('KITPORT_SETTINGCHANGE', $null, 'User') } catch {}
         }
-        $pathNote = ('已加入用户 PATH（原设置备份在 {0}）' -f $backup)
       }
       # 当前终端也能直接用（irm | iex 在当前会话里运行）
       $sessionHas = $false
@@ -155,14 +165,15 @@
       if (-not $sessionHas) { $env:Path = $env:Path.TrimEnd(';') + ';' + $binDir }
     }
 
-    Say ('✓ kitport {0} 已安装到 {1}' -f $version, $kpHome)
-    if ($pathNote) { Say $pathNote }
-    if (-not $modifyPath) { Say ('没有修改 PATH（KITPORT_NO_MODIFY_PATH=1），请用完整路径运行：{0}' -f (Join-Path $binDir 'kp.cmd')) }
-    Say '下一步：运行 kp apply <清单>，例如 kp apply owner/repo'
-    Say '还没有清单？参考示例写一份：https://github.com/songzhekb/kitport/blob/main/docs/manifest.md'
+    Say ''
+    if ($modifyPath) { Done '安装完成，现在就能用 kp。' }
+    else { Done ('安装完成。没有修改 PATH，请用完整路径运行：{0}' -f (Join-Path $binDir 'kp.cmd')) }
+    Say ('按清单安装：{0}' -f (Accent 'kp apply owner/repo'))
+    Say ('清单怎么写：{0}' -f 'https://github.com/songzhekb/kitport/blob/main/docs/manifest.md')
+    if ($backup) { Say (Gray ('备份  {0}' -f $backupDir)) }
   } catch {
     if ($_.Exception.Message -ne 'kitport-install-failed') {
-      Write-Host ('✗ 安装失败：{0}' -f $_.Exception.Message) -ForegroundColor Red
+      Bad ('安装失败：{0}' -f $_.Exception.Message)
     }
   } finally {
     if (Test-Path $tmp) { Remove-Item -Recurse -Force -Path $tmp -ErrorAction SilentlyContinue }

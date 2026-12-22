@@ -72,6 +72,7 @@ export async function pickReset(choices: ResetChoice[], screen: Screen): Promise
 export interface ResetProgressView {
   onStart: (item: ResetItem) => void;
   onEnd: (item: ResetItem, error?: string) => void;
+  onNote: (text: string) => void;
   finish: () => void;
 }
 
@@ -93,10 +94,12 @@ export function showResetProgress(choices: ResetChoice[], screen: Screen): Reset
       const index = steps.findIndex((s) => s.left.delete(item));
       const step = steps[index];
       if (!step) return;
+      view.note(undefined);
       if (error) step.failed = true;
       if (step.left.size === 0) view.end(index, step.failed);
       else view.resume();
     },
+    onNote: (text) => view.note({ text, warn: true }),
     finish: view.finish,
   };
 }

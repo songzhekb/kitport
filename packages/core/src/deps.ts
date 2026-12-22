@@ -1,6 +1,7 @@
 // M1 第 6 项：准备底层依赖（mise、gh、macOS Homebrew）并启用 mise（将 shims 目录加入用户 PATH）。
 // 改动前先备份原 PATH / 配置文件，所有系统操作均通过 Sys 接口完成。
-import { backupStamp, detectConflictingManagers, failureReason, joinFor, wingetInstall, wingetInstallOk } from "./common.ts";
+import { backupStamp, detectConflictingManagers, failureReason, joinFor, wingetFailure,
+  wingetInstall, wingetInstallOk } from "./common.ts";
 import { proxyEnvFor } from "./network.ts";
 import { createProgressParser, InstallProgress, type ProgressSink } from "./progress.ts";
 import type { ExecResult, Platform, Sys, UserEnvKind } from "./sys.ts";
@@ -380,7 +381,7 @@ export async function executeDepsPlan(
         results.push({ action, status: "done", fresh: res.exitCode === 0 });
       } else {
         if (!isGh) miseInstallFailed = true;
-        const error = failureReason(res, timeoutMs);
+        const error = plan.platform === "windows" ? wingetFailure(res, timeoutMs) : failureReason(res, timeoutMs);
         progress.end(error);
         results.push({ action, status: "failed", error });
       }
