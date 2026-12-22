@@ -427,12 +427,19 @@ async function inspect(sys: Sys, state: MachineState, target: InspectTarget): Pr
   const defaultOk =
     [actualVersion, ...probe.altVersions].some((v) => actualVersionMatches(defaultWanted, v)) ||
     (vendorFromMise && actualVersionMatches(stripVendor(defaultWanted), actualVersion));
+  // 正在用清单里的另一个版本也算正常：kp sync 不改变电脑原来的默认版本
+  const running = defaultOk ? defaultWanted : extraWanted.find((w) => [actualVersion, ...probe.altVersions].some((v) => actualVersionMatches(w, v)));
+  if (running !== undefined && target.wanted.length > 1) {
+    const missing = target.wanted.filter((w) => w !== running && !entries.some((e) => versionMatches(w, e)));
+    // 用户自己装的不接管，其余版本由用户决定
+    if (origin?.kind === "mise" && missing.length > 0) {
+      return fail("missing-extra", `在用 ${actualVersion}，但缺少并存版本：${missing.join(", ")}`, { origin, actualVersion, missingExtraVersions: missing });
+    }
+    return { ...common, missingExtraVersions: [], miseDefaultUnset: false, ok: true, origin, actualVersion, warning: notMiseWarning(origin) };
+  }
   if (!defaultOk && isVersionManager(origin)) return { ...common, ok: true, managedMismatch: true, origin, actualVersion };
   if (!defaultOk) {
     return fail("mismatch", `实际版本为 ${actualVersion}${originDescription(origin)}（清单要求 ${defaultWanted}）`, { origin, actualVersion });
-  }
-  if (missingExtraVersions.length > 0) {
-    return fail("missing-extra", `默认版本一致（${actualVersion}），但缺少并存版本：${missingExtraVersions.join(", ")}`, { origin, actualVersion });
   }
   return { ...common, ok: true, origin, actualVersion, warning: notMiseWarning(origin) };
 }

@@ -40,16 +40,26 @@ export function composeManifest(apps: ScannedApp[], runtimes: ScannedRuntime[], 
 
 /**
  * 去掉本机已经在用的版本（不管是 nvm 还是单独安装的）：kp sync 不重装，也不接管现有的安装。
- * 清单要几个版本并存时保留，由 kitport 装齐。
+ * 清单要几个版本并存、本机在用其中一个时：由 kitport 管理的，其余的装齐，默认版本不变；用户自己装的不接管，写进 skipped。
  */
-export function withoutCurrent(manifest: ResolvedManifest, env: RuntimeScan): ResolvedManifest {
+export function withoutCurrent(manifest: ResolvedManifest, env: RuntimeScan): ResolvedManifest & { skipped: string[] } {
   const inUse = (list: { name: string; version: string; actual?: string }[], name: string, wanted: string) =>
     list.some((e) => e.name === name && [e.version, e.actual].some((v) => v !== undefined && versionMatches(wanted, { version: v, installed: true, active: true })));
   const keep = <T>(record: Record<string, T>, current: (name: string, entry: T) => boolean) =>
     Object.fromEntries(Object.entries(record).filter(([name, entry]) => !current(name, entry)));
+  const skipped: string[] = [];
+  const runtimes: ResolvedManifest["runtimes"] = {};
+  for (const [name, entry] of Object.entries(manifest.runtimes)) {
+    const current = entry.versions.find((v) => inUse(env.runtimes, name, v));
+    const others = entry.versions.filter((v) => v !== current);
+    if (current === undefined) runtimes[name] = entry;
+    else if (others.length > 0 && env.runtimes.find((r) => r.name === name)!.origin === "mise") runtimes[name] = { ...entry, versions: [current, ...others] };
+    else skipped.push(...others.map((v) => `${name} ${v}`));
+  }
   return {
     ...manifest,
-    runtimes: keep(manifest.runtimes, (name, e) => e.versions.length === 1 && inUse(env.runtimes, name, e.versions[0]!)),
+    skipped,
+    runtimes,
     tools: keep(manifest.tools, (name, e) => inUse(env.tools, name, e.version)),
   };
 }

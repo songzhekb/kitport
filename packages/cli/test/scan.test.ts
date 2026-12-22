@@ -49,7 +49,7 @@ describe("kp init --dry-run", () => {
     const lines: string[] = [];
     const say = (t: string) => void lines.push(t);
     await runCli(["init", "--dry-run"], sys, { out: say, err: say });
-    expect(lines.join("\n")).toContain("软件设置  其他电脑还不会还原，正在开发\nZed\n  同步         theme、buffer_font_family\n  不同步       proxy\n  用到的字体   JetBrains Mono");
+    expect(lines.join("\n")).toContain("软件设置\nZed\n  同步         theme、buffer_font_family\n  不同步       proxy\n  用到的字体   JetBrains Mono");
     expect(lines.join("\n")).not.toContain("SECRET");
     const screen = fakeScreen("\r\r\r");
     await runCli(["init", "--dry-run"], sys, { out: say, err: say, screen: screen.screen });
