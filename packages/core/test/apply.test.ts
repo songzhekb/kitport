@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import {
   createFakeSys,
   createManifestReader,
-  formatApplyPlan,
+  formatReview,
   loadManifest,
   parseBrewInstalled,
   parseGitHubRef,
@@ -13,7 +13,10 @@ import {
   planApply,
   scanMachine,
   versionMatches,
+  type DepsPlan,
 } from "../src/index.ts";
+
+const NO_DEPS: DepsPlan = { platform: "windows", actions: [], alreadyReady: [], conflictingManagers: [], backupDir: "" };
 
 describe("parseGitHubRef", () => {
   test("解析默认路径与自定义子路径", () => {
@@ -106,13 +109,13 @@ describe("createManifestReader", () => {
   test("gh 未安装、未登录或找不到文件时给出中文提示", async () => {
     const noGh = createFakeSys();
     const res1 = await loadManifest("github:acme/team-env", createManifestReader(noGh));
-    expect(res1.errors[0]?.message).toContain("未安装 GitHub CLI");
+    expect(res1.errors[0]?.message).toContain("私有仓库要先安装 gh，再运行 gh auth login");
 
     const notLogged = createFakeSys({
       commands: () => ({ exitCode: 1, stdout: "", stderr: "To get started with GitHub CLI, please run: gh auth login" }),
     });
     const res2 = await loadManifest("github:acme/team-env", createManifestReader(notLogged));
-    expect(res2.errors[0]?.message).toContain("尚未登录 GitHub");
+    expect(res2.errors[0]?.message).toContain("没有登录 GitHub");
 
     const notFound = createFakeSys({
       commands: () => ({ exitCode: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" }),
@@ -182,7 +185,7 @@ describe("versionMatches", () => {
   });
 });
 
-describe("scanMachine + planApply + formatApplyPlan", () => {
+describe("scanMachine + planApply + formatReview", () => {
   test("Windows：综合对比软件、运行环境与工具，并清理 winget 临时文件", async () => {
     let writtenTempPath = "";
     const sys = createFakeSys({
@@ -254,15 +257,26 @@ describe("scanMachine + planApply + formatApplyPlan", () => {
       ["npm:@salesforce/cli", "install"],
     ]);
 
-    const output = formatApplyPlan(plan, { dryRun: true });
-    expect(output).toContain("安装计划（预览模式 --dry-run，不会改动本机）");
-    expect(output).toContain("✓ git  已安装");
-    expect(output).toContain("+ zed  要安装");
-    expect(output).toContain("— raycast  Windows 上不适用");
-    expect(output).toContain("（来自 team.kit.yaml）");
-    expect(output).toContain("（来自 my.kit.yaml）");
-    expect(output).toContain("汇总：要安装 2 项，版本不同 2 项，已安装 3 项，当前系统不适用 1 项。");
-    expect(output).toContain("未对本机做任何改动");
+    expect(formatReview(plan, NO_DEPS, { dryRun: true })).toBe(
+      [
+        "预览（--dry-run，不会改动本机）",
+        "  系统：Windows",
+        `  清单：${plan.sources.map((x) => x.split(/[\\/]/).at(-1)).join(" → ")}`,
+        "",
+        "开发工具：",
+        "   1  node 22.11.0，本机已有 20.10.0，会保留（来自 team.kit.yaml）",
+        "   2  java zulu-17、zulu-21（默认用 zulu-17），本机已有 zulu-21.0.13.1，会保留（来自 team.kit.yaml）",
+        "   3  npm:@salesforce/cli 2（来自 team.kit.yaml）",
+        "",
+        "软件（安装较慢；Windows 可能会弹出管理员授权窗口，请选「是」）：",
+        "   4  zed（ZedIndustries.Zed）（来自 my.kit.yaml）",
+        "",
+        "已经装好，不用处理：python 3.12、npm:pnpm 9、git",
+        "不适用于 Windows，跳过：raycast",
+        "",
+        "共安装 4 项：node、java、npm:@salesforce/cli、zed",
+      ].join("\n"),
+    );
   });
 
   test("只有一份清单时不重复写来源；要用 winget 装软件时提前说明会弹出授权窗口", () => {
@@ -278,11 +292,11 @@ describe("scanMachine + planApply + formatApplyPlan", () => {
       warnings: [],
     };
     const manifest = { sources: ["a.yaml"], packages: { jq: { winget: "jqlang.jq", from: "a.yaml" } }, runtimes: {}, tools: {} };
-    const text = formatApplyPlan(planApply(manifest, state), { dryRun: true });
-    expect(text).toContain("  + jq  要安装  [winget: jqlang.jq]\n");
-    expect(text).toContain("Windows 可能会多次弹出管理员授权窗口");
+    const text = formatReview(planApply(manifest, state), NO_DEPS);
+    expect(text).toContain("   1  jq（jqlang.jq）\n");
+    expect(text).toContain("Windows 可能会弹出管理员授权窗口");
     const installed = planApply(manifest, { ...state, wingetIds: new Set(["jqlang.jq"]) });
-    expect(formatApplyPlan(installed)).not.toContain("授权");
+    expect(formatReview(installed, NO_DEPS)).not.toContain("授权");
   });
 
   test("未安装 mise 时提示需要先安装 mise，运行环境和工具全列为要安装", async () => {
@@ -308,9 +322,6 @@ describe("scanMachine + planApply + formatApplyPlan", () => {
     expect(plan.needMise).toBe(true);
     expect(plan.runtimes[0]?.status).toBe("install");
     expect(plan.tools[0]?.status).toBe("install");
-
-    const output = formatApplyPlan(plan, { dryRun: true });
-    expect(output).toContain("需要先安装 mise");
   });
 
   test("macOS：对比 brew formula 与 cask", async () => {
@@ -386,11 +397,9 @@ describe("默认版本是否在全局生效", () => {
     });
     expect(plan.runtimes[0]).toMatchObject({ status: "mismatch", defaultFix: "set", missing: [] });
     expect(plan.tools[0]).toMatchObject({ status: "mismatch", defaultFix: "set" });
-    const text = formatApplyPlan(plan);
-    expect(text).toContain("↑ node 22.11.0  已安装，需设为默认版本");
-    expect(text).toContain("↑ npm:pnpm@9  已安装，需设为默认版本");
-    expect(text).not.toContain("版本不同");
-    expect(text).toContain("汇总：需设为默认 2 项。");
+    const text = formatReview(plan, NO_DEPS);
+    expect(text).toContain("node 22.11.0，已装好，只需设为默认版本");
+    expect(text).toContain("npm:pnpm 9，已装好，只需设为默认版本");
   });
 
   test("另一个版本在生效：需切换默认版本；清单版本在生效：已安装", async () => {

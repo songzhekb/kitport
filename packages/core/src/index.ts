@@ -1,4 +1,4 @@
-export const VERSION = "0.0.2";
+export const VERSION = "0.0.3";
 
 export { classifyWindows, filtersSchemaVersion } from "./filters.ts";
 export type { Verdict, WindowsItem } from "./filters.ts";
@@ -32,7 +32,14 @@ export type {
   ProxySource,
 } from "./network.ts";
 
-export { readLastManifest, saveLastManifest } from "./state.ts";
+export { addInstalled, readInstalled, readLastManifest, removeInstalled, saveLastManifest } from "./state.ts";
+export type { InstalledKind, InstalledRecord } from "./state.ts";
+export { formatReview, parseNumbers, parseReviewAnswer, reviewNames, withoutSteps } from "./review.ts";
+export type { ReviewAnswer } from "./review.ts";
+export { createProgressParser, InstallProgress } from "./progress.ts";
+export type { ProgressOutput } from "./progress.ts";
+export { executeReset, formatResetPlan, formatResetResult, planReset } from "./reset.ts";
+export type { ResetItem, ResetResult } from "./reset.ts";
 export { proxyEnvFor } from "./network.ts";
 
 export { createManifestReader, DEFAULT_GITHUB_MANIFEST_PATH, isGitHubRef, parseGitHubRef, suggestGitHubRef } from "./manifest-reader.ts";
@@ -41,7 +48,7 @@ export type { CreateManifestReaderOptions, GitHubManifestRef } from "./manifest-
 export { parseBrewInstalled, parseMiseList, parseWingetExport, rescanMise, scanMachine } from "./scan.ts";
 export type { InstalledMiseEntry, MachineState } from "./scan.ts";
 
-export { formatApplyPlan, planApply, versionMatches } from "./apply.ts";
+export { planApply, versionMatches } from "./apply.ts";
 export type {
   ApplyPlan,
   PackagePlanItem,
@@ -76,7 +83,7 @@ export {
   detectDepsState,
   executeDepsPlan,
   formatDepsExecutionResult,
-  formatDepsPlan,
+  countInstallActions,
   expandWindowsEnv,
   pathContainsDir,
   planDeps,
@@ -97,6 +104,7 @@ export type {
 export {
   executeInstallPlan,
   formatInstallSummary,
+  installedRecords,
   listInstallSteps,
   miseGlobalConfigPath,
 } from "./install.ts";

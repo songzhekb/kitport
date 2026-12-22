@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import type { ApplyPlan } from "../src/apply.ts";
-import { withElapsed } from "../src/common.ts";
 import { createFakeSys } from "../src/fake-sys.ts";
 import { executeInstallPlan, formatInstallSummary, listInstallSteps, miseGlobalConfigPath } from "../src/install.ts";
 import { mergePathEntries } from "../src/sys.ts";
@@ -56,7 +55,7 @@ describe("executeInstallPlan", () => {
       ] as ApplyPlan["packages"],
       runtimes: [{ name: "node", wanted: ["22"], status: "mismatch" }] as ApplyPlan["runtimes"],
     });
-    expect(listInstallSteps(plan).map((s) => s.name)).toEqual(["zed", "node"]);
+    expect(listInstallSteps(plan).map((s) => s.name)).toEqual(["node", "zed"]);
   });
 
   test("mise 找不到时先刷新 PATH 再试；仍找不到就记为失败，不影响软件安装", async () => {
@@ -76,11 +75,11 @@ describe("executeInstallPlan", () => {
     expect(sys.pathRefreshes).toBe(1); // 只刷新一次，结果缓存
     expect(result.ok).toBe(false);
     expect(result.results.map((r) => [r.step.name, r.status])).toEqual([
-      ["zed", "done"],
       ["node", "failed"],
       ["java", "failed"],
+      ["zed", "done"],
     ]);
-    expect(result.results[1]!.error).toContain("找不到 mise");
+    expect(result.results[0]!.error).toContain("找不到 mise");
   });
 
   test("失败原因取最后一行有用的输出，去掉进度条并遮住代理密码", async () => {
@@ -157,17 +156,6 @@ describe("安装结果判断", () => {
     const result = await executeInstallPlan(node, sys);
     expect(result.results[0]!.error).toBe("备份运行环境的全局配置失败，没有改动：磁盘已满");
     expect(fake.execCalls.some((c) => c.args[0] === "use" || c.args[0] === "install")).toBe(false);
-  });
-});
-
-describe("withElapsed", () => {
-  test("每秒报告已用时间，结束（包括出错）后清除", async () => {
-    const ticks: (string | undefined)[] = [];
-    await withElapsed((t) => ticks.push(t), () => Bun.sleep(1200));
-    expect(ticks).toEqual(["      已用 1 秒", undefined]);
-    const failed = withElapsed((t) => ticks.push(t), () => Promise.reject(new Error("x")));
-    await expect(failed).rejects.toThrow("x");
-    expect(ticks).toHaveLength(3);
   });
 });
 

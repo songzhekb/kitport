@@ -5,7 +5,6 @@ import {
   detectDepsState,
   executeDepsPlan,
   formatDepsExecutionResult,
-  formatDepsPlan,
   pathContainsDir,
   planDeps,
   resolveMiseShimsDir,
@@ -65,11 +64,10 @@ describe("detectDepsState + planDeps", () => {
     expect(plan.blocker).toBeUndefined();
     expect(plan.actions.map((a) => a.kind)).toEqual(["install-gh", "install-mise", "enable-mise-shims"]);
 
-    const text = formatDepsPlan(plan);
-    expect(text).toContain("安装 GitHub CLI (gh)");
-    expect(text).toContain("安装运行环境管理工具 (mise)");
-    expect(text).toContain("加入用户 PATH");
-    expect(text).toContain("本机已有 nvm，kitport 不会改动它");
+    expect(plan.actions.map((a) => a.label).join("\n")).toContain("GitHub 官方命令行工具");
+    // 可能弹授权窗口的两项都要事先说明
+    expect(plan.actions.slice(0, 2).every((a) => a.detail.includes("管理员权限"))).toBe(true);
+    expect(plan.conflictingManagers).toEqual(["nvm"]);
   });
 
   test("全部依赖已就绪时跳过准备", async () => {
@@ -89,7 +87,6 @@ describe("detectDepsState + planDeps", () => {
     const state = await detectDepsState(sys);
     const plan = planDeps(state, { needMise: true, needGh: true }, sys.homeDir);
     expect(plan.actions).toEqual([]);
-    expect(formatDepsPlan(plan)).toContain("✓ 依赖已就绪");
   });
 
   test("Windows 缺少 winget 时返回阻断提示", async () => {
@@ -266,7 +263,7 @@ describe("executeDepsPlan", () => {
     ]);
 
     const text = formatDepsExecutionResult(execResult);
-    expect(text).toContain("原配置已备份到");
+    expect(text).toContain("原设置已备份到");
     expect(text).toContain("请打开一个新的终端窗口");
   });
 

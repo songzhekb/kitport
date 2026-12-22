@@ -1,12 +1,15 @@
 // M1 第 7 项：按安装计划真正安装（kp apply 不加 --dry-run）。
+// - 先装开发工具（运行环境、命令行工具），再装软件：软件较慢，开发工具先装好就能先用
 // - 软件：winget / brew 按顺序逐个安装（Windows Installer 同一时间只允许一个 MSI 安装）
 // - 运行环境：mise install 装齐清单里的所有版本，再用 mise use -g 把第一个设为全局默认
 // - 命令行工具：mise use -g 安装并设为全局默认
 // - 一项失败不影响其他项；重新运行时会重新扫描，已经装好的自动跳过（中断后接着装）
 // 暂未做（要先在真机上实测 winget 的行为）：Windows 只授权一次、先并行下载再逐个安装。
 import type { ApplyPlan } from "./apply.ts";
-import { backupStamp, failureReason, joinFor, platformLabel, shortSource, wingetInstallOk, withElapsed } from "./common.ts";
+import { backupStamp, failureReason, joinFor, platformLabel, shortSource, wingetInstall, wingetInstallOk } from "./common.ts";
 import { proxyEnvFor } from "./network.ts";
+import { createProgressParser, InstallProgress } from "./progress.ts";
+import type { InstalledRecord } from "./state.ts";
 import type { Sys } from "./sys.ts";
 
 export type InstallStepKind = "package" | "runtime" | "tool";
@@ -22,8 +25,9 @@ export interface InstallStep {
 export interface InstallStepResult {
   step: InstallStep;
   status: "done" | "failed";
-  durationMs: number;
   error?: string;
+  /** 这次真正装上的（不是本来就有的），记下来供 kp reset 使用 */
+  fresh?: boolean;
 }
 
 export interface InstallResult {
@@ -39,10 +43,8 @@ export interface InstallResult {
 
 export interface ExecuteInstallOptions {
   proxyUrl?: string;
-  /** 进度提示（每一步开始和结束各一行） */
-  onProgress?: (line: string) => void;
-  /** 安装过程中每秒更新的已用时间；undefined 表示清除 */
-  onTick?: (text: string | undefined) => void;
+  /** 和前面的准备工作共用一个进度，编号和百分比才是连续的；不传时不显示 */
+  progress?: InstallProgress;
   /** 备份目录，默认 ~/.kitport/backups */
   backupDir?: string;
   now?: Date;
@@ -64,21 +66,30 @@ export function miseGlobalConfigPath(sys: Sys): string {
   return joinFor(sys.platform, base, "mise", "config.toml");
 }
 
-/** 从计划里列出要做的安装步骤（顺序：软件 → 运行环境 → 命令行工具） */
+/** 从计划里列出要做的安装步骤（顺序：运行环境 → 命令行工具 → 软件） */
 export function listInstallSteps(plan: ApplyPlan): InstallStep[] {
   const steps: InstallStep[] = [];
-  for (const p of plan.packages) {
-    if (p.status === "install" && p.installer) {
-      steps.push({ kind: "package", name: p.id, detail: `${p.installer.kind}: ${p.installer.name}` });
-    }
-  }
   for (const r of plan.runtimes) {
     if (r.status !== "installed") steps.push({ kind: "runtime", name: r.name, detail: r.wanted.join(", ") });
   }
   for (const t of plan.tools) {
     if (t.status !== "installed") steps.push({ kind: "tool", name: t.name, detail: t.wanted });
   }
+  for (const p of plan.packages) {
+    if (p.status === "install" && p.installer) {
+      steps.push({ kind: "package", name: p.id, detail: `${p.installer.kind}: ${p.installer.name}` });
+    }
+  }
   return steps;
+}
+
+/** 备份 mise 全局配置，返回备份路径；原来没有全局配置时不需要备份 */
+export async function backupMiseConfig(sys: Sys, backupDir: string, stamp: string): Promise<string | undefined> {
+  const configPath = miseGlobalConfigPath(sys);
+  if (!(await sys.exists(configPath))) return undefined;
+  const target = joinFor(sys.platform, backupDir, `mise-config-${stamp}.toml`);
+  await sys.writeFile(target, await sys.readFile(configPath));
+  return target;
 }
 
 /** 按计划安装（会改动电脑：调用前必须已经让用户确认过） */
@@ -90,10 +101,9 @@ export async function executeInstallPlan(
   const steps = listInstallSteps(plan);
   const results: InstallStepResult[] = [];
   const proxyEnv = proxyEnvFor(options.proxyUrl);
-  const width = String(steps.length).length;
+  const progress = options.progress ?? new InstallProgress(steps.length);
   const stamp = backupStamp(options.now);
   const backupDir = options.backupDir ?? joinFor(sys.platform, sys.homeDir, ".kitport", "backups");
-  const exec: Sys["exec"] = (...args) => withElapsed(options.onTick, () => sys.exec(...args));
   let miseConfigBackup: string | undefined;
   // mise 固定在主目录运行：项目目录的 .mise.toml 可能未被信任（mise 会拒绝执行），或固定了别的版本
   const miseOpts = { cwd: sys.homeDir, env: proxyEnv, timeoutMs: MISE_TIMEOUT_MS };
@@ -111,29 +121,21 @@ export async function executeInstallPlan(
     return available.get(command)!;
   };
 
-  const backupMiseConfig = async () => {
-    if (miseConfigBackup !== undefined) return;
-    const configPath = miseGlobalConfigPath(sys);
-    if (!(await sys.exists(configPath))) {
-      miseConfigBackup = ""; // 原来没有全局配置，不需要备份
-      return;
-    }
-    const target = joinFor(sys.platform, backupDir, `mise-config-${stamp}.toml`);
-    await sys.writeFile(target, await sys.readFile(configPath));
-    miseConfigBackup = target;
+  const backupConfigOnce = async () => {
+    miseConfigBackup ??= (await backupMiseConfig(sys, backupDir, stamp)) ?? "";
   };
 
-  for (const [i, step] of steps.entries()) {
-    const tag = `[${String(i + 1).padStart(width)}/${steps.length}]`;
-    options.onProgress?.(`${tag} 正在安装 ${step.name}（${step.detail}）…`);
-    const started = performance.now();
-    const finish = (status: "done" | "failed", error?: string) => {
-      const durationMs = Math.round(performance.now() - started);
-      results.push({ step, status, durationMs, error });
-      const secs = Math.max(1, Math.round(durationMs / 1000));
-      options.onProgress?.(
-        status === "done" ? `${tag} ${step.name} ✓（${secs} 秒）` : `${tag} ${step.name} ✗ ${error ?? "失败"}`,
-      );
+  for (const step of steps) {
+    const onWindows = step.kind === "package" && plan.platform === "windows";
+    progress.begin(
+      step.kind === "package" ? step.name : `${step.name} ${step.detail}`,
+      onWindows ? "如果弹出管理员授权窗口，请选「是」" : undefined,
+    );
+    const parse = createProgressParser(step.kind === "runtime" ? step.detail.split(", ").length : 1);
+    const onOutput = (chunk: string) => progress.update(parse(chunk));
+    const finish = (status: "done" | "failed", error?: string, fresh = status === "done") => {
+      results.push({ step, status, error, fresh });
+      progress.end(status === "done" ? undefined : (error ?? "失败"));
     };
 
     if (step.kind === "package") {
@@ -144,15 +146,13 @@ export async function executeInstallPlan(
         finish("failed", `找不到 ${command}`);
         continue;
       }
-      const args =
-        installer.kind === "winget"
-          ? ["install", "--id", installer.name, "-e", "--silent", "--accept-package-agreements", "--accept-source-agreements"]
-          : installer.kind === "cask"
-            ? ["install", "--cask", installer.name]
-            : ["install", installer.name];
       // winget 不读 HTTPS_PROXY（用系统代理），传 proxyEnv 只对 brew 有效
-      const res = await exec(command, args, { env: proxyEnv, timeoutMs: PACKAGE_TIMEOUT_MS });
-      if (installer.kind === "winget" ? wingetInstallOk(res) : res.exitCode === 0) finish("done");
+      const execOptions = { env: proxyEnv, timeoutMs: PACKAGE_TIMEOUT_MS, onOutput };
+      const res =
+        installer.kind === "winget"
+          ? await wingetInstall(sys, installer.name, execOptions)
+          : await sys.exec("brew", installer.kind === "cask" ? ["install", "--cask", installer.name] : ["install", installer.name], execOptions);
+      if (installer.kind === "winget" ? wingetInstallOk(res) : res.exitCode === 0) finish("done", undefined, res.exitCode === 0);
       else finish("failed", failureReason(res, PACKAGE_TIMEOUT_MS));
       continue;
     }
@@ -167,7 +167,7 @@ export async function executeInstallPlan(
       continue;
     }
     try {
-      await backupMiseConfig();
+      await backupConfigOnce();
     } catch (e) {
       finish("failed", `备份运行环境的全局配置失败，没有改动：${e instanceof Error ? e.message : String(e)}`);
       continue;
@@ -176,20 +176,20 @@ export async function executeInstallPlan(
     if (step.kind === "runtime") {
       const rt = plan.runtimes.find((r) => r.name === step.name)!;
       const specs = rt.wanted.map((v) => `${rt.name}@${v}`);
-      const install = await exec("mise", ["install", ...specs], miseOpts);
+      const install = await sys.exec("mise", ["install", ...specs], { ...miseOpts, onOutput });
       if (install.exitCode !== 0) {
         finish("failed", failureReason(install, MISE_TIMEOUT_MS));
         continue;
       }
       // 第一个版本是默认版本：写进 mise 全局配置
-      const use = await exec("mise", ["use", "--global", specs[0]!], miseOpts);
+      const use = await sys.exec("mise", ["use", "--global", specs[0]!], miseOpts);
       if (use.exitCode === 0) finish("done");
       else finish("failed", `已安装，但设为默认版本失败：${failureReason(use, MISE_TIMEOUT_MS)}`);
       continue;
     }
 
     const tool = plan.tools.find((t) => t.name === step.name)!;
-    const res = await exec("mise", ["use", "--global", `${tool.name}@${tool.wanted}`], miseOpts);
+    const res = await sys.exec("mise", ["use", "--global", `${tool.name}@${tool.wanted}`], { ...miseOpts, onOutput });
     if (res.exitCode === 0) finish("done");
     else finish("failed", failureReason(res, MISE_TIMEOUT_MS));
   }
@@ -206,6 +206,22 @@ export async function executeInstallPlan(
     unsupported: plan.packages.filter((p) => p.status === "unsupported").map((p) => p.id),
     miseConfigBackup: miseConfigBackup || undefined,
   };
+}
+
+/** 这次真正装上的内容，记下来供 kp reset 使用；只切换默认版本的不算 */
+export function installedRecords(plan: ApplyPlan, result: InstallResult): InstalledRecord[] {
+  return result.results.flatMap(({ step, status, fresh }): InstalledRecord[] => {
+    if (status !== "done" || !fresh) return [];
+    if (step.kind === "runtime") {
+      const item = plan.runtimes.find((r) => r.name === step.name)!;
+      return item.missing.map((version) => ({ kind: "runtime", name: item.name, version }));
+    }
+    if (step.kind === "tool") {
+      const item = plan.tools.find((t) => t.name === step.name)!;
+      return item.defaultFix ? [] : [{ kind: "tool", name: item.name, version: item.wanted }];
+    }
+    return [{ kind: "package", name: plan.packages.find((p) => p.id === step.name)!.installer!.name }];
+  });
 }
 
 /** 安装完成页 */

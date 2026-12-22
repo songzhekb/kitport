@@ -428,7 +428,7 @@ export async function checkMachine(
 function originShort(origin: ExecutableOrigin | undefined): string {
   if (!origin) return "";
   if (origin.kind === "mise") return "kitport 装的";
-  if (origin.kind === "other") return "单独安装";
+  if (origin.kind === "other") return "电脑上原来装的";
   return `${origin.label} 装的`;
 }
 
@@ -448,25 +448,23 @@ function wantedOf(item: AnyItem): string {
   return item.kind === "runtime" ? (item as RuntimeCheckItem).wanted[0]! : (item as ToolCheckItem).wanted;
 }
 
-/** 怎么让 kitport 装的版本优先于 origin（步骤文字的后半段，每行已缩进） */
-function pathFix(origin: ExecutableOrigin): string {
+/** 本机原来就装了另一份、系统优先用它时：说明原因和两种处理方法 */
+function pathFix(names: string, origin: ExecutableOrigin): string {
   const dir = dirOf(origin.path);
-  const it = isManager(origin) ? ` ${origin.label}` : "它";
-  if (origin.pathScope === "system" || origin.pathScope === "both") {
-    const then = origin.pathScope === "both" ? "，再在用户 PATH 里把它移到最后" : "";
-    return [
-      `     ${dir} 在系统 PATH 里，Windows 总是先用系统 PATH，只调整用户 PATH 没有用。任选一种：`,
-      `     · 不再需要${it}：卸载`,
-      `     · 还要保留：从系统 PATH 里删掉这个目录（需要管理员权限）${then}`,
-      "     按 Win 键搜索「环境变量」可以打开设置，改完后打开新终端。",
-    ].join("\n");
-  }
-  const target = origin.pathScope === "user" ? "用户 PATH 的最后（按 Win 键搜索「环境变量」可以打开设置）" : " PATH 后面";
-  return `     把 ${dir} 移到${target}，或卸载${it}，然后打开新终端。`;
+  const inSystem = origin.pathScope === "system" || origin.pathScope === "both";
+  const keep = inSystem
+    ? `从系统 PATH 里删掉 ${dir}（需要管理员权限）${origin.pathScope === "both" ? "，再在用户 PATH 里把它移到最后" : ""}`
+    : `把 ${dir} 移到${origin.pathScope === "user" ? "用户 " : " "}PATH 的最后`;
+  const windows = origin.pathScope ? "。按 Win 键搜索「环境变量」可以打开设置" : "";
+  return [
+    `这台电脑原来就装了另一份 ${names}（${origin.path}），系统会优先用它，清单里的版本不会生效。任选一种，然后打开新终端：`,
+    "     · 不再需要原来那份：卸载它",
+    `     · 两份都要保留：${keep}${windows}`,
+  ].join("\n");
 }
 
 /** 其他来源的版本抢在 kitport 前面时的修复步骤：同一来源（如 Homebrew）的项目合成一步 */
-function pathFixSteps(failed: AnyItem[], warned: AnyItem[]): { steps: string[]; managerStep: Map<string, number> } {
+function pathFixSteps(failed: AnyItem[], warned: AnyItem[], offset = 0): { steps: string[]; managerStep: Map<string, number> } {
   const steps: string[] = [];
   const managerStep = new Map<string, number>();
   const byManager = new Map<string, { origin: ExecutableOrigin; names: string[] }>();
@@ -481,12 +479,12 @@ function pathFixSteps(failed: AnyItem[], warned: AnyItem[]): { steps: string[]; 
     if (isManager(i.origin)) byManager.get(i.origin.kind)?.names.push(i.displayName);
   }
   for (const [kind, g] of byManager) {
-    steps.push(`PATH 里 ${g.origin.label} 排在 kitport 前面，影响 ${g.names.join("、")}。\n${pathFix(g.origin)}`);
-    managerStep.set(kind, steps.length);
+    steps.push(pathFix(g.names.join("、"), g.origin));
+    managerStep.set(kind, offset + steps.length);
   }
   for (const i of failed) {
     if (i.failure === "mismatch" && i.origin?.kind === "other") {
-      steps.push(`${i.displayName} 用的是单独安装的 ${i.origin.path}。\n${pathFix(i.origin)}`);
+      steps.push(pathFix(i.displayName, i.origin));
     }
   }
   return { steps, managerStep };
@@ -534,7 +532,7 @@ function allItems(report: CheckReport): AnyItem[] {
 
 function mismatchText(item: AnyItem): string {
   const from = originShort(item.origin);
-  return `要求 ${wantedOf(item)}，实际 ${item.actualVersion}${from ? `（${from}）` : ""}`;
+  return `要求 ${wantedOf(item)}，现在用的是 ${item.actualVersion}${from ? `（${from}）` : ""}`;
 }
 
 /**
@@ -600,14 +598,7 @@ export function formatCheckReport(report: CheckReport, options: FormatCheckOptio
   const unsupported = report.packages.filter((p) => p.status === "unsupported").map((p) => p.id);
 
   // ---- 修复步骤：相同原因合成一步 ----
-  // managerStep：管理器（如 Homebrew）对应的步骤序号，⚠ 里同一管理器的项目会注明「上面第 N 步会一起解决」
-  const { steps, managerStep } = pathFixSteps(failed, warned);
-
-  const notFound = failed.filter((i) => i.failure === "not-found").map((i) => i.displayName);
-  if (notFound.length > 0) {
-    steps.push(`kitport 已装好 ${notFound.join("、")}，但当前终端找不到。请打开新终端再试；还不行就运行 kp apply ${ref}。`);
-  }
-
+  const steps: string[] = [];
   /** 运行一次 kp apply 就能解决的，合成一步 */
   const applyTasks: string[] = [];
 
@@ -648,6 +639,15 @@ export function formatCheckReport(report: CheckReport, options: FormatCheckOptio
   if (applyTasks.length === 1) steps.push(`运行 kp apply ${ref} ${applyTasks[0]}。`);
   else if (applyTasks.length > 1) {
     steps.push([`运行 kp apply ${ref}，会一次完成：`, ...applyTasks.map((t) => `     · ${t}`)].join("\n"));
+  }
+
+  // 先安装再调整 PATH；managerStep：来源（如 Homebrew）对应的步骤序号，⚠ 里同一来源的项目会注明「上面第 N 步会一起解决」
+  const { steps: pathSteps, managerStep } = pathFixSteps(failed, warned, steps.length);
+  steps.push(...pathSteps);
+
+  const notFound = failed.filter((i) => i.failure === "not-found").map((i) => i.displayName);
+  if (notFound.length > 0) {
+    steps.push(`kitport 已装好 ${notFound.join("、")}，但当前终端找不到。请打开新终端再试；还不行就运行 kp apply ${ref}。`);
   }
 
   const timedOut = failed.filter((i) => i.failure === "timeout");

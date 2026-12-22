@@ -1,5 +1,5 @@
 // 对比清单与本机状态，生成安装计划（纯逻辑，不改动电脑）。
-import { lookupMiseEntries, platformLabel, shortSource } from "./common.ts";
+import { lookupMiseEntries } from "./common.ts";
 import type { ResolvedManifest } from "./manifest.ts";
 import type { InstalledMiseEntry, MachineState } from "./scan.ts";
 import type { Platform } from "./sys.ts";
@@ -40,10 +40,6 @@ export type DefaultFix = "switch" | "set";
 export function defaultFixFor(entries: InstalledMiseEntry[], wanted: string): DefaultFix | undefined {
   if (entries.some((e) => e.active && versionMatches(wanted, e))) return undefined;
   return entries.some((e) => e.active) ? "switch" : "set";
-}
-
-function defaultFixText(fix: DefaultFix): string {
-  return fix === "switch" ? "需切换默认版本" : "需设为默认版本";
 }
 
 export interface ApplyPlan {
@@ -190,121 +186,4 @@ export function planApply(manifest: ResolvedManifest, state: MachineState): Appl
     tools,
     warnings: state.warnings ?? [],
   };
-}
-
-/** 把安装计划整理成面向用户的中文输出 */
-export function formatApplyPlan(
-  plan: ApplyPlan,
-  /** hidePrep：依赖准备另外展示时（kp apply 真正安装），不重复列其中的 Homebrew、mise；winget 要用户自己装，始终提示 */
-  options: { dryRun?: boolean; hidePrep?: boolean } = {},
-): string {
-  const lines: string[] = [];
-  const dryRun = options.dryRun === true;
-  // 只有一份清单时来源都一样，不重复写
-  const srcOf = (from: string) => (plan.sources.length > 1 ? ` （来自 ${shortSource(from)}）` : "");
-
-  lines.push(dryRun ? "安装计划（预览模式 --dry-run，不会改动本机）" : "安装计划");
-  lines.push(`  系统：${platformLabel(plan.platform)}`);
-  lines.push(`  清单：${plan.sources.map(shortSource).join(" → ")}`);
-
-  if (plan.warnings.length > 0) {
-    lines.push("");
-    for (const w of plan.warnings) lines.push(`⚠ ${w}`);
-    lines.push("  以下结果可能不准确：已经装好的也可能显示为「要安装」。");
-  }
-
-  const prep: string[] = [];
-  if (plan.needWinget) prep.push("本机未检测到 winget，请先从 Microsoft Store 安装「应用安装程序」");
-  if (plan.needBrew && !options.hidePrep) prep.push("需要先安装 Homebrew（macOS 软件包管理器）");
-  if (plan.needMise && !options.hidePrep) prep.push("需要先安装 mise（运行环境管理工具）");
-  if (prep.length > 0) {
-    lines.push("");
-    lines.push("需要准备：");
-    for (const item of prep) lines.push(`  · ${item}`);
-  }
-
-  if (plan.packages.length > 0) {
-    lines.push("");
-    lines.push("软件：");
-    for (const pkg of plan.packages) {
-      const src = srcOf(pkg.from);
-      if (pkg.status === "installed") {
-        lines.push(`  ✓ ${pkg.id}  已安装  [${pkg.installer!.kind}: ${pkg.installer!.name}]${src}`);
-      } else if (pkg.status === "install") {
-        lines.push(`  + ${pkg.id}  要安装  [${pkg.installer!.kind}: ${pkg.installer!.name}]${src}`);
-      } else {
-        lines.push(`  — ${pkg.id}  ${platformLabel(plan.platform)} 上不适用${src}`);
-      }
-    }
-  }
-
-  if (plan.runtimes.length > 0) {
-    lines.push("");
-    lines.push("运行环境：");
-    for (const rt of plan.runtimes) {
-      const src = srcOf(rt.from);
-      const wantedStr = rt.wanted.join(", ");
-      if (rt.status === "installed") {
-        lines.push(`  ✓ ${rt.name} ${wantedStr}  已安装（本机：${rt.installed.join(", ")}）${src}`);
-      } else if (rt.status === "mismatch" && rt.defaultFix) {
-        lines.push(`  ↑ ${rt.name} ${wantedStr}  已安装，${defaultFixText(rt.defaultFix)}${src}`);
-      } else if (rt.status === "mismatch") {
-        lines.push(`  ↑ ${rt.name} ${wantedStr}  版本不同（本机：${rt.installed.join(", ")}，缺少：${rt.missing.join(", ")}）${src}`);
-      } else {
-        lines.push(`  + ${rt.name} ${wantedStr}  要安装${src}`);
-      }
-    }
-  }
-
-  if (plan.tools.length > 0) {
-    lines.push("");
-    lines.push("命令行工具：");
-    for (const t of plan.tools) {
-      const src = srcOf(t.from);
-      if (t.status === "installed") {
-        lines.push(`  ✓ ${t.name}@${t.wanted}  已安装（本机：${t.installed.join(", ")}）${src}`);
-      } else if (t.status === "mismatch" && t.defaultFix) {
-        lines.push(`  ↑ ${t.name}@${t.wanted}  已安装，${defaultFixText(t.defaultFix)}${src}`);
-      } else if (t.status === "mismatch") {
-        lines.push(`  ↑ ${t.name}@${t.wanted}  版本不同（本机：${t.installed.join(", ")}）${src}`);
-      } else {
-        lines.push(`  + ${t.name}@${t.wanted}  要安装${src}`);
-      }
-    }
-  }
-
-  const allStatuses = [
-    ...plan.packages.map((p) => p.status),
-    ...plan.runtimes.map((r) => r.status),
-    ...plan.tools.map((t) => t.status),
-  ];
-  const installCount = allStatuses.filter((s) => s === "install").length;
-  const defaultFixCount = [...plan.runtimes, ...plan.tools].filter((i) => i.status === "mismatch" && i.defaultFix).length;
-  const mismatchCount = allStatuses.filter((s) => s === "mismatch").length - defaultFixCount;
-  const installedCount = allStatuses.filter((s) => s === "installed").length;
-  const unsupportedCount = allStatuses.filter((s) => s === "unsupported").length;
-
-  const summaryParts: string[] = [];
-  if (installCount > 0) summaryParts.push(`要安装 ${installCount} 项`);
-  if (mismatchCount > 0) summaryParts.push(`版本不同 ${mismatchCount} 项`);
-  if (defaultFixCount > 0) summaryParts.push(`需设为默认 ${defaultFixCount} 项`);
-  if (installedCount > 0) summaryParts.push(`已安装 ${installedCount} 项`);
-  if (unsupportedCount > 0) summaryParts.push(`当前系统不适用 ${unsupportedCount} 项`);
-
-  lines.push("");
-  if (summaryParts.length === 0) {
-    lines.push("汇总：清单为空，无需操作。");
-  } else {
-    lines.push(`汇总：${summaryParts.join("，")}。`);
-  }
-
-  if (plan.packages.some((p) => p.status === "install" && p.installer?.kind === "winget")) {
-    lines.push("提示：安装软件时，Windows 可能会多次弹出管理员授权窗口。拒绝时，那一项会记为失败，其他项照常安装。");
-  }
-
-  if (dryRun) {
-    lines.push("本次为预览模式（--dry-run），未对本机做任何改动。");
-  }
-
-  return lines.join("\n");
 }

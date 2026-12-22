@@ -14,6 +14,10 @@ export interface ExecOptions {
   env?: Record<string, string>;
   timeoutMs?: number;
   stdin?: string;
+  /** 每收到一段输出就调用（原始内容，含控制码），用于显示进度 */
+  onOutput?: (chunk: string) => void;
+  /** 在伪终端里运行（仅 Windows 生效）：winget 只有在终端里才报告下载进度。标准输出和错误会合在 stdout 里 */
+  pty?: boolean;
 }
 
 export interface ExecResult {
@@ -222,14 +226,31 @@ export function createRealSys(): Sys {
 
   const exec = async (command: string, args: string[] = [], options: ExecOptions = {}): Promise<ExecResult> => {
     let proc: ReturnType<typeof Bun.spawn>;
+    const usePty = options.pty === true && platform === "windows";
+    const ptyOut = { text: "" };
+    const ptyDecoder = new TextDecoder();
+    // 列数设大，避免长行被折断；Bun 的类型定义还没有 terminal
+    const terminal = {
+      cols: 400,
+      rows: 50,
+      data: (_: unknown, bytes: Uint8Array) => {
+        const chunk = ptyDecoder.decode(bytes, { stream: true });
+        ptyOut.text += chunk;
+        options.onOutput?.(chunk);
+      },
+    };
     try {
       proc = Bun.spawn([command, ...args], {
         cwd: options.cwd,
         // 必须显式传 process.env：不传时 Bun 按进程启动时的 PATH 找命令，refreshPath 之后仍找不到刚装好的程序（Bun 1.5.0 实测）
         env: { ...process.env, ...options.env },
-        stdin: options.stdin !== undefined ? new TextEncoder().encode(options.stdin) : "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
+        ...(usePty
+          ? ({ terminal } as object)
+          : {
+              stdin: options.stdin !== undefined ? new TextEncoder().encode(options.stdin) : "ignore",
+              stdout: "pipe",
+              stderr: "pipe",
+            }),
         // POSIX：让子进程自成一个进程组，超时时能连同它启动的子进程一起结束（Windows 用 taskkill /T，不需要）
         detached: platform !== "windows",
       });
@@ -248,13 +269,20 @@ export function createRealSys(): Sys {
       if (!stream) return Promise.resolve();
       return (async () => {
         const decoder = new TextDecoder();
-        for await (const chunk of stream as AsyncIterable<Uint8Array>) sink.text += decoder.decode(chunk, { stream: true });
+        for await (const bytes of stream as AsyncIterable<Uint8Array>) {
+          const chunk = decoder.decode(bytes, { stream: true });
+          sink.text += chunk;
+          options.onOutput?.(chunk);
+        }
         sink.text += decoder.decode();
       })().catch(() => {});
     };
-    const out = { text: "" };
+    const out = usePty ? ptyOut : { text: "" };
     const err = { text: "" };
-    const drained = Promise.all([collect(proc.stdout, out), collect(proc.stderr, err)]);
+    // 伪终端没有「读完」的通知，退出后稍等一下最后的输出
+    const drained: Promise<unknown> = usePty
+      ? proc.exited.then(() => Bun.sleep(200))
+      : Promise.all([collect(proc.stdout, out), collect(proc.stderr, err)]);
     // 命令退出后最多再等一会儿读完剩余输出：安装程序装完可能会启动软件，软件一直占着管道，不能等到它退出
     const finished = proc.exited.then(async (exitCode) => {
       let grace: ReturnType<typeof setTimeout> | undefined;

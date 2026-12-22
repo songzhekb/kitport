@@ -105,7 +105,11 @@
 | 安装 kp | 一行命令：Windows `irm https://kitport.kelvoid.com/install.ps1 | iex`，macOS `curl -fsSL https://kitport.kelvoid.com/install.sh | sh`。安装脚本放在本仓库，通过 GitHub Pages 发布到子域名 `kitport.kelvoid.com`（CNAME 指向 `songzhekb.github.io`，强制 HTTPS，并在 GitHub 验证 kelvoid.com）；保留 `.ps1` / `.sh` 后缀，确保返回的文件类型正确。脚本下载有官方签名的运行时到 `~/.kitport/runtime`（不加进 PATH，不和用户自己的 Bun / Node 冲突），从 GitHub Releases 下载 `kp.js`，校验 SHA256，在 `~/.kitport/bin` 放启动脚本（Windows `kp.cmd`、macOS `kp`，内容只是「运行时 kp.js 参数」），**不放我们自己编译的 exe**；不需要管理员权限；加进 PATH（Windows 用户环境变量；macOS 改 zsh 和 fish 配置）；升级用 `kp self-update`。安装结束不提问，只显示下一步命令（第一次用 `kp init`，用过的 `kp sync`），并更新当前终端的 PATH |
 | 代码仓库 | `songzhekb/kitport` **改为公开**（MIT）。团队清单仍放在私有仓库 |
 | 依赖 | macOS 上没有 Homebrew 时由 kp 自动安装（提示输入管理员密码）；mise 作为内置依赖，缺少时自动安装，不写进清单 |
-| 原则 | 不替用户做决定：`apply` 先显示计划，确认后执行；永远不卸载。只用官方软件源 |
+| 原则 | 不替用户做决定：`apply` 先显示计划，确认后执行；永远不卸载（唯一例外是用户自己运行的 `kp reset`，见下）。只用官方软件源 |
+| 安装前审阅 | （2026-12-22）确认前把要装的**全部**列出来并编号（含 mise 等准备工作），开发工具在前、软件在后；可以按编号跳过，或输入 `s` 只装开发工具（`--dev-only` 相同）。安装顺序和清单一致 |
+| 安装进度 | （2026-12-22）只显示百分比，不显示已用时间。总进度按项数算，单项进度用 winget / mise 自己报告的下载量；拿不到时显示「正在处理」，不估算。winget 只在终端里报告进度，所以在伪终端里运行它 |
+| gh | （2026-12-22）只在读**私有**清单时才需要；公开仓库的清单直接读取，不装 gh、不登录。gh 和 mise 优先用「当前用户」方式安装，不需要管理员权限；不行时先提示再弹授权窗口 |
+| `kp reset` | （2026-12-22）测试用：清空环境。`kp apply` 把真正装上的内容记在 `~/.kitport/state.json`，默认只删有记录的；其他的只列出来，要按编号指定。删除前必须输入 `yes`，改 PATH 和 mise 配置前先备份；不碰 nvm 等版本管理器 |
 
 ### 扫描与安装方案（2026-12-21）
 

@@ -242,7 +242,7 @@ describe("checkMachine + formatCheckReport", () => {
         "",
         "⚠ 1 项版本正确，但不是 kitport 装的",
         "",
-        "  python   3.12.10（单独安装）",
+        "  python   3.12.10（电脑上原来装的）",
         "",
         "  现在可以正常使用。但团队以后升级版本时，它不会跟着更新。",
         "  想交给 kitport 管理：卸载单独安装的那一份，再运行 kp apply <清单>。",
@@ -350,14 +350,15 @@ describe("formatCheckReport 分组与合并修复步骤", () => {
         "✗ 3 项和清单不一致",
         "",
         "  zed      未安装",
-        "  python   要求 3.12，实际 3.11.9（单独安装）",
+        "  python   要求 3.12，现在用的是 3.11.9（电脑上原来装的）",
         "  go       当前终端找不到",
         "",
         "  怎么修：",
-        "  1. python 用的是单独安装的 C:\\Python311\\python.exe。",
-        "     把 C:\\Python311 移到 PATH 后面，或卸载它，然后打开新终端。",
-        "  2. kitport 已装好 go，但当前终端找不到。请打开新终端再试；还不行就运行 kp apply team.kit.yaml。",
-        "  3. 运行 kp apply team.kit.yaml 补装 zed。",
+        "  1. 运行 kp apply team.kit.yaml 补装 zed。",
+        "  2. 这台电脑原来就装了另一份 python（C:\\Python311\\python.exe），系统会优先用它，清单里的版本不会生效。任选一种，然后打开新终端：",
+        "     · 不再需要原来那份：卸载它",
+        "     · 两份都要保留：把 C:\\Python311 移到 PATH 的最后",
+        "  3. kitport 已装好 go，但当前终端找不到。请打开新终端再试；还不行就运行 kp apply team.kit.yaml。",
         "",
         "⚠ 提醒：1 项由 nvm 管理，版本和清单不同",
         "",
@@ -438,7 +439,7 @@ describe("formatCheckReport 分组与合并修复步骤", () => {
     );
     expect(report.ok).toBe(false);
     const text = formatCheckReport(report, { manifestRef: "team.kit.yaml" });
-    expect(text).toContain("  node   要求 22.11.0，实际 20.10.0（kitport 装的）");
+    expect(text).toContain("  node   要求 22.11.0，现在用的是 20.10.0（kitport 装的）");
     expect(text).toContain("  1. 运行 kp apply team.kit.yaml 切换默认版本到 node 22.11.0。");
   });
 });
@@ -572,10 +573,10 @@ describe("PATH 修复建议", () => {
       { ...EMPTY_STATE, miseInstalled: true, miseTools: { node: [{ version: "22.11.0", installed: true, active }] } },
     );
 
-  test("在系统 PATH 里：说明只调整用户 PATH 没有用；两边都有时两边都要改", async () => {
+  test("在系统 PATH 里：说明要改系统 PATH；两边都有时两边都要改", async () => {
     const system = formatCheckReport(await run({ [SYSTEM]: `C:\\Windows;${DIR}\\` }));
-    expect(system).toContain("C:\\Program Files\\nodejs 在系统 PATH 里，Windows 总是先用系统 PATH，只调整用户 PATH 没有用");
-    expect(system).toContain("从系统 PATH 里删掉这个目录（需要管理员权限）\n     按 Win 键");
+    expect(system).toContain("另一份 node（C:\\Program Files\\nodejs\\node.exe），系统会优先用它");
+    expect(system).toContain("从系统 PATH 里删掉 C:\\Program Files\\nodejs（需要管理员权限）。按 Win 键");
     const both = formatCheckReport(await run({ [SYSTEM]: "%NODE_DIR%", [USER]: DIR }));
     expect(both).toContain("（需要管理员权限），再在用户 PATH 里把它移到最后");
   });
@@ -589,8 +590,8 @@ describe("PATH 修复建议", () => {
   test("formatShadowedVersions：只报 kp apply 解决不了的；还没设为默认时不报", async () => {
     const text = formatShadowedVersions(await run({ [SYSTEM]: DIR }))!;
     expect(text).toContain("⚠ 1 项已装好，但实际用的还是电脑上原来的版本：");
-    expect(text).toContain("  node   要求 22.11.0，实际 24.22.1（单独安装）");
-    expect(text).toContain("  1. node 用的是单独安装的 C:\\Program Files\\nodejs\\node.exe。");
+    expect(text).toContain("  node   要求 22.11.0，现在用的是 24.22.1（电脑上原来装的）");
+    expect(text).toContain("  1. 这台电脑原来就装了另一份 node");
     expect(text).not.toContain("kp apply");
     expect(formatShadowedVersions(await run({ [SYSTEM]: DIR }, false))).toBeUndefined();
   });
