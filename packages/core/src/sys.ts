@@ -17,7 +17,7 @@ export interface ExecOptions {
 }
 
 export interface ExecResult {
-  /** 进程退出码；命令不存在或超时时为 -1 */
+  /** 进程退出码；命令不存在或超时时为 -1。Windows 上 Bun 只保留低 8 位（winget 的 0x8A15002B 会变成 0x2B） */
   exitCode: number;
   stdout: string;
   stderr: string;
@@ -100,6 +100,9 @@ export const WRITE_USER_ENV_PS = [
   // SetEnvironmentVariable 每次都会广播；删除一个不存在的变量没有其他副作用
   "if ($env:KITPORT_REG_SUBKEY -eq 'Environment') { [Environment]::SetEnvironmentVariable('KITPORT_SETTINGCHANGE', $null, 'User') }",
 ].join("; ");
+
+/** 命令退出后，等待输出管道关闭的最长时间 */
+const PIPE_DRAIN_MS = 2000;
 
 export interface Sys {
   readonly platform: Platform;
@@ -220,7 +223,8 @@ export function createRealSys(): Sys {
     try {
       proc = Bun.spawn([command, ...args], {
         cwd: options.cwd,
-        env: options.env ? { ...process.env, ...options.env } : undefined,
+        // 必须显式传 process.env：不传时 Bun 按进程启动时的 PATH 找命令，refreshPath 之后仍找不到刚装好的程序（Bun 1.5.0 实测）
+        env: { ...process.env, ...options.env },
         stdin: options.stdin !== undefined ? new TextEncoder().encode(options.stdin) : "ignore",
         stdout: "pipe",
         stderr: "pipe",
@@ -248,9 +252,14 @@ export function createRealSys(): Sys {
     };
     const out = { text: "" };
     const err = { text: "" };
-    const finished = Promise.all([collect(proc.stdout, out), collect(proc.stderr, err), proc.exited]).then(
-      ([, , exitCode]) => exitCode,
-    );
+    const drained = Promise.all([collect(proc.stdout, out), collect(proc.stderr, err)]);
+    // 命令退出后最多再等一会儿读完剩余输出：安装程序装完可能会启动软件，软件一直占着管道，不能等到它退出
+    const finished = proc.exited.then(async (exitCode) => {
+      let grace: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([drained, new Promise((resolve) => (grace = setTimeout(resolve, PIPE_DRAIN_MS)))]);
+      clearTimeout(grace);
+      return exitCode;
+    });
 
     if (options.timeoutMs === undefined || options.timeoutMs <= 0) {
       const exitCode = await finished;

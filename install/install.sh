@@ -26,7 +26,10 @@ need curl
 need unzip
 
 TMP="$(mktemp -d 2>/dev/null || mktemp -d -t kitport)"
-trap 'rm -rf "$TMP"' EXIT INT TERM
+trap 'rm -rf "$TMP"' EXIT
+# 只清理不退出的话，按 Ctrl+C 后脚本会接着往下执行
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 fetch() { # fetch <url> <输出文件>
   curl -fsSL --retry 2 --connect-timeout 15 -o "$2" "$1" || fail "下载失败：$1"
@@ -120,7 +123,8 @@ backup_file() { # backup_file <文件>
 }
 if [ "$MODIFY_PATH" = "1" ]; then
   zshrc="${ZDOTDIR:-$HOME}/.zshrc"
-  if [ -f "$zshrc" ] && grep -F "$MARK" "$zshrc" >/dev/null 2>&1; then
+  # 不能只找 $MARK：kp apply 加的运行环境 PATH 也带这个标记
+  if [ -f "$zshrc" ] && grep -F "$MARK" "$zshrc" 2>/dev/null | grep -F "\"$BIN_DIR:" >/dev/null; then
     notes="$notes
   ~/.zshrc 里已经有 kitport 的 PATH 设置"
   else

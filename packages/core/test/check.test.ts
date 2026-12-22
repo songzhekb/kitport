@@ -458,3 +458,91 @@ describe("parseZuluBuildVersion / actualVersionMatches 末尾 .0", () => {
     expect(actualVersionMatches("zulu-21.54.201.0", "zulu-21.54.20")).toBe(false);
   });
 });
+
+describe("判定不误报", () => {
+  const SHIMS = "C:\\Users\\test\\AppData\\Local\\mise\\shims";
+  const checkOne = (
+    item: { runtimes?: Record<string, string[]>; tools?: Record<string, string> },
+    miseTools: Record<string, { version: string; installed: boolean; active: boolean }[]>,
+    run: (cmd: string) => { exitCode: number; stdout: string; stderr: string } | undefined,
+  ) => {
+    const sys = createFakeSys({
+      platform: "windows",
+      commands: (cmd, args) => {
+        if (cmd === "where") return { exitCode: 0, stdout: `${SHIMS}\\${args[0]}.exe\r\n`, stderr: "" };
+        return run(cmd) ?? { exitCode: -1, stdout: "", stderr: "", notFound: true };
+      },
+    });
+    return checkMachine(
+      {
+        sources: ["t.yaml"],
+        packages: {},
+        runtimes: Object.fromEntries(Object.entries(item.runtimes ?? {}).map(([k, versions]) => [k, { versions, from: "t.yaml" }])),
+        tools: Object.fromEntries(Object.entries(item.tools ?? {}).map(([k, version]) => [k, { version, from: "t.yaml" }])),
+      },
+      sys,
+      { ...EMPTY_STATE, miseInstalled: true, miseTools },
+    );
+  };
+
+  test("mise 没设默认版本时的报错里带着版本号，不能当成实际版本", async () => {
+    // mise 2026.12.10 实测输出
+    const miseError = (bin: string, spec: string) => ({
+      exitCode: 1,
+      stdout: "",
+      stderr: `mise ERROR No version is set for shim: ${bin}. Run \`mise use -g ${spec}\` to set a default, or \`mise x ${spec} -- ${bin}\` to run it once.\nmise ERROR Version: 2026.12.10 windows-x64 (2026-12-16)\n`,
+    });
+    const report = await checkOne(
+      { runtimes: { node: ["22.11.0"] }, tools: { "npm:@salesforce/cli": "2" } },
+      {
+        node: [{ version: "22.11.0", installed: true, active: false }],
+        "npm:@salesforce/cli": [{ version: "2.162.7", installed: true, active: false }],
+      },
+      (cmd) => (cmd === "node" ? miseError("node", "node@22.11.0") : miseError("sf", "npm:@salesforce/cli@2.162.7")),
+    );
+    expect(report.ok).toBe(false);
+    const text = formatCheckReport(report);
+    expect(text).toContain("  node   已装好 22.11.0，但没设为默认版本");
+    expect(text).toContain("  1. 运行 kp apply <清单> 把 node 22.11.0、sf 2 设为默认版本");
+    expect(text).not.toContain("打开新终端");
+  });
+
+  test("不认识的运行环境和工具：没设为默认、缺并存版本都算不一致（与 kp apply 的计划相同）", async () => {
+    const report = await checkOne(
+      { runtimes: { rust: ["1.83"], ruby: ["3.3", "3.2"] }, tools: { "npm:prettier": "3" } },
+      {
+        rust: [{ version: "1.83.0", installed: true, active: false }],
+        ruby: [{ version: "3.3.6", installed: true, active: true }],
+        "npm:prettier": [{ version: "3.4.2", installed: true, active: false }],
+      },
+      () => undefined,
+    );
+    expect([...report.runtimes, ...report.tools].map((i) => [i.name, i.failure])).toEqual([
+      ["rust", "not-default"],
+      ["ruby", "missing-extra"],
+      ["npm:prettier", "not-default"],
+    ]);
+    expect(formatCheckReport(report)).toContain("补装 ruby 3.2。");
+  });
+
+  test("Java：mise 支持的各发行版写法、Java 8、完整版本号都能匹配；发行版不同仍判为不一致", async () => {
+    const out = (version: string, runtime: string) => ({ exitCode: 0, stdout: "", stderr: `openjdk version "${version}"\n${runtime}\n` });
+    const cases: [wanted: string, installed: string, ReturnType<typeof out>, ok: boolean][] = [
+      ["zulu-8", "zulu-8.82.0.21", out("1.8.0_432", "OpenJDK Runtime Environment (Zulu 8.82.0.21-CA-win64) (build 1.8.0_432-b06)"), true],
+      ["zulu-8.82.0.21", "zulu-8.82.0.21", out("1.8.0_432", "OpenJDK Runtime Environment (Zulu 8.82.0.21-CA-win64) (build 1.8.0_432-b06)"), true],
+      ["temurin-21.0.5+11.0.LTS", "temurin-21.0.5+11.0.LTS", out("21.0.5", "OpenJDK Runtime Environment Temurin-21.0.5+11 (build 21.0.5+11-LTS)"), true],
+      ["temurin-21.0.5", "temurin-21.0.5+11.0.LTS", out("21.0.5", "OpenJDK Runtime Environment Temurin-21.0.5+11 (build 21.0.5+11-LTS)"), true],
+      ["corretto-21.0.5.11.1", "corretto-21.0.5.11.1", out("21.0.5", "OpenJDK Runtime Environment Corretto-21.0.5.11.1 (build 21.0.5+11-LTS)"), true],
+      ["graalvm-community-21", "graalvm-community-21.0.2", out("21.0.2", "OpenJDK Runtime Environment GraalVM CE 21.0.2+13.1 (build 21.0.2+13-jvmci)"), true],
+      ["oracle-graalvm-21", "oracle-graalvm-21.0.2", out("21.0.2", "Java(TM) SE Runtime Environment Oracle GraalVM 21.0.2+13.1"), true],
+      ["liberica-21", "liberica-21.0.5+11", out("21.0.5", "OpenJDK Runtime Environment (build 21.0.5+11-LTS)"), true],
+      ["21", "graalvm-community-21.0.2", out("21.0.2", "OpenJDK Runtime Environment GraalVM CE 21.0.2+13.1"), true],
+      ["liberica-21", "liberica-21.0.5+11", out("17.0.9", "OpenJDK Runtime Environment (build 17.0.9+9)"), false],
+      ["temurin-21", "temurin-21.0.5+11.0.LTS", out("21.0.13", "OpenJDK Runtime Environment Zulu21.54+109-CA"), false],
+    ];
+    for (const [wanted, installed, java, ok] of cases) {
+      const report = await checkOne({ runtimes: { java: [wanted] } }, { java: [{ version: installed, installed: true, active: true }] }, () => java);
+      expect({ wanted, actual: java.stderr, ok: report.ok }).toEqual({ wanted, actual: java.stderr, ok });
+    }
+  });
+});

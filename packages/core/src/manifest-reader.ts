@@ -2,6 +2,7 @@
 // 所有系统访问都通过 Sys 接口完成，方便单元测试。
 import { dirname, posix, resolve } from "node:path";
 import type { ManifestReader } from "./manifest.ts";
+import { maskProxyCredentials, proxyEnvFor } from "./network.ts";
 import type { Sys } from "./sys.ts";
 
 export const DEFAULT_GITHUB_MANIFEST_PATH = "kit.yaml";
@@ -50,9 +51,7 @@ export interface CreateManifestReaderOptions {
 
 export function createManifestReader(sys: Sys, options: CreateManifestReaderOptions = {}): ManifestReader {
   const cwd = options.cwd ?? process.cwd();
-  const proxyEnv = options.proxyUrl
-    ? { HTTPS_PROXY: options.proxyUrl, https_proxy: options.proxyUrl }
-    : undefined;
+  const proxyEnv = proxyEnvFor(options.proxyUrl);
 
   const readGitHub = async (parsed: GitHubManifestRef): Promise<{ text: string; source: string }> => {
     const encodedPath = parsed.path.split("/").map(encodeURIComponent).join("/");
@@ -75,7 +74,7 @@ export function createManifestReader(sys: Sys, options: CreateManifestReaderOpti
       if (/404|not found/i.test(err)) {
         throw new Error(`在仓库 ${parsed.owner}/${parsed.repo} 中找不到 ${parsed.path}（或当前账号没有访问权限）`);
       }
-      throw new Error(err || `gh api 退出码 ${res.exitCode}`);
+      throw new Error(maskProxyCredentials(err) || `gh api 退出码 ${res.exitCode}`);
     }
     return { text: res.stdout, source: formatGitHubSource(parsed) };
   };

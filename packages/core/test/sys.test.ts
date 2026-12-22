@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -215,6 +215,40 @@ describe("createRealSys", () => {
     expect(res.timedOut).toBe(true);
     expect(res.stdout).toContain("started");
     expect(elapsed).toBeLessThan(3000);
+  });
+
+  test("进程运行中修改 PATH 后，exec 能找到新目录里的命令（刚装好的 mise）", async () => {
+    const sys = createRealSys();
+    const dir = await mkdtemp(join(tmpdir(), "kitport-path-"));
+    const win = process.platform === "win32";
+    const key = Object.keys(process.env).find((k) => k.toLowerCase() === "path") ?? "PATH";
+    const before = process.env[key];
+    try {
+      const file = join(dir, win ? "kitport-fresh-cmd.cmd" : "kitport-fresh-cmd");
+      await writeFile(file, win ? "@echo fresh\r\n" : "#!/bin/sh\necho fresh\n");
+      await chmod(file, 0o755);
+      expect((await sys.exec("kitport-fresh-cmd")).notFound).toBe(true);
+      process.env[key] = `${before}${win ? ";" : ":"}${dir}`;
+      const res = await sys.exec("kitport-fresh-cmd", [], { timeoutMs: 10000 });
+      expect({ exitCode: res.exitCode, stdout: res.stdout.trim() }).toEqual({ exitCode: 0, stdout: "fresh" });
+    } finally {
+      process.env[key] = before;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("命令已退出、它启动的程序还占着输出管道时，不会一直等", async () => {
+    const sys = createRealSys();
+    const [cmd, args] =
+      process.platform === "win32"
+        ? ["cmd", ["/c", "start /b ping -n 7 127.0.0.1 & echo done"]]
+        : ["sh", ["-c", "sleep 6 & echo done"]];
+    const start = performance.now();
+    const res = await sys.exec(cmd, args, { timeoutMs: 20000 });
+    expect(res.timedOut).toBeUndefined();
+    expect(res.exitCode).toBe(0);
+    expect(res.stdout).toContain("done");
+    expect(performance.now() - start).toBeLessThan(4500);
   });
 
   test.if(process.platform === "win32")("读取含空格的注册表值名", async () => {

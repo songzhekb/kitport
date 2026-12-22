@@ -69,6 +69,12 @@ export function parseWingetExport(jsonText: string): Set<string> {
   return ids;
 }
 
+function addNames(target: Set<string>, values: unknown[]): void {
+  for (const v of values.flat()) {
+    if (typeof v === "string" && v.trim() !== "") target.add(v.trim().toLowerCase());
+  }
+}
+
 /** 解析 `brew info --json=v2 --installed` 的 JSON 输出 */
 export function parseBrewInstalled(jsonText: string): { formulas: Set<string>; casks: Set<string> } {
   const formulas = new Set<string>();
@@ -84,17 +90,17 @@ export function parseBrewInstalled(jsonText: string): { formulas: Set<string>; c
   const rawFormulas = (data as { formulae?: unknown })?.formulae;
   if (Array.isArray(rawFormulas)) {
     for (const f of rawFormulas) {
-      const name = (f as { name?: unknown })?.name;
-      if (typeof name === "string" && name.trim() !== "") formulas.add(name.trim().toLowerCase());
-      const fullName = (f as { full_name?: unknown })?.full_name;
-      if (typeof fullName === "string" && fullName.trim() !== "") formulas.add(fullName.trim().toLowerCase());
+      // 清单可以写别名（python3 → python@3.13）或改名前的旧名，brew install 都认
+      const { name, full_name, aliases, oldnames } = (f ?? {}) as Record<string, unknown>;
+      addNames(formulas, [name, full_name, aliases, oldnames]);
     }
   }
   const rawCasks = (data as { casks?: unknown })?.casks;
   if (Array.isArray(rawCasks)) {
     for (const c of rawCasks) {
-      const token = (c as { token?: unknown })?.token;
-      if (typeof token === "string" && token.trim() !== "") casks.add(token.trim().toLowerCase());
+      // 第三方 tap 的 cask 在清单里写全名（user/tap/name），对应 full_token
+      const { token, full_token, old_tokens } = (c ?? {}) as Record<string, unknown>;
+      addNames(casks, [token, full_token, old_tokens]);
     }
   }
   return { formulas, casks };
@@ -149,7 +155,8 @@ async function scanWinget(sys: Sys): Promise<{ available: boolean; ids: Set<stri
     }
     return { available: true, ids: parseWingetExport(text) };
   } finally {
-    await sys.removeFile(tempFile);
+    // 超时后文件可能还被占用：删不掉临时文件不影响扫描结果
+    await sys.removeFile(tempFile).catch(() => {});
   }
 }
 

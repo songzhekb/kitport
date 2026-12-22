@@ -1,12 +1,8 @@
 // M1 第 6 项：准备底层依赖（mise、gh、macOS Homebrew）并启用 mise（将 shims 目录加入用户 PATH）。
 // 改动前先备份原 PATH / 配置文件，所有系统操作均通过 Sys 接口完成。
-import { posix, win32 } from "node:path";
-import { detectConflictingManagers, failureReason } from "./common.ts";
+import { backupStamp, detectConflictingManagers, failureReason, joinFor, wingetInstallOk } from "./common.ts";
+import { proxyEnvFor } from "./network.ts";
 import type { ExecResult, Platform, Sys, UserEnvKind } from "./sys.ts";
-
-function joinFor(platform: Platform, ...parts: string[]): string {
-  return platform === "windows" ? win32.join(...parts) : posix.join(...parts);
-}
 
 export const WINDOWS_USER_ENV_KEY = "HKCU\\Environment";
 
@@ -253,9 +249,8 @@ export function planDeps(state: DepsState, req: DepsRequirements, homeDir: strin
   };
 }
 
-function makeBackupStamp(now: Date = new Date()): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
 }
 
 export interface ExecuteDepsOptions {
@@ -271,10 +266,8 @@ export async function executeDepsPlan(
   options: ExecuteDepsOptions = {},
 ): Promise<DepsExecutionResult> {
   const results: DepsStepResult[] = [];
-  const proxyEnv = options.proxyUrl
-    ? { HTTPS_PROXY: options.proxyUrl, https_proxy: options.proxyUrl }
-    : undefined;
-  const stamp = makeBackupStamp(options.now);
+  const proxyEnv = proxyEnvFor(options.proxyUrl);
+  const stamp = backupStamp(options.now);
   let miseInstallFailed = false;
 
   for (const action of plan.actions) {
@@ -323,7 +316,8 @@ export async function executeDepsPlan(
               timeoutMs: 5 * 60 * 1000,
             });
 
-      if (res.exitCode !== 0) {
+      const ok = plan.platform === "windows" ? wingetInstallOk(res) : res.exitCode === 0;
+      if (!ok) {
         if (!isGh) miseInstallFailed = true;
         results.push({
           action,
@@ -352,7 +346,7 @@ export async function executeDepsPlan(
           // 用户 PATH 不存在时新建为 ExpandString（Windows 默认的类型）
           kind = env.kind ?? "ExpandString";
         } catch (e) {
-          results.push({ action, status: "failed", error: `读取用户 PATH 失败：${e instanceof Error ? e.message : String(e)}` });
+          results.push({ action, status: "failed", error: `读取用户 PATH 失败：${errorText(e)}` });
           continue;
         }
         const { next, changed } = appendWindowsPath(current, shimsDir, (n) => sys.env(n));
@@ -361,17 +355,23 @@ export async function executeDepsPlan(
           continue;
         }
         const backupPath = joinFor("windows", plan.backupDir, `user-path-${stamp}.txt`);
-        await sys.writeFile(
-          backupPath,
-          [
-            "# kitport 备份：修改前的用户环境变量 Path",
-            `# 注册表类型：${kind}（${kind === "ExpandString" ? "REG_EXPAND_SZ" : "REG_SZ"}）`,
-            "# 恢复方法：在 PowerShell 中运行（把 <本文件> 换成这个文件的路径）",
-            `#   $v = (Get-Content '<本文件>' -Encoding UTF8)[-1]; [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true).SetValue('Path', $v, '${kind}')`,
-            current,
-            "",
-          ].join("\n"),
-        );
+        try {
+          await sys.writeFile(
+            backupPath,
+            [
+              "# kitport 备份：修改前的用户环境变量 Path",
+              `# 注册表类型：${kind}（${kind === "ExpandString" ? "REG_EXPAND_SZ" : "REG_SZ"}）`,
+              "# 恢复方法：在 PowerShell 中运行（把 <本文件> 换成这个文件的路径）",
+              `#   $v = (Get-Content '<本文件>' -Encoding UTF8)[-1]; [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true).SetValue('Path', $v, '${kind}')`,
+              current,
+              "",
+            ].join("\n"),
+          );
+        } catch (e) {
+          // 备份不了就不改
+          results.push({ action, status: "failed", error: `备份用户 PATH 失败，没有修改：${errorText(e)}` });
+          continue;
+        }
 
         try {
           await sys.writeUserEnv("Path", next, kind);
@@ -381,26 +381,31 @@ export async function executeDepsPlan(
             action,
             status: "failed",
             backupPath,
-            error: `写入用户 PATH 失败：${e instanceof Error ? e.message : String(e)}`,
+            error: `写入用户 PATH 失败：${errorText(e)}`,
           });
         }
       } else {
         const zshrc = joinFor(plan.platform, sys.homeDir, ".zshrc");
-        const existed = await sys.exists(zshrc);
-        const current = existed ? await sys.readFile(zshrc) : "";
-        if (current.includes(shimsDir) || current.includes("mise/shims")) {
-          results.push({ action, status: "skipped" });
-          continue;
-        }
         let backupPath: string | undefined;
-        if (existed) {
-          backupPath = joinFor(plan.platform, plan.backupDir, `zshrc-${stamp}.bak`);
-          await sys.writeFile(backupPath, current);
+        try {
+          const existed = await sys.exists(zshrc);
+          const current = existed ? await sys.readFile(zshrc) : "";
+          if (current.includes(shimsDir) || current.includes("mise/shims")) {
+            results.push({ action, status: "skipped" });
+            continue;
+          }
+          if (existed) {
+            const target = joinFor(plan.platform, plan.backupDir, `zshrc-${stamp}.bak`);
+            await sys.writeFile(target, current);
+            backupPath = target;
+          }
+          const line = `export PATH="${shimsDir}:$PATH" # added by kitport`;
+          const next = current.endsWith("\n") || current === "" ? `${current}${line}\n` : `${current}\n${line}\n`;
+          await sys.writeFile(zshrc, next);
+          results.push({ action, status: "done", backupPath });
+        } catch (e) {
+          results.push({ action, status: "failed", backupPath, error: `修改 ~/.zshrc 失败：${errorText(e)}` });
         }
-        const line = `export PATH="${shimsDir}:$PATH" # added by kitport`;
-        const next = current.endsWith("\n") || current === "" ? `${current}${line}\n` : `${current}\n${line}\n`;
-        await sys.writeFile(zshrc, next);
-        results.push({ action, status: "done", backupPath });
       }
     }
   }

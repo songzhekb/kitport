@@ -20,8 +20,6 @@ export interface CommandProbeSpec {
   parseVersion: (output: string) => string | undefined;
   /** 同一个版本的其他写法（如 Zulu 自己的版本号），任一写法匹配清单即可 */
   altVersions?: (output: string) => string[];
-  /** 运行版本命令的超时（毫秒），默认 10 秒 */
-  timeoutMs?: number;
 }
 
 const RUNTIME_PROBE_TIMEOUT_MS = 10000;
@@ -34,9 +32,10 @@ const TOOL_PROBE_TIMEOUT_MS = 15000;
  * - mismatch：装了但实际运行的版本不对
  * - missing-extra：默认版本对，缺少并存的其他版本
  * - not-found：kitport 已装好，但当前终端找不到命令
+ * - not-default：kitport 已装好，但没有设为默认版本，命令运行不了
  * - timeout：版本命令超时
  */
-export type CheckFailure = "missing" | "mismatch" | "missing-extra" | "not-found" | "timeout";
+export type CheckFailure = "missing" | "mismatch" | "missing-extra" | "not-found" | "not-default" | "timeout";
 
 export interface RuntimeCheckItem {
   name: string;
@@ -90,26 +89,41 @@ export interface CheckReport {
   tools: ToolCheckItem[];
 }
 
-/** 解析 `java -version` 输出（支持识别 Zulu / Temurin / Corretto / GraalVM / Microsoft 发行版） */
+/** Java 8 的 `java -version` 显示 1.8.0_432，清单和 mise 都写 8.0.432 */
+function normalizeJavaVersion(version: string): string {
+  return version.replace(/^1\.(\d)/, "$1").replace("_", ".");
+}
+
+/**
+ * 解析 `java -version` 输出，前缀与 mise 的发行版名称一致
+ * （Zulu / Temurin / Corretto / GraalVM / Microsoft；其他发行版的输出里没有名称，只返回版本号）
+ */
 export function parseJavaVersion(output: string): string | undefined {
   const verMatch = output.match(/version\s+"([^"]+)"/i);
   if (!verMatch) return undefined;
-  const ver = verMatch[1]!.trim();
+  const ver = normalizeJavaVersion(verMatch[1]!.trim());
   if (/zulu/i.test(output)) return `zulu-${ver}`;
   if (/temurin|adoptium/i.test(output)) return `temurin-${ver}`;
   if (/corretto/i.test(output)) return `corretto-${ver}`;
-  if (/graalvm/i.test(output)) return `graalvm-${ver}`;
+  if (/oracle graalvm/i.test(output)) return `oracle-graalvm-${ver}`;
+  if (/graalvm/i.test(output)) return `graalvm-community-${ver}`;
   if (/microsoft/i.test(output)) return `microsoft-${ver}`;
   return ver;
 }
 
 /**
  * Zulu 有两套版本号：`java -version` 显示 OpenJDK 版本（21.0.13.1），
- * mise 记录的是 Zulu 自己的版本（zulu-21.54.201.0），对应输出里的 `Zulu21.54+201`。
+ * mise 记录的是 Zulu 自己的版本（zulu-21.54.201.0），对应输出里的 `Zulu21.54+201`（Java 8 是 `Zulu 8.82.0.21`）。
  */
 export function parseZuluBuildVersion(output: string): string | undefined {
-  const m = output.match(/Zulu(\d+)\.(\d+)\+(\d+)/i);
-  return m ? `zulu-${m[1]}.${m[2]}.${m[3]}` : undefined;
+  const m = output.match(/Zulu\s?(\d+(?:\.\d+)+)(?:\+(\d+))?/i);
+  return m ? `zulu-${m[1]}${m[2] ? `.${m[2]}` : ""}` : undefined;
+}
+
+/** Corretto 自己的版本号比 OpenJDK 版本多几段：`Corretto-21.0.5.11.1` */
+function parseCorrettoBuildVersion(output: string): string | undefined {
+  const m = output.match(/Corretto-(\d+(?:\.\d+)+)/i);
+  return m ? `corretto-${m[1]}` : undefined;
 }
 
 const RUNTIME_PROBES: Record<string, CommandProbeSpec> = {
@@ -122,10 +136,7 @@ const RUNTIME_PROBES: Record<string, CommandProbeSpec> = {
     command: "java",
     args: ["-version"],
     parseVersion: parseJavaVersion,
-    altVersions: (out) => {
-      const zulu = parseZuluBuildVersion(out);
-      return zulu ? [zulu] : [];
-    },
+    altVersions: (out) => [parseZuluBuildVersion(out), parseCorrettoBuildVersion(out)].filter((v) => v !== undefined),
   },
   python: {
     command: "python",
@@ -182,6 +193,11 @@ export function classifyExecutableOrigin(execPath: string): ExecutableOrigin {
   return { kind: "other", label: execPath, path: execPath };
 }
 
+/** 去掉发行版前缀：graalvm-community-21.0.2 → 21.0.2 */
+function stripVendor(version: string): string {
+  return version.replace(/^[a-z][a-z-]*-(?=\d)/i, "");
+}
+
 /**
  * 判断实际执行到的版本是否满足清单要求：
  * - 支持与 mise 相同的前缀段匹配（`"3.12"` 匹配 `"3.12.10"`，`"zulu-21"` 匹配 `"zulu-21.0.13.0.3"`）
@@ -189,15 +205,16 @@ export function classifyExecutableOrigin(execPath: string): ExecutableOrigin {
  */
 export function actualVersionMatches(wanted: string, actual: string): boolean {
   if (wanted === "latest") return actual.trim() !== "";
-  const w = wanted.toLowerCase();
-  const a = actual.toLowerCase();
+  // 「+」后面是构建号（temurin-21.0.5+11.0.LTS），版本命令显示的格式不同，不参与比较
+  const w = wanted.toLowerCase().replace(/\+.*$/, "");
+  const a = actual.toLowerCase().replace(/\+.*$/, "");
   if (a === w || a.startsWith(`${w}.`) || a.startsWith(`${w}-`)) return true;
   // 末尾的 .0 不影响版本（zulu-21.54.201.0 与 zulu-21.54.201 相同）
   const trimZeros = (v: string) => v.replace(/(\.0)+$/, "");
   if (trimZeros(a) === trimZeros(w)) return true;
   // 清单没指定发行版（纯数字开头，如 "21"），而实际输出带发行版前缀（如 "zulu-21.0.13"）
   if (/^\d/.test(w)) {
-    const stripped = a.replace(/^[a-z]+-/, "");
+    const stripped = stripVendor(a);
     if (stripped === w || stripped.startsWith(`${w}.`) || stripped.startsWith(`${w}-`)) return true;
   }
   return false;
@@ -224,22 +241,22 @@ interface ProbeResult {
   origin?: ExecutableOrigin;
 }
 
-async function probeCommand(sys: Sys, spec: CommandProbeSpec, defaultTimeoutMs: number): Promise<ProbeResult> {
-  const timeoutMs = spec.timeoutMs ?? defaultTimeoutMs;
+async function probeCommand(sys: Sys, spec: CommandProbeSpec, timeoutMs: number): Promise<ProbeResult> {
   const [verRes, origin] = await Promise.all([
     sys.exec(spec.command, spec.args, { cwd: sys.homeDir, timeoutMs }),
     locateExecutable(sys, spec.command),
   ]);
   if (verRes.timedOut) return { found: true, timedOut: true, altVersions: [], origin };
   if (verRes.notFound) return { found: false, altVersions: [], origin };
+  // 失败时不能从输出里找版本号：mise 没设默认版本时会报「Run `mise use -g node@22.11.0`…」，里面的版本并没有在运行
+  if (verRes.exitCode !== 0) return { found: false, altVersions: [], origin };
   const combined = `${verRes.stdout}\n${verRes.stderr}`;
   const version = spec.parseVersion(combined);
-  if (!version && verRes.exitCode !== 0) return { found: false, altVersions: [], origin };
   return { found: true, version, altVersions: spec.altVersions?.(combined) ?? [], origin };
 }
 
-function timeoutReason(spec: CommandProbeSpec, defaultTimeoutMs: number): string {
-  const seconds = Math.round((spec.timeoutMs ?? defaultTimeoutMs) / 1000);
+function timeoutReason(spec: CommandProbeSpec, timeoutMs: number): string {
+  const seconds = Math.round(timeoutMs / 1000);
   return `运行 ${spec.command} ${spec.args.join(" ")} 超过 ${seconds} 秒没有结果`;
 }
 
@@ -250,6 +267,81 @@ function notMiseWarning(origin: ExecutableOrigin | undefined): string | undefine
   return `版本一致，但来自 ${fromLabel}，不是 kitport 装的；团队以后升级版本时，它不会跟着更新。`;
 }
 
+function originDescription(origin: ExecutableOrigin | undefined): string {
+  if (!origin) return "";
+  return `，来自 ${origin.kind === "other" ? origin.path : origin.label}`;
+}
+
+interface InspectTarget {
+  name: string;
+  /** 清单要求的版本（第一个为默认版本，其余为并存版本） */
+  wanted: string[];
+  /** 没有时表示不认识这个命令，只查 mise 的记录 */
+  spec: CommandProbeSpec | undefined;
+  timeoutMs: number;
+}
+
+interface InspectResult {
+  ok: boolean;
+  probed: boolean;
+  failure?: CheckFailure;
+  reason?: string;
+  warning?: string;
+  actualVersion?: string;
+  origin?: ExecutableOrigin;
+  hasDefault: boolean;
+  miseDefaultUnset: boolean;
+  missingExtraVersions: string[];
+}
+
+/** 检查一个运行环境或命令行工具（两者规则相同，只是工具没有并存版本） */
+async function inspect(sys: Sys, state: MachineState, target: InspectTarget): Promise<InspectResult> {
+  const { spec, timeoutMs } = target;
+  const [defaultWanted, ...extraWanted] = target.wanted as [string, ...string[]];
+  const entries = state.miseInstalled ? lookupMiseEntries(state.miseTools, target.name).filter((e) => e.installed) : [];
+  const hasDefault = entries.some((e) => versionMatches(defaultWanted, e));
+  const miseDefaultUnset = hasDefault && defaultFixFor(entries, defaultWanted) !== undefined;
+  const missingExtraVersions = extraWanted.filter((w) => !entries.some((e) => versionMatches(w, e)));
+  const common = { probed: spec !== undefined, hasDefault, miseDefaultUnset, missingExtraVersions };
+  const fail = (failure: CheckFailure, reason: string, extra: Partial<InspectResult> = {}): InspectResult => ({
+    ...common,
+    ...extra,
+    ok: false,
+    failure,
+    reason,
+  });
+
+  if (!spec) {
+    if (!hasDefault) return fail("missing", "未安装清单要求的版本");
+    if (miseDefaultUnset) return fail("not-default", "已安装，但没有设为默认版本");
+    if (missingExtraVersions.length > 0) return fail("missing-extra", `缺少并存版本：${missingExtraVersions.join(", ")}`);
+    return { ...common, ok: true };
+  }
+
+  const probe = await probeCommand(sys, spec, timeoutMs);
+  const { origin } = probe;
+  if (probe.timedOut) return fail("timeout", timeoutReason(spec, timeoutMs), { origin });
+  if (!probe.found || !probe.version) {
+    const failure = !hasDefault ? "missing" : miseDefaultUnset ? "not-default" : "not-found";
+    return fail(failure, `未找到命令 ${spec.command}`, { origin });
+  }
+
+  const actualVersion = probe.version;
+  // 有些 Java 发行版（Liberica、OpenJDK 等）的输出里没有名称：运行的是 mise 的默认版本时，以 mise 记录的发行版为准，只比较数字
+  const vendorFromMise =
+    origin?.kind === "mise" && hasDefault && !miseDefaultUnset && /^\d/.test(actualVersion);
+  const defaultOk =
+    [actualVersion, ...probe.altVersions].some((v) => actualVersionMatches(defaultWanted, v)) ||
+    (vendorFromMise && actualVersionMatches(stripVendor(defaultWanted), actualVersion));
+  if (!defaultOk) {
+    return fail("mismatch", `实际版本为 ${actualVersion}${originDescription(origin)}（清单要求 ${defaultWanted}）`, { origin, actualVersion });
+  }
+  if (missingExtraVersions.length > 0) {
+    return fail("missing-extra", `默认版本一致（${actualVersion}），但缺少并存版本：${missingExtraVersions.join(", ")}`, { origin, actualVersion });
+  }
+  return { ...common, ok: true, origin, actualVersion, warning: notMiseWarning(origin) };
+}
+
 /** 检查本机实际环境是否与清单一致（只读，不改动电脑） */
 export async function checkMachine(
   manifest: ResolvedManifest,
@@ -257,236 +349,42 @@ export async function checkMachine(
   existingState?: MachineState,
 ): Promise<CheckReport> {
   const state = existingState ?? (await scanMachine(sys));
-  const pkgPlan = planApply(manifest, state).packages;
+  const packages = planApply(manifest, state).packages;
 
   const [runtimes, tools] = await Promise.all([
     Promise.all(
       Object.entries(manifest.runtimes).map(async ([name, entry]): Promise<RuntimeCheckItem> => {
-        const defaultWanted = entry.versions[0]!;
-        const extraWanted = entry.versions.slice(1);
-        const miseEntries = state.miseInstalled ? lookupMiseEntries(state.miseTools, name).filter((e) => e.installed) : [];
-        const miseHasDefault = miseEntries.some((e) => versionMatches(defaultWanted, e));
-        const miseDefaultUnset = miseHasDefault && defaultFixFor(miseEntries, defaultWanted) !== undefined;
-        const missingExtraVersions = extraWanted.filter((w) => !miseEntries.some((e) => versionMatches(w, e)));
-
         const spec = RUNTIME_PROBES[name.toLowerCase()];
-        if (!spec) {
-          const allInMise = miseHasDefault && missingExtraVersions.length === 0;
-          return {
-            name,
-            wanted: entry.versions,
-            probed: false,
-            ok: allInMise,
-            displayName: name,
-            failure: allInMise ? undefined : "missing",
-            miseHasDefault,
-            miseDefaultUnset,
-            missingExtraVersions,
-            reason: allInMise ? undefined : "未安装清单要求的版本",
-            from: entry.from,
-          };
-        }
-
-        const probe = await probeCommand(sys, spec, RUNTIME_PROBE_TIMEOUT_MS);
-        if (probe.timedOut) {
-          return {
-            name,
-            wanted: entry.versions,
-            probed: true,
-            ok: false,
-            origin: probe.origin,
-            miseHasDefault,
-            miseDefaultUnset,
-            missingExtraVersions,
-            reason: timeoutReason(spec, RUNTIME_PROBE_TIMEOUT_MS),
-            displayName: name,
-            failure: "timeout",
-            from: entry.from,
-          };
-        }
-        if (!probe.found || !probe.version) {
-          return {
-            name,
-            wanted: entry.versions,
-            probed: true,
-            ok: false,
-            origin: probe.origin,
-            miseHasDefault,
-            miseDefaultUnset,
-            missingExtraVersions,
-            reason: `未找到命令 ${spec.command}`,
-            displayName: name,
-            failure: miseHasDefault ? "not-found" : "missing",
-            from: entry.from,
-          };
-        }
-
-        const actualVersion = probe.version;
-        const defaultOk = [actualVersion, ...probe.altVersions].some((v) => actualVersionMatches(defaultWanted, v));
-        if (!defaultOk) {
-          const originDesc = probe.origin
-            ? probe.origin.kind === "other"
-              ? `，来自 ${probe.origin.path}`
-              : `，来自 ${probe.origin.label}`
-            : "";
-          return {
-            name,
-            wanted: entry.versions,
-            probed: true,
-            ok: false,
-            actualVersion: probe.version,
-            origin: probe.origin,
-            miseHasDefault,
-            miseDefaultUnset,
-            missingExtraVersions,
-            reason: `实际版本为 ${probe.version}${originDesc}（清单要求 ${defaultWanted}）`,
-            displayName: name,
-            failure: "mismatch",
-            from: entry.from,
-          };
-        }
-
-        if (missingExtraVersions.length > 0) {
-          return {
-            name,
-            wanted: entry.versions,
-            probed: true,
-            ok: false,
-            actualVersion: probe.version,
-            origin: probe.origin,
-            miseHasDefault,
-            miseDefaultUnset,
-            missingExtraVersions,
-            reason: `默认版本一致（${probe.version}），但缺少并存版本：${missingExtraVersions.join(", ")}`,
-            displayName: name,
-            failure: "missing-extra",
-            from: entry.from,
-          };
-        }
-
-        return {
+        const { hasDefault, ...result } = await inspect(sys, state, {
           name,
           wanted: entry.versions,
-          probed: true,
-          ok: true,
-          actualVersion: probe.version,
-          origin: probe.origin,
-          miseHasDefault,
-          miseDefaultUnset,
-          missingExtraVersions: [],
-          displayName: name,
-          warning: notMiseWarning(probe.origin),
-          from: entry.from,
-        };
+          spec,
+          timeoutMs: RUNTIME_PROBE_TIMEOUT_MS,
+        });
+        return { ...result, name, displayName: name, wanted: entry.versions, miseHasDefault: hasDefault, from: entry.from };
       }),
     ),
-
     Promise.all(
       Object.entries(manifest.tools).map(async ([name, entry]): Promise<ToolCheckItem> => {
-        const miseEntries = state.miseInstalled ? lookupMiseEntries(state.miseTools, name).filter((e) => e.installed) : [];
-        const miseHasWanted = miseEntries.some((e) => versionMatches(entry.version, e));
-        const miseDefaultUnset = miseHasWanted && defaultFixFor(miseEntries, entry.version) !== undefined;
         const spec = TOOL_PROBES[name.toLowerCase()];
-
-        if (!spec) {
-          return {
-            name,
-            wanted: entry.version,
-            probed: false,
-            ok: miseHasWanted,
-            displayName: name,
-            failure: miseHasWanted ? undefined : "missing",
-            miseHasWanted,
-          miseDefaultUnset,
-            reason: miseHasWanted ? undefined : "未安装清单要求的版本",
-            from: entry.from,
-          };
-        }
-
-        const probe = await probeCommand(sys, spec, TOOL_PROBE_TIMEOUT_MS);
-        if (probe.timedOut) {
-          return {
-            name,
-            wanted: entry.version,
-            probed: true,
-            ok: false,
-            origin: probe.origin,
-            miseHasWanted,
-          miseDefaultUnset,
-            reason: timeoutReason(spec, TOOL_PROBE_TIMEOUT_MS),
-            displayName: spec.command,
-            failure: "timeout",
-            from: entry.from,
-          };
-        }
-        if (!probe.found || !probe.version) {
-          return {
-            name,
-            wanted: entry.version,
-            probed: true,
-            ok: false,
-            origin: probe.origin,
-            miseHasWanted,
-          miseDefaultUnset,
-            reason: `未找到命令 ${spec.command}`,
-            displayName: spec.command,
-            failure: miseHasWanted ? "not-found" : "missing",
-            from: entry.from,
-          };
-        }
-
-        const actualVersion = probe.version;
-        const ok = [actualVersion, ...probe.altVersions].some((v) => actualVersionMatches(entry.version, v));
-        if (!ok) {
-          const originDesc = probe.origin
-            ? probe.origin.kind === "other"
-              ? `，来自 ${probe.origin.path}`
-              : `，来自 ${probe.origin.label}`
-            : "";
-          return {
-            name,
-            wanted: entry.version,
-            probed: true,
-            ok: false,
-            actualVersion: probe.version,
-            origin: probe.origin,
-            miseHasWanted,
-          miseDefaultUnset,
-            reason: `实际版本为 ${probe.version}${originDesc}（清单要求 ${entry.version}）`,
-            displayName: spec.command,
-            failure: "mismatch",
-            from: entry.from,
-          };
-        }
-
-        return {
+        const { hasDefault, missingExtraVersions: _, ...result } = await inspect(sys, state, {
           name,
-          wanted: entry.version,
-          probed: true,
-          ok: true,
-          actualVersion: probe.version,
-          origin: probe.origin,
-          miseHasWanted,
-          miseDefaultUnset,
-          displayName: spec.command,
-          warning: notMiseWarning(probe.origin),
-          from: entry.from,
-        };
+          wanted: [entry.version],
+          spec,
+          timeoutMs: TOOL_PROBE_TIMEOUT_MS,
+        });
+        return { ...result, name, displayName: spec?.command ?? name, wanted: entry.version, miseHasWanted: hasDefault, from: entry.from };
       }),
     ),
   ]);
 
-  const packagesOk = pkgPlan.every((p) => p.status !== "install");
-  const runtimesOk = runtimes.every((r) => r.ok);
-  const toolsOk = tools.every((t) => t.ok);
-
   return {
-    ok: packagesOk && runtimesOk && toolsOk,
+    ok: packages.every((p) => p.status !== "install") && [...runtimes, ...tools].every((i) => i.ok),
     platform: state.platform,
     sources: manifest.sources,
     miseInstalled: state.miseInstalled,
     warnings: state.warnings,
-    packages: pkgPlan,
+    packages,
     runtimes,
     tools,
   };
@@ -587,8 +485,7 @@ export function formatCheckReport(report: CheckReport, options: FormatCheckOptio
     }
   }
 
-  // 没设为默认版本的，原因是「没设默认」而不是「终端没刷新」，交给下面「设为默认版本」那一步
-  const notFound = failed.filter((i) => i.failure === "not-found" && !i.miseDefaultUnset).map((i) => i.displayName);
+  const notFound = failed.filter((i) => i.failure === "not-found").map((i) => i.displayName);
   if (notFound.length > 0) {
     steps.push(`kitport 已装好 ${notFound.join("、")}，但当前终端找不到。请打开新终端再试；还不行就运行 kp apply ${ref}。`);
   }
@@ -656,6 +553,8 @@ export function formatCheckReport(report: CheckReport, options: FormatCheckOptio
           }
           case "not-found":
             return [i.displayName, "当前终端找不到"];
+          case "not-default":
+            return [i.displayName, `已装好 ${wanted}，但没设为默认版本`];
           case "timeout":
             return [i.displayName, `检查超时（${i.reason ?? ""}）`];
           default:

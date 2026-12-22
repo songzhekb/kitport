@@ -1,6 +1,6 @@
 # 现有功能对照（对照 new-user.md）
 
-> 更新：2026-12-22（M1 第 1～7 项第一部分，加上 `chore/m1-review-2` 的整体 review）。
+> 更新：2026-12-22（M1 第 1～7 项第一部分，加上 `chore/m1-review-2`、`chore/m1-review-3` 的整体 review）。
 > 用途：对照 [new-user.md](new-user.md) 的设计，逐节说明**现在实际做到了什么**、**还差什么**。设计本身以 new-user.md 为准，本文只记录实现状态。
 >
 > 图例：✅ 已实现　🟡 部分实现　⬜ 还没做　🔍 已实现但还没在真机上验证
@@ -29,7 +29,7 @@
 | 2 | 一屏一个问题，默认大写 | ✅ | 整个 `kp apply` 只问一次「将安装 N 项，继续？[Y/n]」 |
 | 3 | 不出现 mise、chezmoi、cask 等术语 | 🟡 | `kp check` 全程说「kitport 装的」，不出现 mise。`kp apply` 的依赖计划里还写着「运行环境管理工具 (mise)」，计划页写着 `[winget: Git.Git]` 这类来源 |
 | 4 | 失败可重来，从断点继续 | 🟡 | 一项失败不影响其他项；重新运行时重新扫描，已装好的自动跳过。**Ctrl+C 后不会记录进度、也不会询问「继续上次的安装？」**，靠重新扫描跳过 |
-| 5 | 先检查 GitHub 再动手 | ✅ | 要下载东西时先并行检查 github.com、api.github.com、objects.githubusercontent.com（macOS 加 ghcr.io），每个 5 秒，不通就在改动电脑前停止。本机已和清单一致时不联网 |
+| 5 | 先检查 GitHub 再动手 | ✅ | 要下载东西时先并行检查 github.com、api.github.com、release-assets.githubusercontent.com（macOS 加 ghcr.io），每个 5 秒，不通就在改动电脑前停止。本机已和清单一致时不联网 |
 | 6 | 不碰凭据，权限事先说明 | 🟡 | 不读取、不保存、不上传任何凭据；登录完全交给 `gh`。代理地址里的密码在所有输出里都换成 `***`。**还没有 2-2 那段「用途、权限、存在哪」的说明**（M2） |
 | 7 | 信息在需要的那一刻再给 | ✅ | 例：只有清单来自 GitHub 时才要求装 gh；只改 PATH 时不提示「打开新终端」以外的事 |
 

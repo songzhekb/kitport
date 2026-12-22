@@ -131,6 +131,17 @@ describe("扫描解析器", () => {
     expect([...parsed.casks]).toEqual(["zed", "obsidian"]);
   });
 
+  test("parseBrewInstalled 认得别名、旧名和第三方 tap 的 cask 全名", () => {
+    const { formulas, casks } = parseBrewInstalled(
+      JSON.stringify({
+        formulae: [{ name: "python@3.13", full_name: "python@3.13", aliases: ["python", "python3"], oldnames: ["py"] }],
+        casks: [{ token: "foo", full_token: "acme/tap/foo", old_tokens: ["foo-old"] }],
+      }),
+    );
+    expect([...formulas]).toEqual(["python@3.13", "python", "python3", "py"]);
+    expect([...casks]).toEqual(["foo", "acme/tap/foo", "foo-old"]);
+  });
+
   test("parseMiseList 解析运行环境与工具", () => {
     const json = JSON.stringify({
       node: [{ version: "22.11.0", requested_version: "22.11.0", installed: true, active: true }],

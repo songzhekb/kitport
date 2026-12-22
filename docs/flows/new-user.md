@@ -79,7 +79,7 @@ curl -fsSL https://kitport.kelvoid.com/install.sh | sh
 
 `kp init`、`kp sync`（以及团队场景的 `kp apply`）开始前都先做这一步，**在改动电脑之前**完成。
 
-- 检查对象：`github.com`、`api.github.com`、下载用的 `objects.githubusercontent.com`；macOS 需要装 Homebrew 时再加 `ghcr.io`。
+- 检查对象：`github.com`、`api.github.com`、下载用的 `release-assets.githubusercontent.com`；macOS 需要装 Homebrew 时再加 `ghcr.io`。
 - 方式：用 HTTPS 请求，每个地址最多等 5 秒，几个地址同时检查（ICMP ping 常被防火墙拦，不可靠）。
 - 全部正常：只显示一行 `✓ GitHub 连接正常`，不打断流程。
 - 有任何一个不通：

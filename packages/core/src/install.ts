@@ -4,10 +4,10 @@
 // - 命令行工具：mise use -g 安装并设为全局默认
 // - 一项失败不影响其他项；重新运行时会重新扫描，已经装好的自动跳过（中断后接着装）
 // 暂未做（要先在真机上实测 winget 的行为）：Windows 只授权一次、先并行下载再逐个安装。
-import { posix, win32 } from "node:path";
 import type { ApplyPlan } from "./apply.ts";
-import { failureReason, platformLabel, shortSource } from "./common.ts";
-import type { Platform, Sys } from "./sys.ts";
+import { backupStamp, failureReason, joinFor, platformLabel, shortSource, wingetInstallOk } from "./common.ts";
+import { proxyEnvFor } from "./network.ts";
+import type { Sys } from "./sys.ts";
 
 export type InstallStepKind = "package" | "runtime" | "tool";
 
@@ -52,15 +52,6 @@ const PACKAGE_TIMEOUT_MS = 20 * 60 * 1000;
 /** JDK 约 200MB，按慢速网络留足时间 */
 const MISE_TIMEOUT_MS = 30 * 60 * 1000;
 
-function joinFor(platform: Platform, ...parts: string[]): string {
-  return platform === "windows" ? win32.join(...parts) : posix.join(...parts);
-}
-
-function stamp(now: Date): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-}
-
 /** mise 全局配置文件位置（MISE_GLOBAL_CONFIG_FILE → MISE_CONFIG_DIR → XDG_CONFIG_HOME → ~/.config） */
 export function miseGlobalConfigPath(sys: Sys): string {
   const custom = sys.env("MISE_GLOBAL_CONFIG_FILE");
@@ -96,9 +87,9 @@ export async function executeInstallPlan(
 ): Promise<InstallResult> {
   const steps = listInstallSteps(plan);
   const results: InstallStepResult[] = [];
-  const proxyEnv = options.proxyUrl ? { HTTPS_PROXY: options.proxyUrl, https_proxy: options.proxyUrl } : undefined;
+  const proxyEnv = proxyEnvFor(options.proxyUrl);
   const width = String(steps.length).length;
-  const now = options.now ?? new Date();
+  const stamp = backupStamp(options.now);
   const backupDir = options.backupDir ?? joinFor(sys.platform, sys.homeDir, ".kitport", "backups");
   let miseConfigBackup: string | undefined;
   // mise 固定在主目录运行：项目目录的 .mise.toml 可能未被信任（mise 会拒绝执行），或固定了别的版本
@@ -124,7 +115,7 @@ export async function executeInstallPlan(
       miseConfigBackup = ""; // 原来没有全局配置，不需要备份
       return;
     }
-    const target = joinFor(sys.platform, backupDir, `mise-config-${stamp(now)}.toml`);
+    const target = joinFor(sys.platform, backupDir, `mise-config-${stamp}.toml`);
     await sys.writeFile(target, await sys.readFile(configPath));
     miseConfigBackup = target;
   };
@@ -158,7 +149,7 @@ export async function executeInstallPlan(
             : ["install", installer.name];
       // winget 不读 HTTPS_PROXY（用系统代理），传 proxyEnv 只对 brew 有效
       const res = await sys.exec(command, args, { env: proxyEnv, timeoutMs: PACKAGE_TIMEOUT_MS });
-      if (res.exitCode === 0) finish("done");
+      if (installer.kind === "winget" ? wingetInstallOk(res) : res.exitCode === 0) finish("done");
       else finish("failed", failureReason(res, PACKAGE_TIMEOUT_MS));
       continue;
     }
@@ -172,7 +163,12 @@ export async function executeInstallPlan(
       finish("failed", "找不到 mise（如果刚装好，请打开新终端后重新运行）");
       continue;
     }
-    await backupMiseConfig();
+    try {
+      await backupMiseConfig();
+    } catch (e) {
+      finish("failed", `备份运行环境的全局配置失败，没有改动：${e instanceof Error ? e.message : String(e)}`);
+      continue;
+    }
 
     if (step.kind === "runtime") {
       const rt = plan.runtimes.find((r) => r.name === step.name)!;
