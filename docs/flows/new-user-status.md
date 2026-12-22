@@ -42,7 +42,7 @@
 | ① 安装 kp（`irm … \| iex`、`curl … \| sh`） | 🟡🔍 | 脚本和 `kp update` 已写好并用本地模拟的发布文件实测（见 [install.md](../install.md)）：装到 `~/.kitport`，下载官方签名的 Bun 和 kp.js 并校验 SHA256，加进用户 PATH，Windows 上当前终端立即可用。已发布 v0.0.1，线上命令在另一台 Windows 上实测通过。结束页显示 `kp init` / `kp sync`（0.1.0） |
 | 2-0 检查 GitHub | ✅ | 见设计规矩 5。另外：读取环境变量 `HTTPS_PROXY` / `ALL_PROXY` 和 Windows 系统代理（注册表），PAC 只提示；socks 代理不支持时给出一行说明 |
 | 2-1 开场说明 | ✅ | 一行：做什么、不读取什么。商店软件的名称会发给微软，只写在 README 里 |
-| 2-2 登录 GitHub | 🟡🔍 | 新电脑运行 `kp apply github:…` 时：确认后用 winget / brew 装好 gh，刷新 PATH，直接在当前终端运行 `gh auth login`（先说明用途，以及 kitport 不读取密码和令牌），登录后接着读清单。不能交互或登录没完成时，说明怎么手动登录。`kp init` 在保存前登录，确认页说明 gh 的权限范围 |
+| 2-2 登录 GitHub | 🟡🔍 | 新电脑运行 `kp apply github:…` 时：确认后用 winget / brew 装好 gh，刷新 PATH，直接在当前终端运行 `gh auth login`（先说明用途，以及 kitport 不读取密码和令牌），登录后接着读清单。不能交互或登录没完成时，说明怎么手动登录。`kp init` 在保存前登录；登录前说明 gh 的权限范围，已登录的不再提示 |
 | 2-3 扫描 | 🟡 | 扫描**只用于和清单对比**：Windows 读 `winget export`，macOS 读 `brew info --json`，运行环境和工具读 `mise ls --json`。扫描失败时在计划页顶部警告，不会当成「都没装」。`kp init --dry-run` 合并 `winget export` 和微软商店软件，去重并按 `catalog/filters.yaml` 隐藏系统组件；`kp apply` / `kp check` 认得出清单里写的商店 ID。注册表补充没有安装来源的软件 ⬜ |
 | 2-4 选择软件 | 🟡 | 按分类勾选、搜索、全选；公司统一安装的、随系统带来的默认隐藏，按 `h` 显示后可以勾选。分类数据在 `catalog/apps.yaml` |
 | 2-5 运行环境 | ✅ | 记录正在用的版本和 npm 全局工具，默认全选。`kp check` 能识别本机版本的来源：nvm、fnm、Volta、nodenv、pyenv、conda、rbenv、RVM、jEnv、SDKMAN、goenv、asdf、Homebrew、Microsoft Store、单独安装 |

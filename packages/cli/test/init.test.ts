@@ -35,8 +35,8 @@ describe("kp init", () => {
     const sys = simulatedMachine("nvm", 0);
     const { code, text } = await init(sys, ["", "", ""]);
     expect(code).toBe(0);
-    expect(text).toContain("将保存到 GitHub：alice/my-kit（私有仓库，新建）\n软件：1 项\n运行环境：node 20.11.0");
-    expect(text).toContain("✓ 清单已保存：https://github.com/alice/my-kit");
+    expect(text).toContain("保存到 alice/my-kit（私有仓库，新建）\n软件 1 项，运行环境 1 项");
+    expect(text).toContain("✓ 已保存：https://github.com/alice/my-kit");
     // 先选好，再说登录
     expect(text.indexOf("开始？")).toBeLessThan(text.indexOf("登录 GitHub"));
     expect(await savedKit(sys)).toContain('winget: "9P1WXPKB68KX"');
@@ -79,7 +79,7 @@ describe("kp init", () => {
     const { code, text } = await init(sys, ["", "a b", "kit2", ""]);
     expect(code).toBe(0);
     expect(text).toContain("alice/my-kit 已经存在，而且不是 kitport 的仓库。");
-    expect(text).toContain("✓ 清单已保存：https://github.com/alice/kit2");
+    expect(text).toContain("✓ 已保存：https://github.com/alice/kit2");
   });
 
   test("一开始就取消、勾选时取消、什么都不选：不留草稿，不登录", async () => {
@@ -129,10 +129,10 @@ describe("kp init", () => {
     const sys = simulatedMachine("new", 0, repos);
     const { code, text } = await init(sys, ["", "", "s", ""]);
     expect(code).toBe(0);
-    expect(text).toContain("将保存到 GitHub：alice/my-kit（私有仓库，已有）");
+    expect(text).toContain("保存到 alice/my-kit（私有仓库，已有）");
     expect(text).toContain("浏览器里登录着 alice 时，用无痕窗口打开：\nhttps://github.com/login/device\n");
     expect(text).toContain("✓ 已换成 bob");
-    expect(text).toContain("✓ 清单已保存：https://github.com/bob/my-kit");
+    expect(text).toContain("✓ 已保存：https://github.com/bob/my-kit");
     expect(repos.get("alice/my-kit")!.file).toBe("schema_version: 1\n");
 
     const back = await init(sys, ["", "s", "1", "n"]);

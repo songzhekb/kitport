@@ -430,7 +430,7 @@ async function ensureGitHubLogin(
     io.err(`还没有登录 GitHub。${manual}`);
     return false;
   }
-  io.out("登录 GitHub：在浏览器里输入验证码。kitport 不读取密码和令牌。");
+  io.out("登录 GitHub：在浏览器里输入验证码。kitport 不读取密码和令牌。\ngh 能访问你所有的私有仓库，kitport 只用存清单的那一个。");
   await runGhLogin(sys, proxyUrl);
   if (await isGhLoggedIn(sys, proxyUrl)) {
     await addInstalled(sys, [{ kind: "login" }]);
@@ -828,15 +828,10 @@ async function chooseKit(scan: AppScan, env: RuntimeScan, screen: Screen): Promi
   return versions && formatManifest(composeManifest(apps, versions.runtimes, versions.tools));
 }
 
-/** 清单里有什么，每类一行 */
-function describeKit({ packages, runtimes, tools }: Manifest): string[] {
-  const list = (record: Record<string, string | string[]>) =>
-    Object.entries(record).map(([name, v]) => `${name.replace(/^[^:]+:/, "")} ${[v].flat().join("、")}`).join("、");
-  return [
-    `软件：${Object.keys(packages).length} 项`,
-    ...(Object.keys(runtimes).length > 0 ? [`运行环境：${list(runtimes)}`] : []),
-    ...(Object.keys(tools).length > 0 ? [`命令行工具：${list(tools)}`] : []),
-  ];
+/** 清单里各类有几项；具体内容勾选时已经看过，不再列出 */
+function describeKit({ packages, runtimes, tools }: Manifest): string {
+  const counts = [["软件", packages], ["运行环境", runtimes], ["命令行工具", tools]] as const;
+  return counts.flatMap(([label, items]) => (Object.keys(items).length > 0 ? [`${label} ${Object.keys(items).length} 项`] : [])).join("，");
 }
 
 /** 找一个能用的仓库名：被占用或公开时让用户换一个。取消或出错时返回 undefined */
@@ -874,13 +869,12 @@ async function chooseTarget(text: string, kit: Manifest, later: string, proxyUrl
     const replaces = target.file !== undefined && target.file.text !== text;
     io.out(
       [
-        `将保存到 GitHub：${target.fullName}（私有仓库，${target.exists ? "已有" : "新建"}）`,
-        ...(first ? describeKit(kit) : []),
-        ...(first ? ["gh 能访问你所有的私有仓库，kitport 只用这一个。"] : []),
+        `保存到 ${target.fullName}（私有仓库，${target.exists ? "已有" : "新建"}）`,
+        ...(first ? [describeKit(kit)] : []),
         ...(replaces ? ["⚠ 会替换仓库里的旧清单，可在 GitHub 历史记录里找回。"] : []),
       ].join("\n"),
     );
-    const answer = await confirmOrSwitch(replaces ? "替换？[y/N，s 换账号] " : "保存？[Y/n，s 换账号] ", io, !replaces);
+    const answer = await confirmOrSwitch(replaces ? "y 替换，s 换账号，回车取消：" : "回车保存，n 取消，s 换账号：", io, !replaces);
     if (answer === "yes") return target;
     if (answer === "no") {
       io.out(`没有保存。${later}`);
@@ -910,8 +904,8 @@ async function handleInit(args: string[], sys: Sys, io: CliIO): Promise<number> 
   let text = await readInitDraft(sys);
   let kit = text === undefined ? undefined : parseManifest(text, "清单").manifest;
   if (kit) {
-    io.out(`上次的清单还没保存（软件 ${Object.keys(kit.packages).length} 项）。`);
-    if (!(await confirm("接着保存？[Y/n，n 重新选择] ", io))) kit = undefined;
+    io.out(`上次的清单还没保存（${describeKit(kit)}）。`);
+    if (!(await confirm("回车接着保存，n 重新选择：", io))) kit = undefined;
   }
   if (!kit) {
     io.out("把本机软件和开发环境保存到你的 GitHub 私有仓库，不读取密码和密钥等信息。");
@@ -960,7 +954,7 @@ async function handleInit(args: string[], sys: Sys, io: CliIO): Promise<number> 
   }
   await saveInitDraft(sys, undefined);
   await saveLastManifest(sys, `github:${target.fullName}`);
-  io.out(`✓ 清单已保存：https://github.com/${target.fullName}\n在其他电脑上装好 kitport，运行 kp sync`);
+  io.out(`✓ 已保存：https://github.com/${target.fullName}\n其他电脑装好 kitport 后，运行 kp sync`);
   return 0;
 }
 
@@ -973,7 +967,7 @@ async function pickKitRepo(repos: KitRepo[], canSwitch: boolean, sys: Sys, io: C
     const only = repos[0]!;
     if (!canSwitch) return only;
     // 第一次用这一份：电脑上原来登录的可能是别的账号
-    const answer = await confirmOrSwitch(`用 ${only.fullName} 这份清单？[Y/n，s 换账号] `, io, true);
+    const answer = await confirmOrSwitch(`用 ${only.fullName} 这份清单？回车确认，n 取消，s 换账号：`, io, true);
     if (answer === "no") io.out(CANCELLED);
     return answer === "yes" ? only : answer === "switch" ? "switch" : undefined;
   }
