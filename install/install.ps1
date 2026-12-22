@@ -1,4 +1,4 @@
-# kitport 安装脚本（Windows）：irm kitport.kelvoid.com/install.ps1 | iex
+﻿# kitport 安装脚本（Windows）：irm kitport.kelvoid.com/install.ps1 | iex
 # 这是源文件。发布的 dist/install.ps1 由 scripts/build-installer.ts 生成：去掉注释，
 # 把单引号里的中文转成 Base64（irm 可能按错误的编码解码中文），保证文件只含 ASCII。
 # 中文只能写在单引号字符串里，需要插值时用 -f。
@@ -143,12 +143,11 @@
         $writable = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(($envKey -replace '^HKCU:\\', ''), $true)
         $writable.SetValue('Path', $new, $kind)
         $writable.Dispose()
-        # 通知已打开的程序环境变量变了（新开的终端才能看到）
-        if (-not ('Kitport.Native' -as [type])) {
-          Add-Type -Namespace Kitport -Name Native -MemberDefinition '[DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);'
+        # 通知已打开的程序环境变量变了（新开的终端才能看到）。
+        # 不用 Add-Type（会调用 csc.exe 生成临时未签名 DLL，公司电脑可能拦截）；删除一个不存在的变量即可广播 WM_SETTINGCHANGE
+        if ($envKey -eq 'HKCU:\Environment') {
+          try { [Environment]::SetEnvironmentVariable('KITPORT_SETTINGCHANGE', $null, 'User') } catch {}
         }
-        $r = [UIntPtr]::Zero
-        [void][Kitport.Native]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$r)
         $pathNote = ('已加入用户 PATH（原设置备份在 {0}）' -f $backup)
       }
       # 当前终端也能直接用（irm | iex 在当前会话里运行）

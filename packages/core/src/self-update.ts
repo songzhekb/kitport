@@ -2,6 +2,7 @@
 // 只替换 kp.js；新版本要换 Bun 运行时时不在运行中替换（Windows 上正在运行的 bun.exe 不能覆盖），提示重新运行安装命令。
 import { createHash } from "node:crypto";
 import { posix, win32 } from "node:path";
+import { maskProxyCredentials } from "./network.ts";
 import type { Platform, Sys } from "./sys.ts";
 
 export const DEFAULT_DOWNLOAD_BASE = "https://github.com/songzhekb/kitport/releases/latest/download";
@@ -142,6 +143,6 @@ export function formatSelfUpdateResult(result: SelfUpdateResult, platform: Platf
     case "updated":
       return `✓ 已升级：${result.from} → ${result.to}`;
     case "error":
-      return `✗ 升级失败：${result.message}\n现在的 kp 没有被改动，可以稍后重试。`;
+      return `✗ 升级失败：${maskProxyCredentials(result.message)}\n现在的 kp 没有被改动，可以稍后重试。`;
   }
 }
