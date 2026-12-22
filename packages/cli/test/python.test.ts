@@ -75,7 +75,7 @@ describe("Windows 自带的假 python", () => {
     expect(prompts).toHaveLength(1);
     expect(out).toContain("会修改用户 PATH");
     expect(sys.userEnvWrites.at(-1)!.value).toBe(`%NVM_HOME%;C:\\bin;${SHIMS};${RAW_APPS}`);
-    expect(out).toContain("✓ 完成\n打开新终端就能用。");
+    expect(out).toContain("✓ 完成，打开新终端就能用。");
     expect(out).not.toContain("kp check");
     // 改了两次 PATH：两份备份都在，最早的那份是原始内容
     const backups = [...sys.files.keys()].filter((k) => k.includes("user-path-")).sort((a, b) => a.length - b.length);

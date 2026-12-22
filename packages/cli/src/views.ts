@@ -1,4 +1,5 @@
 // 各命令共用的画面：勾选列表、逐项进度、等待提示。
+// 每页最多空一行，只用来隔开列表和它下面的结论、说明或提问。
 import { accent, bold, fitLine, gray, green, padTo, red, windowAround, wrapText, yellow, type Screen } from "./screen.ts";
 
 export interface Note {
@@ -35,13 +36,11 @@ export interface PickListOptions<T extends PickRow> {
   enter: string;
   /** 根据当前勾选显示的说明 */
   notes?: () => Note[];
-  /** 一个键直接改成某种勾选，如 s 只装开发工具 */
-  shortcut?: { key: string; label: string; pick: (row: T) => boolean };
 }
 
 /** 勾选列表。onKey 返回 next（已勾选至少一项）或 cancel；其他按键在里面处理，由调用方重画 */
 export function createPickList<T extends PickRow>(screen: Screen, options: PickListOptions<T>) {
-  const { rows, picked, shortcut } = options;
+  const { rows, picked } = options;
   const width = columnWidth(rows.map((r) => r.name));
   let cursor = 0;
   let hint = "";
@@ -50,7 +49,7 @@ export function createPickList<T extends PickRow>(screen: Screen, options: PickL
       const body: string[] = [];
       let focus = 0;
       for (const [i, row] of rows.entries()) {
-        if (row.group !== rows[i - 1]?.group) body.push(...(i > 0 ? [""] : []), `  ${gray(row.group)}`);
+        if (row.group !== rows[i - 1]?.group) body.push(`  ${gray(row.group)}`);
         if (i === cursor) focus = body.length;
         const name = padTo(row.name, width);
         const detail = row.detail ?? "";
@@ -59,11 +58,11 @@ export function createPickList<T extends PickRow>(screen: Screen, options: PickL
         body.push(`${i === cursor ? accent("❯") : " "} ${text}`);
       }
       const notes = noteLines(options.notes?.() ?? [], screen.columns());
-      const keys = ["↑↓ 移动", "空格 勾选", ...(shortcut ? [`${shortcut.key} ${shortcut.label}`] : []), `回车 ${options.enter}`, "Esc 取消"];
-      const header = ["", `  ${bold(options.title)}`, ...(options.subtitle ? [`  ${gray(options.subtitle)}`] : []), ""];
+      const keys = ["↑↓ 移动", "空格 勾选", `回车 ${options.enter}`, "q 取消"];
+      const header = [`  ${bold(options.title)}${options.subtitle ? `   ${gray(options.subtitle)}` : ""}`];
       const footer = [
-        ...(notes.length > 0 ? ["", ...notes] : []),
         "",
+        ...notes,
         `  ${hint ? yellow(hint) : `已选 ${picked.size} 项`}`,
         `  ${gray(keys.join("   "))}`,
       ];
@@ -72,14 +71,12 @@ export function createPickList<T extends PickRow>(screen: Screen, options: PickL
     onKey(key: string): "next" | "cancel" | undefined {
       hint = "";
       const row = rows[cursor]!;
-      if (key === "escape" || key === "ctrl-c" || key === "close") return "cancel";
+      // Esc 也能取消，只是不提示
+      if (key.toLowerCase() === "q" || key === "escape" || key === "ctrl-c" || key === "close") return "cancel";
       if (key === "up") cursor = (cursor + rows.length - 1) % rows.length;
       else if (key === "down") cursor = (cursor + 1) % rows.length;
       else if (key === "space") picked.has(row) ? picked.delete(row) : picked.add(row);
-      else if (shortcut && key.toLowerCase() === shortcut.key) {
-        picked.clear();
-        for (const r of rows.filter(shortcut.pick)) picked.add(r);
-      } else if (key === "enter") {
+      else if (key === "enter") {
         if (picked.size > 0) return "next";
         hint = "还没有勾选，按空格勾选";
       }
@@ -91,7 +88,6 @@ export function createPickList<T extends PickRow>(screen: Screen, options: PickL
 export const columnWidth = (texts: string[]) => Math.max(0, ...texts.map((t) => Bun.stringWidth(t))) + 3;
 
 const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
-const MAX_BAR_WIDTH = 28;
 const TICK_MS = 80;
 const spinnerAt = (frame: number) => accent(SPINNER[frame % SPINNER.length]!);
 
@@ -108,10 +104,9 @@ export interface ProgressRow {
 export interface ProgressView {
   /** 开始第几项；text 是正在做什么 */
   begin(index: number, text: string): void;
-  /** fraction：这一项完成的比例（只在有真实数据时传） */
-  update(index: number, text: string, fraction?: number): void;
+  update(index: number, text: string): void;
   end(index: number, failed: boolean): void;
-  /** 进度条下面的一行说明；undefined 表示去掉 */
+  /** 列表下面的一行说明；undefined 表示去掉 */
   note(note: Note | undefined): void;
   /** 擦掉画面，把终端让给别的程序 */
   pause(): void;
@@ -122,11 +117,10 @@ export interface ProgressView {
 
 /** 每项一行，原地更新 */
 export function createProgressView(list: ProgressRow[], screen: Screen, options: { showTime?: boolean } = {}): ProgressView {
-  type State = { status: "waiting" | "active" | "done" | "failed"; text: string; fraction: number; startedAt: number; seconds: number };
-  const states = list.map((): State => ({ status: "waiting", text: "", fraction: 0, startedAt: 0, seconds: 0 }));
+  type State = { status: "waiting" | "active" | "done" | "failed"; text: string; startedAt: number; seconds: number };
+  const states = list.map((): State => ({ status: "waiting", text: "", startedAt: 0, seconds: 0 }));
   const nameCol = columnWidth(list.map((r) => r.name));
   let frame = 0;
-  let bar = 0;
   let note: Note | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
 
@@ -148,23 +142,16 @@ export function createProgressView(list: ProgressRow[], screen: Screen, options:
           return `  ${gray(`· ${name}`)}${detail}${final ? gray("没有执行") : ""}`;
       }
     });
-    if (final) return screen.draw(["", ...lines, ""]);
-    const finished = states.filter((s) => s.status === "done" || s.status === "failed").length;
-    const partial = states.reduce((n, s) => n + (s.status === "active" ? s.fraction : 0), 0);
-    // 进度条平滑地移到新位置；bar 是 0～1 的比例，只增不减
-    const target = Math.max(bar, (finished + partial) / list.length);
-    bar = target - bar < 0.02 ? target : bar + (target - bar) * 0.3;
-    // █ 在部分终端里占两格，按两格留位置
-    const width = Math.max(4, Math.min(MAX_BAR_WIDTH, Math.floor((screen.columns() - 14) / 2)));
-    const filled = Math.round(bar * width);
+    // 结论接在后面，空一行隔开
+    if (final) return screen.draw([...lines, ""]);
     const active = states.findIndex((s) => s.status === "active");
     const focus = active >= 0 ? active : Math.max(0, states.findIndex((s) => s.status === "waiting"));
-    const footer = [
-      "",
-      `  ${accent("█".repeat(filled))}${gray("░".repeat(width - filled))}  ${finished}/${list.length}`,
-      ...(note ? noteLines([note], screen.columns()) : []),
-    ];
-    screen.draw(fitPage([""], lines, focus, footer, screen.rows()));
+    const notes = note ? ["", ...noteLines([note], screen.columns())] : [];
+    // 每一行已经写明状态；只有放不下、要滚动时才需要另外说明完成了几项
+    const finished = states.filter((s) => s.status === "done" || s.status === "failed").length;
+    const scrolls = lines.length + notes.length > screen.rows() - 1;
+    const footer = [...(scrolls ? ["", `  ${gray(`已完成 ${finished}/${list.length}`)}`] : []), ...notes];
+    screen.draw(fitPage([], lines, focus, footer, screen.rows()));
   };
   const stop = () => {
     clearInterval(timer);
@@ -183,9 +170,9 @@ export function createProgressView(list: ProgressRow[], screen: Screen, options:
       Object.assign(states[index]!, { status: "active", text, startedAt: Date.now() });
       start();
     },
-    update(index, text, fraction) {
+    update(index, text) {
       // 下载时数据来得很密，等下一次定时重画就行
-      Object.assign(states[index]!, { text }, fraction === undefined ? {} : { fraction });
+      states[index]!.text = text;
     },
     end(index, failed) {
       const s = states[index]!;

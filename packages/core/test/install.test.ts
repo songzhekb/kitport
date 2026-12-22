@@ -170,7 +170,7 @@ test("formatInstallSummary：有失败时先说哪些没装好；有的没生效
     ].join("\n"),
   );
   const done = { results: [step("a"), step("b")] };
-  expect(formatInstallSummary(done, { working: ["a"], confirmed: true })).toBe("✓ 完成\n打开新终端，就能用 a。");
+  expect(formatInstallSummary(done, { working: ["a"], confirmed: true })).toBe("✓ 完成，打开新终端，就能用 a。");
   expect(formatInstallSummary(done, { working: [], confirmed: true })).toBe("✓ 完成");
   // 只改了 PATH、没有安装内容时，说明什么能用了
   expect(formatInstallSummary({ results: [] }, { usable: ["a 1.0.0"], confirmed: true })).toBe("✓ 完成，可以使用：a 1.0.0\n打开新终端就能用。");

@@ -24,18 +24,18 @@ export async function pickReset(choices: ResetChoice[], screen: Screen): Promise
     if (chosen.some((c) => c.items.some(isPathItem) && !c.items.every(isPathItem))) notes.push({ text: "同时恢复用户 PATH" });
     const orphans = choices.filter((c) => byMise(c) && !chosen.includes(c)).map((c) => c.name);
     if (chosen.some(isMise) && orphans.length > 0) notes.push({ text: `删除 mise 后，它装的 ${orphans.join("、")} 也不能用了`, warn: true });
-    const header = ["", `  ${bold(`将删除 ${chosen.length} 项，不能撤销`)}`, ""];
+    const header = [`  ${bold(`将删除 ${chosen.length} 项，不能撤销`)}`];
     const footer = [
-      ...(notes.length > 0 ? ["", ...noteLines(notes, screen.columns())] : []),
       "",
+      ...noteLines(notes, screen.columns()),
       ...(hint ? [`  ${yellow(hint)}`] : []),
-      `  输入 yes 确认，Esc 返回：${typed}${gray("▏")}`,
+      `  输入 yes 删除，no 返回：${typed}${gray("▏")}`,
     ];
     const height = Math.max(1, screen.rows() - header.length - footer.length - 1);
     // 确认页不能滚动，放不下时说明还有几项没显示
     const width = columnWidth(choices.map((c) => c.name));
     const lines = chosen.map((c) => `  ${red("-")} ${padTo(c.name, width)}${gray(c.detail ?? "")}`);
-    const shown = lines.length > height ? [...lines.slice(0, height - 1), `  ${gray(`…共 ${lines.length} 项，Esc 返回查看全部`)}`] : lines;
+    const shown = lines.length > height ? [...lines.slice(0, height - 1), `  ${gray(`…共 ${lines.length} 项，返回可查看全部`)}`] : lines;
     screen.draw([...header, ...shown, ...footer].slice(-Math.max(1, screen.rows() - 1)));
   };
 
@@ -52,7 +52,8 @@ export async function pickReset(choices: ResetChoice[], screen: Screen): Promise
     else if (key === "escape") confirming = false;
     else if (key === "enter") {
       if (typed.toLowerCase() === "yes") return true;
-      hint = "请输入完整的 yes";
+      if (["no", "n"].includes(typed.toLowerCase())) confirming = false;
+      else hint = "请输入 yes 或 no";
       typed = "";
     } else if (key === "backspace") typed = typed.slice(0, -1);
     else if (/^[a-z]$/i.test(key) && typed.length < 10) typed += key;
@@ -74,7 +75,7 @@ export interface ResetProgressView {
   finish: () => void;
 }
 
-/** 卸载命令不报告百分比，总进度只按完成的项数算。一行可能包含几步（如 mise 和 PATH），全部做完才算完成 */
+/** 一行可能包含几步（如 mise 和 PATH），全部做完才算完成 */
 export function showResetProgress(choices: ResetChoice[], screen: Screen): ResetProgressView {
   const view = createProgressView(choices, screen, { showTime: true });
   const steps = choices.map((c) => ({ left: new Set(c.items), started: false, failed: false }));

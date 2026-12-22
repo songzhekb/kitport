@@ -22,10 +22,8 @@ export function checkLines(details: CheckDetails, columns: number): string[] {
         ? [`  ${bold("怎么修")}`, ...details.fixes.map((t, i) => `  ${gray(`${i + 1}.`)} ${paintLine(t)}`)]
         : [];
   return [
-    "",
     `  ${gray(`清单  ${details.source}`)}`,
     ...details.warnings.map((w) => `  ${yellow("!")} ${w}`),
-    "",
     ...table,
     ...(details.okText ? [`  ${green("✓")} ${details.okText}`] : []),
     ...(details.emptyText ? [`  ${details.emptyText}`] : []),

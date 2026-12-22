@@ -24,6 +24,36 @@ describe("bun run demo 的模拟电脑", () => {
     }
   });
 
+  test("开发工具和软件都装好并确认过时，不再要求运行 kp check；有软件没装好时仍然提示", async () => {
+    const [done] = await run("new", "apply --yes");
+    expect(done!.out).toContain("打开新终端就能用。");
+    expect(done!.out).not.toContain("kp check");
+    const [nvm] = await run("nvm", "apply --yes");
+    expect(nvm!.out).toContain("打开新终端，就能用 python、pnpm、zed、jq。");
+    const [fail] = await run("fail", "apply --yes");
+    expect(fail!.out).toContain("kp check");
+  });
+
+  test("安装途中被中断：已经装好的有记录，kp reset 能删掉", async () => {
+    const sys = simulatedMachine("new", 0);
+    const exec = sys.exec;
+    // 装到 python 时停住，相当于在这里按 Ctrl+C
+    const reached = new Promise<void>((stop) => {
+      sys.exec = (command, args = [], options) => {
+        if (args[0] !== "install" || !args.some((a) => a.startsWith("python@"))) return exec(command, args, options);
+        stop();
+        return new Promise(() => {});
+      };
+    });
+    const io = { out: () => {}, err: () => {}, isInteractive: () => false };
+    void runCli(["apply", "--yes"], sys, io);
+    await reached;
+    const { installed } = JSON.parse(await sys.readFile("C:\\Users\\demo\\.kitport\\state.json"));
+    expect(installed).toContainEqual({ kind: "mise" });
+    expect(installed).toContainEqual({ kind: "runtime", name: "node", version: "22.11.0" });
+    expect(installed.some((r: { name?: string }) => r.name === "python")).toBe(false);
+  });
+
   test("清空后回到没装过的样子，可以重新安装", async () => {
     const results = await run("new", "apply --yes", "reset --yes", "check demo.kit.yaml", "apply --yes", "check");
     expect(codes(results)).toEqual([0, 0, 1, 0, 0]);

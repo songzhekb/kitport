@@ -9,6 +9,7 @@ import type { ApplyPlan } from "./apply.ts";
 import { backupStamp, failureReason, joinFor, platformLabel, shortSource, wingetInstall, wingetInstallOk } from "./common.ts";
 import { proxyEnvFor } from "./network.ts";
 import { createProgressParser, InstallProgress, type ProgressSink } from "./progress.ts";
+import type { MachineState } from "./scan.ts";
 import type { InstalledRecord } from "./state.ts";
 import type { Sys } from "./sys.ts";
 
@@ -50,6 +51,8 @@ export interface ExecuteInstallOptions {
   now?: Date;
   /** 前面准备依赖时 mise 没装成功：运行环境和工具直接记为失败，原因用这句话 */
   miseUnavailable?: string;
+  /** 每一项结束后调用（包括失败的），等它完成才开始下一项 */
+  onStepDone?: (result: InstallStepResult) => Promise<void>;
 }
 
 const PACKAGE_TIMEOUT_MS = 20 * 60 * 1000;
@@ -130,7 +133,7 @@ export async function executeInstallPlan(
     miseConfigBackup ??= (await backupMiseConfig(sys, backupDir, stamp)) ?? "";
   };
 
-  for (const step of steps) {
+  const runStep = async (step: InstallStep): Promise<void> => {
     const onWindows = step.kind === "package" && plan.platform === "windows";
     progress.begin(
       stepLabel(step),
@@ -149,7 +152,7 @@ export async function executeInstallPlan(
       const command = installer.kind === "winget" ? "winget" : "brew";
       if (!(await has(command))) {
         finish("failed", `找不到 ${command}`);
-        continue;
+        return;
       }
       // winget 不读 HTTPS_PROXY（用系统代理），传 proxyEnv 只对 brew 有效
       const execOptions = { env: proxyEnv, timeoutMs: PACKAGE_TIMEOUT_MS, onOutput };
@@ -159,23 +162,23 @@ export async function executeInstallPlan(
           : await sys.exec("brew", installer.kind === "cask" ? ["install", "--cask", installer.name] : ["install", installer.name], execOptions);
       if (installer.kind === "winget" ? wingetInstallOk(res) : res.exitCode === 0) finish("done", undefined, res.exitCode === 0);
       else finish("failed", failureReason(res, PACKAGE_TIMEOUT_MS));
-      continue;
+      return;
     }
 
     // 运行环境、命令行工具都交给 mise
     if (options.miseUnavailable) {
       finish("failed", options.miseUnavailable);
-      continue;
+      return;
     }
     if (!(await has("mise"))) {
       finish("failed", "找不到 mise（如果刚装好，请打开新终端后重新运行）");
-      continue;
+      return;
     }
     try {
       await backupConfigOnce();
     } catch (e) {
       finish("failed", `备份运行环境的全局配置失败，没有改动：${e instanceof Error ? e.message : String(e)}`);
-      continue;
+      return;
     }
 
     if (step.kind === "runtime") {
@@ -184,19 +187,25 @@ export async function executeInstallPlan(
       const install = await sys.exec("mise", ["install", ...specs], { ...miseOpts, onOutput });
       if (install.exitCode !== 0) {
         finish("failed", failureReason(install, MISE_TIMEOUT_MS));
-        continue;
+        return;
       }
       // 第一个版本是默认版本：写进 mise 全局配置
       const use = await sys.exec("mise", ["use", "--global", specs[0]!], miseOpts);
       if (use.exitCode === 0) finish("done");
       else finish("failed", `已安装，但设为默认版本失败：${failureReason(use, MISE_TIMEOUT_MS)}`);
-      continue;
+      return;
     }
 
     const tool = plan.tools.find((t) => t.name === step.name)!;
     const res = await sys.exec("mise", ["use", "--global", `${tool.name}@${tool.wanted}`], { ...miseOpts, onOutput });
     if (res.exitCode === 0) finish("done");
     else finish("failed", failureReason(res, MISE_TIMEOUT_MS));
+  };
+
+  for (const step of steps) {
+    await runStep(step);
+    // 装好一项就告诉调用方：中途按 Ctrl+C 时，前面的已经记录下来
+    await options.onStepDone?.(results.at(-1)!);
   }
 
   const alreadyInstalled =
@@ -214,7 +223,7 @@ export async function executeInstallPlan(
 }
 
 /** 这次真正装上的内容，记下来供 kp reset 使用；只切换默认版本的不算 */
-export function installedRecords(plan: ApplyPlan, result: InstallResult): InstalledRecord[] {
+export function installedRecords(plan: ApplyPlan, result: Pick<InstallResult, "results">): InstalledRecord[] {
   return result.results.flatMap(({ step, status, fresh }): InstalledRecord[] => {
     if (status !== "done" || !fresh) return [];
     if (step.kind === "runtime") {
@@ -229,6 +238,18 @@ export function installedRecords(plan: ApplyPlan, result: InstallResult): Instal
   });
 }
 
+/** 把这次装好的软件加进扫描结果；不重新扫描，winget export 要好几秒 */
+export function withInstalledPackages(state: MachineState, plan: ApplyPlan, result: InstallResult): MachineState {
+  const next = { ...state, wingetIds: new Set(state.wingetIds), brewFormulas: new Set(state.brewFormulas), brewCasks: new Set(state.brewCasks) };
+  const lists = { winget: next.wingetIds, brew: next.brewFormulas, cask: next.brewCasks };
+  for (const { step, status } of result.results) {
+    if (step.kind !== "package" || status !== "done") continue;
+    const installer = plan.packages.find((p) => p.id === step.name)!.installer!;
+    lists[installer.kind].add(installer.name.toLowerCase());
+  }
+  return next;
+}
+
 export interface SummaryOptions {
   /** 实际运行过、确认能用的项目；只在这次没有安装内容（只改了 PATH）时列出 */
   usable?: string[];
@@ -240,8 +261,6 @@ export interface SummaryOptions {
   confirmed?: boolean;
   /** 这次改动前的备份所在的文件夹；没有备份时不写 */
   backupDir?: string;
-  /** 终端画面：「下一步」前空一行 */
-  spaced?: boolean;
 }
 
 /** 安装完成页：结论 → 要用户留意的 → 下一步。装了什么在前面的清单和进度里已经有，不重复 */
@@ -267,9 +286,14 @@ export function formatInstallSummary(result: Pick<InstallResult, "results">, opt
     const { working } = options;
     // 有的没有生效时只写真正能用的，不笼统地说「就能用」
     const open = working === undefined ? "打开新终端就能用" : working.length > 0 ? `打开新终端，就能用 ${working.join("、")}` : undefined;
-    if (open) next.push(`${open}${options.confirmed ? "。" : "，再运行 kp check 确认。"}`);
+    if (open) {
+      const text = `${open}${options.confirmed ? "。" : "，再运行 kp check 确认。"}`;
+      // 没有别的要说时，和「完成」写成一行
+      if (blocks.length === 1 && blocks[0] === "✓ 完成") blocks[0] = `✓ 完成，${text}`;
+      else next.push(text);
+    }
   }
   if (options.backupDir) next.push(`改动前的设置备份在 ${options.backupDir}`);
-  if (next.length > 0) blocks.push(`${options.spaced ? "\n" : ""}${next.join("\n")}`);
+  if (next.length > 0) blocks.push(next.join("\n"));
   return blocks.join("\n");
 }

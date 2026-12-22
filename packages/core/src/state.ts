@@ -49,7 +49,10 @@ async function readState(sys: Sys): Promise<KitportState> {
 /** 写不进去不影响命令本身 */
 async function writeState(sys: Sys, state: KitportState): Promise<void> {
   try {
-    await sys.writeFile(statePath(sys), JSON.stringify(state, null, 2) + "\n");
+    // 先写临时文件再替换：安装途中会多次写，写到一半按 Ctrl+C 也不会损坏原来的记录
+    const temp = `${statePath(sys)}.tmp`;
+    await sys.writeFile(temp, JSON.stringify(state, null, 2) + "\n");
+    await sys.renameFile(temp, statePath(sys));
   } catch {
     // 最坏情况：下次要重新输入地址，kp reset 把这次装的当作「不确定」
   }
