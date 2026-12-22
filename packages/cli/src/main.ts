@@ -27,6 +27,7 @@ import {
   formatError,
   formatGitHubCheckResult,
   formatInstallSummary,
+  saveInstallLog,
   formatManifest,
   formatResetPlan,
   formatResetResult,
@@ -591,6 +592,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
     if (machine.warnings.length === 0) await addInstalled(sys, installedRecords(plan, { results: [result] }));
   };
   let problemText: string | undefined;
+  const startedAt = new Date();
   const installResult = await withInstallProgress(depsPlan, steps, io, async (progress) => {
     if (depsPlan.actions.length > 0) {
       const depsResult = await executeDepsPlan(depsPlan, sys, { proxyUrl, progress });
@@ -615,6 +617,11 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
     return steps.length > 0 ? executeInstallPlan(plan, sys, { proxyUrl, miseUnavailable, progress, onStepDone: recordStep }) : undefined;
   });
   if (problemText) io.out(problemText);
+  const totalMs = Date.now() - startedAt.getTime();
+  if (installResult) {
+    const items = installResult.results.map((r) => ({ name: r.step.name, kind: r.step.kind, ok: r.status === "done", totalMs: r.totalMs ?? 0, waitMs: r.waitMs }));
+    await saveInstallLog(sys, { version: VERSION, startedAt: startedAt.toISOString(), totalMs, items });
+  }
 
   const finish = async (results: InstallStepResult[], report: CheckReport | undefined) => {
     io.out(
