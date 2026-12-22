@@ -1,4 +1,4 @@
-export const VERSION = "0.0.4";
+export const VERSION = "0.0.5";
 
 export { classifyWindows, filtersSchemaVersion } from "./filters.ts";
 export type { Verdict, WindowsItem } from "./filters.ts";
@@ -32,9 +32,9 @@ export type {
   ProxySource,
 } from "./network.ts";
 
-export { addInstalled, readInstalled, readLastManifest, removeInstalled, saveLastManifest } from "./state.ts";
-export type { InstalledKind, InstalledRecord } from "./state.ts";
-export { formatReview, parseNumbers, parseReviewAnswer, reviewNames, withoutSteps } from "./review.ts";
+export { addInstalled, readInstalled, readLastManifest, readUpdateCheck, removeInstalled, saveLastManifest, saveUpdateCheck } from "./state.ts";
+export type { InstalledKind, InstalledRecord, UpdateCheck } from "./state.ts";
+export { formatReview, reviewPrompt, parseNumbers, parseReviewAnswer, reviewNames, withoutSteps } from "./review.ts";
 export type { ReviewAnswer } from "./review.ts";
 export { createProgressParser, InstallProgress } from "./progress.ts";
 export type { ProgressOutput } from "./progress.ts";
@@ -85,7 +85,7 @@ export {
   appendWindowsPath,
   detectDepsState,
   executeDepsPlan,
-  formatDepsExecutionResult,
+  formatDepsProblems,
   countInstallActions,
   expandWindowsEnv,
   pathContainsDir,
@@ -120,7 +120,7 @@ export {
   formatSelfUpdateResult,
   INSTALL_COMMAND,
   locateInstall,
-  selfUpdate,
+  findNewVersion, selfUpdate,
   sha256,
 } from "./self-update.ts";
 export type { SelfUpdateOptions, SelfUpdateResult } from "./self-update.ts";

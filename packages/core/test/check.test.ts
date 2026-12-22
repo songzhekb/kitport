@@ -149,14 +149,7 @@ describe("checkMachine + formatCheckReport", () => {
       [
         "环境检查（清单：team.kit.yaml）",
         "",
-        "⚠ 提醒：1 项由 nvm 管理，版本和清单不同",
-        "",
-        "  node   清单 22.11.0，实际 24.22.1",
-        "",
-        "  kitport 不会改动 nvm，你可以继续用现在的版本。",
-        "  想和清单一致时，用 nvm 切换：",
-        "    nvm install 22.11.0",
-        "    nvm use 22.11.0",
+        "⚠ node 正在用 nvm 的 24.22.1；清单的 22.11.0 已装好，但没有生效",
       ].join("\n"),
     );
   });
@@ -360,14 +353,7 @@ describe("formatCheckReport 分组与合并修复步骤", () => {
         "     · 两份都要保留：把 C:\\Python311 移到 PATH 的最后",
         "  3. kitport 已装好 go，但当前终端找不到。请打开新终端再试；还不行就运行 kp apply team.kit.yaml。",
         "",
-        "⚠ 提醒：1 项由 nvm 管理，版本和清单不同",
-        "",
-        "  node   清单 22.11.0，实际 24.22.1",
-        "",
-        "  kitport 不会改动 nvm，你可以继续用现在的版本。",
-        "  想和清单一致时，用 nvm 切换：",
-        "    nvm install 22.11.0",
-        "    nvm use 22.11.0",
+        "⚠ node 正在用 nvm 的 24.22.1；清单的 22.11.0 已装好，但没有生效",
         "",
         "✓ 1 项正常：sf",
       ].join("\n"),
@@ -648,15 +634,15 @@ describe("PATH 修复建议", () => {
     expect(formatShadowedVersions(await run({ [SYSTEM]: DIR }, false))).toBeUndefined();
   });
 
-  test("fnm、Volta、pyenv 也只提醒，给出各自的切换命令；工具不给命令", async () => {
+  test("fnm、Volta、pyenv 也只告知情况，如实写明清单的版本还没有装", async () => {
     const cases = [
-      ["macos", "node", "v24.0.0", "/Users/a/.nvm/versions/node/v24.0.0/bin/node", ["nvm install 22", "nvm alias default 22"]],
-      ["macos", "node", "v24.0.0", "/Users/a/.fnm/aliases/default/bin/node", ["fnm install 22", "fnm default 22"]],
-      ["macos", "node", "v24.0.0", "/Users/a/.volta/bin/node", ["volta install node@22"]],
-      ["macos", "python", "Python 3.11.9", "/Users/a/.pyenv/shims/python", ["pyenv install 22", "pyenv global 22"]],
-      ["macos", "sf", "@salesforce/cli/2.1.0", "/Users/a/.nvm/versions/node/v24.0.0/bin/sf", []],
+      ["macos", "node", "v24.0.0", "/Users/a/.nvm/versions/node/v24.0.0/bin/node"],
+      ["macos", "node", "v24.0.0", "/Users/a/.fnm/aliases/default/bin/node"],
+      ["macos", "node", "v24.0.0", "/Users/a/.volta/bin/node"],
+      ["macos", "python", "Python 3.11.9", "/Users/a/.pyenv/shims/python"],
+      ["macos", "sf", "@salesforce/cli/2.1.0", "/Users/a/.nvm/versions/node/v24.0.0/bin/sf"],
     ] as const;
-    for (const [platform, cmd, version, path, commands] of cases) {
+    for (const [platform, cmd, version, path] of cases) {
       const tool = cmd === "sf";
       const report = await checkMachine(
         {
@@ -672,8 +658,8 @@ describe("PATH 修复建议", () => {
         { ...EMPTY_STATE, platform },
       );
       expect(report.ok).toBe(true);
-      const lines = formatCheckReport(report).split("\n");
-      expect(lines.filter((l) => l.startsWith("    ")).map((l) => l.trim())).toEqual([...commands]);
+      // 这里没有装过清单的版本，要如实说明
+      expect(formatCheckReport(report)).toContain("清单的 22 还没有装");
     }
   });
 });

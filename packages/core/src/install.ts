@@ -224,48 +224,41 @@ export function installedRecords(plan: ApplyPlan, result: InstallResult): Instal
   });
 }
 
-/** 安装完成页 */
-export function formatInstallSummary(
-  result: InstallResult,
-  plan: ApplyPlan,
-  options: { manifestRef?: string; newTerminalHint?: boolean; /** 装完后检查出的问题，放在「打开新终端」之前 */ notice?: string; /** 装完后已经确认能用，不需要再让用户运行 kp check */ confirmed?: boolean } = {},
-): string {
-  const ref = options.manifestRef ?? "<清单>";
-  const lines: string[] = [];
-  const done = result.results.filter((r) => r.status === "done");
+export interface SummaryOptions {
+  /** 实际运行过、确认能用的项目 */
+  usable?: string[];
+  /** 装完后检查出的问题 */
+  notice?: string;
+  /** 全部确认过，不需要再让用户运行 kp check */
+  confirmed?: boolean;
+  /** 这次改动前的备份所在的文件夹；没有备份时不写 */
+  backupDir?: string;
+}
+
+/** 安装完成页：结论 → 要用户留意的 → 下一步。装了什么在前面的清单和进度里已经有，不重复 */
+export function formatInstallSummary(result: Pick<InstallResult, "results">, options: SummaryOptions = {}): string {
+  const usable = options.usable?.length ? `可以使用：${options.usable.join("、")}` : undefined;
   const failed = result.results.filter((r) => r.status === "failed");
-
-  const extras: string[] = [];
-  if (result.alreadyInstalled > 0) extras.push(`${result.alreadyInstalled} 项本来就装好了`);
-  if (result.unsupported.length > 0) extras.push(`${result.unsupported.length} 项不适用于 ${platformLabel(plan.platform)}`);
-  const extraText = extras.length > 0 ? `（另有 ${extras.join("，")}）` : "";
-
-  if (result.results.length === 0) {
-    lines.push(`✓ 不需要安装任何东西${extraText}。`);
-  } else if (failed.length === 0) {
-    lines.push(`✓ 完成：${done.length} 项全部装好${extraText}`);
+  const blocks: string[] = [];
+  if (failed.length === 0) {
+    blocks.push(`✓ 完成${usable ? `，${usable}` : ""}`);
   } else {
-    lines.push(`完成：${done.length} 项成功，${failed.length} 项失败${extraText}`);
-    lines.push("");
-    for (const f of failed) lines.push(`  ✗ ${f.step.name}：${f.error ?? "失败"}`);
-    lines.push("");
-    lines.push(`  → 处理好后重新运行 kp apply ${ref} 即可，已经装好的会自动跳过。`);
+    blocks.push(
+      [
+        `✗ ${failed.length} 项没装好${failed.length < result.results.length ? `，其余 ${result.results.length - failed.length} 项成功` : ""}`,
+        ...failed.map((f) => `  ${f.step.name}：${f.error ?? "失败"}`),
+        "  处理好后重新运行 kp apply，已经装好的会自动跳过。",
+      ].join("\n"),
+    );
+    if (usable) blocks.push(`✓ ${usable}`);
   }
+  if (options.notice) blocks.push(options.notice);
 
-  if (result.miseConfigBackup) {
-    lines.push("");
-    lines.push(`已备份运行环境的全局配置（想恢复时把它复制回去即可）：`);
-    lines.push(`  ${result.miseConfigBackup}`);
+  const next: string[] = [];
+  if (failed.length < result.results.length || result.results.length === 0) {
+    next.push(`打开新终端就能用${options.confirmed ? "。" : "，再运行 kp check 确认。"}`);
   }
-
-  if (options.notice) lines.push("", options.notice);
-
-  if (done.length > 0 && options.newTerminalHint !== false) {
-    lines.push("");
-    lines.push("⚠ 请打开一个新的终端窗口，新装的命令才能使用。");
-    if (!options.confirmed) lines.push(`  然后运行 kp check ${ref} 确认环境和清单一致。`);
-  }
-
-  lines.unshift(`清单：${plan.sources.map(shortSource).join(" → ")}`);
-  return lines.join("\n");
+  if (options.backupDir) next.push(`改动前的设置备份在 ${options.backupDir}`);
+  if (next.length > 0) blocks.push(next.join("\n"));
+  return blocks.join("\n\n");
 }

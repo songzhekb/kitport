@@ -17,7 +17,7 @@ curl -fsSL https://kitport.kelvoid.com/install.sh | sh
 - **不在电脑上放我们自己编译的 exe**：只放有官方签名的 Bun 运行时、kp 的 JS 文件和一个启动脚本（M0 实测：自己编译的 exe 会被公司电脑拦截）。
 - Bun 运行时**不加进 PATH**，不会和用户自己装的 Bun / Node 冲突。
 - 结束时不提问，只显示下一步命令和清单示例的链接。
-- 升级：`kp self-update`。
+- 升级 kp 程序本身：`kp update`（不影响清单和已装的软件）。有新版本时，`kp apply`、`kp check` 结束后会提示一行；每天最多联网查一次，查不到不报错，脚本和 CI 里不查。
 
 ## 装在哪里
 
@@ -27,7 +27,7 @@ curl -fsSL https://kitport.kelvoid.com/install.sh | sh
   lib/kp.js                     kp 本体
   bin/kp.cmd 或 bin/kp          启动脚本：bun --use-system-ca kp.js 参数…
   backups/                      改用户 PATH / shell 配置前的备份（永不自动删除）
-  state.json                    上次使用的清单地址，以及 kitport 装过什么（kp reset 用）
+  state.json                    上次使用的清单地址、上次检查新版本的结果，以及 kitport 装过什么（kp reset 用）
 ```
 
 - 启动脚本带 `--use-system-ca`：使用系统证书库，公司网络用自签名证书解密 HTTPS 时，只要证书装进了系统，kp 就能正常访问 GitHub（问题 3）。
@@ -37,7 +37,7 @@ curl -fsSL https://kitport.kelvoid.com/install.sh | sh
 
 ## 发布文件约定（第 9 项按这个上传）
 
-每个 GitHub Release 上传 3 个文件；安装脚本和 `kp self-update` 默认从 `https://github.com/songzhekb/kitport/releases/latest/download/` 下载：
+每个 GitHub Release 上传 3 个文件；安装脚本和 `kp update` 默认从 `https://github.com/songzhekb/kitport/releases/latest/download/` 下载：
 
 | 文件 | 内容 |
 |---|---|
@@ -84,7 +84,7 @@ Bun 运行时从 Bun 官方发布下载（`https://github.com/oven-sh/bun/releas
 
 重复运行就是升级或修复：已经对的步骤自动跳过。
 
-## `kp self-update`
+## `kp update`
 
 1. 确认当前的 kp 是安装脚本装的（`lib/kp.js` 在 `~/.kitport` 这种结构里）；从源码运行时说明不能自升级。
 2. 读最新的 `release.json`；已经是最新版本就说明后结束。

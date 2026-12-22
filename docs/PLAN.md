@@ -102,7 +102,7 @@
 | 多版本 | 不同项目用不同版本：项目仓库里放 `.mise.toml`；需要并存的多个版本：在团队清单里写成 `java: ["zulu-17", "zulu-21"]`；`kp check` 在项目目录里运行时，同时检查该项目的 `.mise.toml` |
 | 版本决定权 | **全部由团队管理员决定**。各项目 `.mise.toml` 通过 CODEOWNERS 指定由管理员审批 |
 | 脱敏 | 靠清单分层保证：团队清单只有工具名和版本号；个人设置只放在个人私有仓库。不开发扫描功能 |
-| 安装 kp | 一行命令：Windows `irm https://kitport.kelvoid.com/install.ps1 | iex`，macOS `curl -fsSL https://kitport.kelvoid.com/install.sh | sh`。安装脚本放在本仓库，通过 GitHub Pages 发布到子域名 `kitport.kelvoid.com`（CNAME 指向 `songzhekb.github.io`，强制 HTTPS，并在 GitHub 验证 kelvoid.com）；保留 `.ps1` / `.sh` 后缀，确保返回的文件类型正确。脚本下载有官方签名的运行时到 `~/.kitport/runtime`（不加进 PATH，不和用户自己的 Bun / Node 冲突），从 GitHub Releases 下载 `kp.js`，校验 SHA256，在 `~/.kitport/bin` 放启动脚本（Windows `kp.cmd`、macOS `kp`，内容只是「运行时 kp.js 参数」），**不放我们自己编译的 exe**；不需要管理员权限；加进 PATH（Windows 用户环境变量；macOS 改 zsh 和 fish 配置）；升级用 `kp self-update`。安装结束不提问，只显示下一步命令（第一次用 `kp init`，用过的 `kp sync`），并更新当前终端的 PATH |
+| 安装 kp | 一行命令：Windows `irm https://kitport.kelvoid.com/install.ps1 | iex`，macOS `curl -fsSL https://kitport.kelvoid.com/install.sh | sh`。安装脚本放在本仓库，通过 GitHub Pages 发布到子域名 `kitport.kelvoid.com`（CNAME 指向 `songzhekb.github.io`，强制 HTTPS，并在 GitHub 验证 kelvoid.com）；保留 `.ps1` / `.sh` 后缀，确保返回的文件类型正确。脚本下载有官方签名的运行时到 `~/.kitport/runtime`（不加进 PATH，不和用户自己的 Bun / Node 冲突），从 GitHub Releases 下载 `kp.js`，校验 SHA256，在 `~/.kitport/bin` 放启动脚本（Windows `kp.cmd`、macOS `kp`，内容只是「运行时 kp.js 参数」），**不放我们自己编译的 exe**；不需要管理员权限；加进 PATH（Windows 用户环境变量；macOS 改 zsh 和 fish 配置）；升级用 `kp update`。安装结束不提问，只显示下一步命令（第一次用 `kp init`，用过的 `kp sync`），并更新当前终端的 PATH |
 | 代码仓库 | `songzhekb/kitport` **改为公开**（MIT）。团队清单仍放在私有仓库 |
 | 依赖 | macOS 上没有 Homebrew 时由 kp 自动安装（提示输入管理员密码）；mise 作为内置依赖，缺少时自动安装，不写进清单 |
 | 原则 | 不替用户做决定：`apply` 先显示计划，确认后执行；永远不卸载（唯一例外是用户自己运行的 `kp reset`，见下）。只用官方软件源 |
@@ -111,6 +111,7 @@
 | gh | （2026-12-22）只在读**私有**清单时才需要；公开仓库的清单直接读取，不装 gh、不登录。gh 和 mise 优先用「当前用户」方式安装，不需要管理员权限；不行时先提示再弹授权窗口 |
 | Windows 自带的假 python | （2026-12-22）它排在前面会挡住 kitport 装的版本。清单里有 python 时，`kp apply` 把 `WindowsApps` 移到用户 PATH 最后（列在清单里一起确认，先备份）；不把 mise 提前，nvm 等的先后不变。真从微软商店装的不动；写在系统 PATH 里的不改，帮用户打开设置页面手动关闭 |
 | 装完就确认 | （2026-12-22）`kp apply` 结束前把每个工具实际运行一遍，直接写「已确认可以使用」；全部确认时不再要求用户运行 `kp check` |
+| `kp update` | （2026-12-22）只升级 kp 本身。更新已装的软件由各软件自己负责，kitport 不做 |
 | `kp reset` | （2026-12-22）测试用：清空环境。`kp apply` 把真正装上的内容记在 `~/.kitport/state.json`，默认只删有记录的；其他的只列出来，要按编号指定。删除前必须输入 `yes`，改 PATH 和 mise 配置前先备份；不碰 nvm 等版本管理器 |
 
 ### 扫描与安装方案（2026-12-21）
@@ -284,7 +285,7 @@
 2. **清单格式不依赖语言**：`team.kit.yaml` / `my.kit.yaml` 只用 YAML 的通用写法。
 3. **用「输入 → 输出」的样例测试**：样例写成 YAML / JSON 文件，Go 版本拿同一批样例验证行为一致。
 4. **核心逻辑少用 Bun 特有的接口**（如 `Bun.file`、`Bun.spawn`），需要时集中包在一层里。
-5. **`kp self-update` 将来要支持从脚本方式换成 Go exe**：在会拦截的电脑上先试运行，失败就继续用脚本方式。
+5. **`kp update` 将来要支持从脚本方式换成 Go exe**：在会拦截的电脑上先试运行，失败就继续用脚本方式。
 
 ### M0 待决定事项
 
@@ -320,7 +321,7 @@
 | 5 | ✅ `kp check`：检查实际执行到的版本与来源路径（2026-12-21 完成） | 否 | 问题 23 |
 | 6 | ✅ 准备依赖：按需安装 mise / gh / macOS Homebrew，备份并把 mise shims 加入用户 PATH（2026-12-21 完成） | 是 | 体验要求 2、3 |
 | 7 | 🔄 `kp apply` 执行。**已完成**：依赖和安装合成一份计划只确认一次；软件逐个安装，运行环境 / 工具交给 mise；一项失败不影响其他项，完成页汇总原因；重新运行时已装好的自动跳过（中断续装）；装完 mise 后刷新当前进程 PATH；改 mise 全局配置前先备份。**待做（要先在真机上实测 winget 行为）**：并行下载、Windows 只授权一次、问题 19、20 | 是 | 体验要求 1、4，问题 19、20 |
-| 8 | 🔄 安装脚本 `install.ps1` / `install.sh`（Bun 运行时 + kp.js + 启动脚本）和 `kp self-update`。**已完成**（2026-12-22，见 [install.md](install.md)）：两个脚本和 `kp self-update`；所有下载校验 SHA256；用户 PATH 保留类型和 `%变量%` 并备份；启动脚本带 `--use-system-ca`；发布的 `install.ps1` 只含 ASCII。用本地模拟的发布文件实测通过（`irm \| iex` 安装、重复运行、校验失败、自升级、退出码透传；`install.sh` 模拟 macOS）。执行策略：`irm \| iex` 运行的是字符串，不受执行策略限制。**待验证**：`.cmd` 按 Ctrl+C 的提示、公司证书下的 `--use-system-ca`、真机 macOS | 是 | M0 结果 1、6 |
+| 8 | 🔄 安装脚本 `install.ps1` / `install.sh`（Bun 运行时 + kp.js + 启动脚本）和 `kp update`。**已完成**（2026-12-22，见 [install.md](install.md)）：两个脚本和 `kp update`；所有下载校验 SHA256；用户 PATH 保留类型和 `%变量%` 并备份；启动脚本带 `--use-system-ca`；发布的 `install.ps1` 只含 ASCII。用本地模拟的发布文件实测通过（`irm \| iex` 安装、重复运行、校验失败、自升级、退出码透传；`install.sh` 模拟 macOS）。执行策略：`irm \| iex` 运行的是字符串，不受执行策略限制。**待验证**：`.cmd` 按 Ctrl+C 的提示、公司证书下的 `--use-system-ca`、真机 macOS | 是 | M0 结果 1、6 |
 | 9 | 🔄 发布流程：GitHub Actions 打包 kp.js、生成 release.json 与 SHASUMS256.txt 并发布 Release；GitHub Pages 部署 install.ps1 / install.sh + `kitport.kelvoid.com` CNAME（流程 2026-12-22 写好）。**待做**：在仓库设置里开启 Pages、添加 DNS、填 Custom domain（步骤见 [install.md](install.md)），再打第一个标签实际发布一次 | 否 | — |
 | 10 | 真机验收：在另一台 Windows 上从零装一次，记录耗时作为基线 | 是 | M1 完成标准 |
 | （插入） | 待决定 B：实测 `Microsoft.WinGet.Client` 模块，定下 Store 软件的扫描方式 | 是（装模块） | M2 前要定 |

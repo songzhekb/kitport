@@ -14,7 +14,7 @@ import {
   executeInstallPlan,
   executeReset,
   formatCheckReport,
-  formatDepsExecutionResult,
+  formatDepsProblems,
   formatError,
   formatGitHubCheckResult,
   formatInstallSummary,
@@ -40,6 +40,7 @@ import {
   removeInstalled,
   rescanMise,
   reviewNames,
+  reviewPrompt,
   saveLastManifest,
   scanMachine,
   suggestGitHubRef,
@@ -47,6 +48,11 @@ import {
   usableVersions,
   withoutSteps,
   selfUpdate,
+  findNewVersion,
+  locateInstall,
+  readUpdateCheck,
+  saveUpdateCheck,
+  type InstallStepResult,
   type ResetItem,
   type CheckReport,
   type GitHubCheckResult,
@@ -67,7 +73,7 @@ const HELP = `kitport ${VERSION}
            --dev-only                   只装开发工具（运行环境和命令行工具），不装软件
            --yes                        不提问，全部安装
   kp check [地址]                       检查本机是否与清单一致
-  kp self-update                        升级 kp 到最新版本
+  kp update                             升级 kp 程序本身（不影响清单和已装的软件）
 
   [地址] 可以是：
     本地文件         team.kit.yaml
@@ -123,10 +129,7 @@ async function resolveTarget(target: string | undefined, usage: string, sys: Sys
     return suggestGitHubRef(target) ?? target;
   }
   const last = await readLastManifest(sys);
-  if (last) {
-    io.err(`使用上次的清单：${last}`);
-    return last;
-  }
+  if (last) return last;
   io.err(`请指定清单路径或 GitHub 地址。\n用法：${usage}\n还没有清单？参考示例写一份：${MANIFEST_GUIDE}`);
   return undefined;
 }
@@ -159,6 +162,7 @@ async function askUntilValid<T>(prompt: string, parse: (answer: string) => T | u
   return undefined;
 }
 
+const SCANNING = "正在扫描本机已安装的软件和运行环境…";
 const CANCELLED = "已取消，本机没有做任何改动。";
 
 async function confirm(prompt: string, io: CliIO): Promise<boolean> {
@@ -231,6 +235,17 @@ async function loadManifestForCli(
   return { resolved: loaded.resolved, proxyUrl: memo.proxyUrl };
 }
 
+/** 运行较慢的检查时说明在做什么；能在同一行更新时，做完就清掉 */
+async function withBusy<T>(io: CliIO, text: string, run: () => Promise<T>): Promise<T> {
+  if (io.status) io.status(text);
+  else io.err(text);
+  try {
+    return await run();
+  } finally {
+    io.status?.(undefined);
+  }
+}
+
 /**
  * kp apply 结束前确认实际用到的版本：装好了不等于会用到（nvm 等可能排在前面）。
  * 先刷新 PATH，按「新终端里的样子」检查；macOS 的 PATH 由 ~/.zshrc 决定、当前进程刷新不了，还没生效时不检查。
@@ -245,24 +260,15 @@ async function checkActualVersions(
   if (Object.keys(resolved.runtimes).length + Object.keys(resolved.tools).length === 0) return undefined;
   if (sys.platform === "windows") await sys.refreshPath();
   else if (!(sys.env("PATH") ?? "").split(":").includes(shimsDir)) return undefined;
-  io.err("正在确认实际用到的版本…");
-  return checkMachine(resolved, sys, state);
+  return withBusy(io, "正在确认能不能使用…", () => checkMachine(resolved, sys, state));
 }
 
-/** 装完后的结论：哪些能用、哪些没能确认、哪些要用户处理 */
-function describeReport(report: CheckReport | undefined): string | undefined {
+/** 装完后要用户留意的：没能确认的，以及实际用的不是清单版本的 */
+function reportNotice(report: CheckReport | undefined): string | undefined {
   if (!report) return undefined;
-  const usable = usableVersions(report);
   const unconfirmed = unconfirmedNames(report);
-  return (
-    [
-      usable.length > 0 ? `✓ 已确认可以使用：${usable.join("、")}` : undefined,
-      unconfirmed.length > 0 ? `⚠ 没能确认能不能使用：${unconfirmed.join("、")}。请打开新终端后运行 kp check` : undefined,
-      formatShadowedVersions(report),
-    ]
-      .filter((t) => t !== undefined)
-      .join("\n\n") || undefined
-  );
+  const parts = [unconfirmed.length > 0 ? `⚠ 没能确认能不能使用：${unconfirmed.join("、")}` : undefined, formatShadowedVersions(report)];
+  return parts.filter((t) => t !== undefined).join("\n\n") || undefined;
 }
 
 /** 自动处理不了时（目录写在系统 PATH 里），帮用户打开设置页面，不用自己找 */
@@ -415,8 +421,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
   await rememberTarget(target, sys);
 
   // 第一次运行 winget 时可能要十几秒（更新软件源），先告诉用户在做什么
-  io.err("正在扫描本机已安装的软件和运行环境…");
-  const [deps, machine] = await Promise.all([detectDepsState(sys), scanMachine(sys)]);
+  const [deps, machine] = await withBusy(io, SCANNING, () => Promise.all([detectDepsState(sys), scanMachine(sys)]));
   const makePlans = (resolved: ResolvedManifest) => {
     const plan = planApply(resolved, machine);
     const needPython = "python" in resolved.runtimes;
@@ -440,9 +445,9 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
   if (depsPlan.actions.length === 0 && listInstallSteps(plan).length === 0) {
     const report = await checkActualVersions(manifest, machine, deps.miseShimsDir, sys, io);
     const shadowed = report && formatShadowedVersions(report);
-    if (shadowed) io.out(`\n✓ 清单里的内容都已经装好，不需要再安装。\n\n${shadowed}`);
-    else if (!report || report.ok) io.out("\n✓ 本机已经和清单一致，不需要安装任何东西。");
-    else io.out(`\n✓ 清单里的内容都已经装好，不需要再安装。可以运行 kp check ${ref} 确认实际用到的版本。`);
+    if (shadowed) io.out(`\n✓ 清单里的内容都已经装好。\n\n${shadowed}`);
+    else if (!report || report.ok) io.out("\n✓ 本机已经和清单一致。");
+    else io.out("\n✓ 清单里的内容都已经装好。可以运行 kp check 确认实际用到的版本。");
     await offerAliasSettings(report, yes, sys, io);
     return 0;
   }
@@ -456,17 +461,8 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
         return 0;
       }
     } else {
-      const hasBoth = steps.some((s) => s.kind === "package") && steps.some((s) => s.kind !== "package");
-      const prompt = [
-        "",
-        "  回车  全部安装",
-        "  编号  跳过这些项，其余安装（如 1 3 或 2-4）",
-        ...(hasBoth ? ["  s     跳过所有软件，只装开发工具"] : []),
-        "  n     取消",
-        "请选择：",
-      ].join("\n");
       const answer = await askUntilValid(
-        prompt,
+        reviewPrompt(steps),
         (text) => {
           const parsed = parseReviewAnswer(text, steps);
           return parsed.kind === "invalid" ? undefined : parsed;
@@ -497,10 +493,12 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
   const progress = new InstallProgress(total, { line: io.err, status: io.status });
   let depsOk = true;
   let miseUnavailable: string | undefined;
+  let backupPath: string | undefined;
   if (depsPlan.actions.length > 0) {
     const depsResult = await executeDepsPlan(depsPlan, sys, { proxyUrl, progress });
-    const text = formatDepsExecutionResult(depsResult, { newTerminalHint: steps.length === 0 });
-    if (text) io.out(text);
+    const problems = formatDepsProblems(depsResult);
+    if (problems) io.out(problems);
+    backupPath = depsResult.results.find((r) => r.backupPath)?.backupPath;
     depsOk = depsResult.ok;
     const fresh = (kind: string) => depsResult.results.some((r) => r.action.kind === kind && r.fresh);
     await addInstalled(sys, [
@@ -515,12 +513,26 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
     if (depsResult.needNewTerminal) await sys.refreshPath();
   }
 
-  if (steps.length === 0) {
-    const report = await checkActualVersions(manifest, machine, deps.miseShimsDir, sys, io);
-    const text = describeReport(report);
-    if (text) io.out(`\n${text}`);
+  const finish = async (results: InstallStepResult[], report: CheckReport | undefined) => {
+    io.out(
+      "\n" +
+        formatInstallSummary(
+          { results },
+          {
+            usable: report && usableVersions(report),
+            notice: reportNotice(report),
+            confirmed: report?.ok,
+            backupDir: backupPath?.replace(/[\\/][^\\/]+$/, ""),
+          },
+        ),
+    );
     await offerAliasSettings(report, yes, sys, io);
-    return depsOk ? 0 : 1;
+  };
+
+  if (steps.length === 0) {
+    if (!depsOk) return 1;
+    await finish([], await checkActualVersions(manifest, machine, deps.miseShimsDir, sys, io));
+    return 0;
   }
 
   const installResult = await executeInstallPlan(plan, sys, { proxyUrl, miseUnavailable, progress });
@@ -530,8 +542,8 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
   const report = miseUnavailable
     ? undefined
     : await checkActualVersions(manifest, await rescanMise(sys, machine), deps.miseShimsDir, sys, io);
-  io.out("\n" + formatInstallSummary(installResult, plan, { manifestRef: ref, notice: describeReport(report), confirmed: report?.ok }));
-  await offerAliasSettings(report, yes, sys, io);
+  backupPath ??= installResult.miseConfigBackup;
+  await finish(installResult.results, report);
   return depsOk && installResult.ok ? 0 : 1;
 }
 
@@ -544,17 +556,16 @@ async function handleReset(args: string[], sys: Sys, io: CliIO): Promise<number>
     return 1;
   }
 
-  io.err("正在扫描本机已安装的软件和运行环境…");
   const last = await readLastManifest(sys);
   // 上次的清单读不到也能继续，只是列不出其中本机已有的软件
   const quiet: CliIO = { ...io, err: () => {}, out: () => {} };
-  const [deps, machine, installed, ghLoggedIn, loaded] = await Promise.all([
+  const [deps, machine, installed, ghLoggedIn, loaded] = await withBusy(io, SCANNING, () => Promise.all([
     detectDepsState(sys),
     scanMachine(sys),
     readInstalled(sys),
     isGhLoggedIn(sys),
     last ? loadManifestForCli(last, "", sys, quiet) : Promise.resolve(undefined),
-  ]);
+  ]));
   for (const w of machine.warnings) io.err(`⚠ ${w}，下面的列表可能不完整。`);
   const items = planReset({ deps, machine, ghLoggedIn, installed, manifest: loaded?.resolved });
   if (items.length === 0) {
@@ -638,15 +649,18 @@ async function handleCheck(args: string[], sys: Sys, io: CliIO): Promise<number>
   if (!resolved) return 1;
   await rememberTarget(target, sys);
 
-  io.err("正在检查本机环境…");
-  const report = await checkMachine(resolved, sys);
+  const report = await withBusy(io, "正在检查本机环境…", () => checkMachine(resolved, sys));
   io.out(formatCheckReport(report, { manifestRef: quoteArg(target) }));
   return report.ok ? 0 : 1;
 }
 
 async function handleSelfUpdate(args: string[], sys: Sys, io: CliIO): Promise<number> {
+  if (args.length === 1 && ["-h", "--help"].includes(args[0]!)) {
+    io.out("用法：kp update\n升级 kp 程序本身，不影响清单和已装的软件。");
+    return 0;
+  }
   if (args.length > 0) {
-    io.err(`kp self-update 不需要参数：${args.join(" ")}`);
+    io.err(`kp update 不需要参数：${args.join(" ")}`);
     return 1;
   }
   const proxy = await detectProxy(sys);
@@ -667,9 +681,33 @@ async function handleSelfUpdate(args: string[], sys: Sys, io: CliIO): Promise<nu
   return 1;
 }
 
-export async function runCli(argv: string[], sys: Sys = createRealSys(), io: CliIO = defaultIO): Promise<number> {
+/**
+ * 和命令同时查新版本，命令结束后才提示，不打断也不拖慢命令。
+ * 只在用户自己运行 apply / check、且 kp 是用安装脚本装的时候查（脚本、CI、从源码运行时不查）。
+ */
+async function startUpdateCheck(cmd: string | undefined, sys: Sys, io: CliIO, scriptPath: string) {
+  if ((cmd !== "apply" && cmd !== "check") || !io.isInteractive?.()) return undefined;
+  if (!(await locateInstall(sys, scriptPath))) return undefined;
+  return findNewVersion(sys, await readUpdateCheck(sys), {
+    currentVersion: VERSION,
+    downloadBase: sys.env("KITPORT_DOWNLOAD_BASE") || undefined,
+  });
+}
+
+export async function runCli(
+  argv: string[],
+  sys: Sys = createRealSys(),
+  io: CliIO = defaultIO,
+  scriptPath: string = process.argv[1] ?? "",
+): Promise<number> {
   try {
-    return await dispatch(argv, sys, io);
+    const updateCheck = startUpdateCheck(argv[0], sys, io, scriptPath).catch(() => undefined);
+    const code = await dispatch(argv, sys, io);
+    // 命令结束后再保存：命令自己也会写同一个文件，同时写会互相覆盖
+    const update = await updateCheck;
+    if (update?.checked) await saveUpdateCheck(sys, update.checked);
+    if (update?.newer) io.err(`\nkp 有新版本 ${update.newer}（当前 ${VERSION}），运行 kp update 升级`);
+    return code;
   } catch (e) {
     // 没预料到的错误（如读不了注册表、磁盘写不进）：显示一行原因，不把程序堆栈丢给用户
     io.err(`✗ 出错了：${maskProxyCredentials(e instanceof Error ? e.message : String(e))}`);
@@ -696,7 +734,8 @@ async function dispatch(argv: string[], sys: Sys, io: CliIO): Promise<number> {
       return handleCheck(rest, sys, io);
     case "reset":
       return handleReset(rest, sys, io);
-    case "self-update":
+    case "update":
+    case "upgrade":
       return handleSelfUpdate(rest, sys, io);
     case "init":
     case "sync":

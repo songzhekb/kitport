@@ -1,5 +1,5 @@
 // kitport 自己的记录：~/.kitport/state.json。
-// 只记上次使用的清单地址，以及 kitport 装过什么（kp reset 靠它区分「kitport 装的」和「本来就有的」）；不含凭据。
+// 只记上次使用的清单地址、上次检查新版本的结果，以及 kitport 装过什么（kp reset 靠它区分「kitport 装的」和「本来就有的」）；不含凭据。
 import { joinFor } from "./common.ts";
 import type { Sys } from "./sys.ts";
 
@@ -13,8 +13,17 @@ export interface InstalledRecord {
   version?: string;
 }
 
+/** 上次检查 kp 新版本的结果 */
+export interface UpdateCheck {
+  /** 检查时间（毫秒） */
+  at: number;
+  /** 当时的最新版本；没查到时为空 */
+  latest?: string;
+}
+
 interface KitportState {
   lastManifest?: string;
+  updateCheck?: UpdateCheck;
   installed: InstalledRecord[];
 }
 
@@ -25,9 +34,11 @@ function statePath(sys: Sys): string {
 /** 没有记录或记录损坏时返回空 */
 async function readState(sys: Sys): Promise<KitportState> {
   try {
-    const data = JSON.parse(await sys.readFile(statePath(sys))) as { lastManifest?: unknown; installed?: unknown };
+    const data = JSON.parse(await sys.readFile(statePath(sys))) as { lastManifest?: unknown; installed?: unknown; updateCheck?: { at?: unknown; latest?: unknown } };
+    const check = data?.updateCheck;
     return {
       lastManifest: typeof data?.lastManifest === "string" && data.lastManifest !== "" ? data.lastManifest : undefined,
+      updateCheck: typeof check?.at === "number" ? { at: check.at, latest: typeof check.latest === "string" ? check.latest : undefined } : undefined,
       installed: Array.isArray(data?.installed) ? data.installed.filter((r) => typeof r?.kind === "string") : [],
     };
   } catch {
@@ -55,6 +66,14 @@ export async function readLastManifest(sys: Sys): Promise<string | undefined> {
 /** ref 为 undefined 时清除 */
 export async function saveLastManifest(sys: Sys, ref: string | undefined): Promise<void> {
   await writeState(sys, { ...(await readState(sys)), lastManifest: ref });
+}
+
+export async function readUpdateCheck(sys: Sys): Promise<UpdateCheck | undefined> {
+  return (await readState(sys)).updateCheck;
+}
+
+export async function saveUpdateCheck(sys: Sys, updateCheck: UpdateCheck): Promise<void> {
+  await writeState(sys, { ...(await readState(sys)), updateCheck });
 }
 
 export async function readInstalled(sys: Sys): Promise<InstalledRecord[]> {

@@ -264,22 +264,17 @@ describe("scanMachine + planApply + formatReview", () => {
 
     expect(formatReview(plan, NO_DEPS, { dryRun: true })).toBe(
       [
-        "预览（--dry-run，不会改动本机）",
-        "  系统：Windows",
-        `  清单：${plan.sources.map((x) => x.split(/[\\/]/).at(-1)).join(" → ")}`,
+        `预览，不会改动本机。清单：${plan.sources.map((x) => x.split(/[\\/]/).at(-1)).join(" → ")}`,
         "",
         "开发工具：",
-        "   1  node 22.11.0，本机已有 20.10.0，会保留（来自 team.kit.yaml）",
-        "   2  java zulu-17、zulu-21（默认用 zulu-17），本机已有 zulu-21.0.13.1，会保留（来自 team.kit.yaml）",
+        "   1  node 22.11.0（本机已有 20.10.0，会保留）（来自 team.kit.yaml）",
+        "   2  java zulu-17、zulu-21（默认用 zulu-17）（本机已有 zulu-21.0.13.1，会保留）（来自 team.kit.yaml）",
         "   3  npm:@salesforce/cli 2（来自 team.kit.yaml）",
         "",
-        "软件（安装较慢；Windows 可能会弹出管理员授权窗口，请选「是」）：",
+        "软件（较慢；可能会弹出管理员授权窗口，请选「是」）：",
         "   4  zed（ZedIndustries.Zed）（来自 my.kit.yaml）",
         "",
-        "已经装好，不用处理：python 3.12、npm:pnpm 9、git",
         "不适用于 Windows，跳过：raycast",
-        "",
-        "共安装 4 项：node、java、npm:@salesforce/cli、zed",
       ].join("\n"),
     );
   });
@@ -298,10 +293,11 @@ describe("scanMachine + planApply + formatReview", () => {
     };
     const manifest = { sources: ["a.yaml"], packages: { jq: { winget: "jqlang.jq", from: "a.yaml" } }, runtimes: {}, tools: {} };
     const text = formatReview(planApply(manifest, state), NO_DEPS);
-    expect(text).toContain("   1  jq（jqlang.jq）\n");
-    expect(text).toContain("Windows 可能会弹出管理员授权窗口");
+    expect(text).toContain("   1  jq（jqlang.jq）");
+    expect(text).toContain("可能会弹出管理员授权窗口");
     const installed = planApply(manifest, { ...state, wingetIds: new Set(["jqlang.jq"]) });
-    expect(formatReview(installed, NO_DEPS)).not.toContain("授权");
+    expect(formatReview(installed, NO_DEPS)).toBe("清单：a.yaml");
+    expect(formatReview(installed, NO_DEPS, { dryRun: true })).toEndWith("没有需要安装的内容。");
   });
 
   test("未安装 mise 时提示需要先安装 mise，运行环境和工具全列为要安装", async () => {
@@ -403,8 +399,8 @@ describe("默认版本是否在全局生效", () => {
     expect(plan.runtimes[0]).toMatchObject({ status: "mismatch", defaultFix: "set", missing: [] });
     expect(plan.tools[0]).toMatchObject({ status: "mismatch", defaultFix: "set" });
     const text = formatReview(plan, NO_DEPS);
-    expect(text).toContain("node 22.11.0，已装好，只需设为默认版本");
-    expect(text).toContain("npm:pnpm 9，已装好，只需设为默认版本");
+    expect(text).toContain("node 22.11.0（已装好，只需设为默认版本）");
+    expect(text).toContain("npm:pnpm 9（已装好，只需设为默认版本）");
   });
 
   test("另一个版本在生效：需切换默认版本；清单版本在生效：已安装", async () => {

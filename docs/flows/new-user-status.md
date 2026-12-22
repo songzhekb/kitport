@@ -16,7 +16,7 @@
 | `kp apply <地址> --dry-run` | 读清单、扫描本机，列出要装什么 | 不会 |
 | `kp apply [地址]` | 准备依赖（gh、mise、PATH）并按清单安装；只确认一次（`--yes` 跳过确认） | 会，确认后才改 |
 | `kp check [地址]` | 检查本机**实际用到的**版本是否和清单一致，并给出修复步骤 | 不会 |
-| `kp self-update` | 升级到最新发布的 kp（新版本要换运行时时提示重新运行安装命令） | 只替换 `~/.kitport/lib/kp.js` |
+| `kp update` | 升级到最新发布的 kp（新版本要换运行时时提示重新运行安装命令） | 只替换 `~/.kitport/lib/kp.js` |
 | `kp init` / `kp sync` | 显示「还在开发中」，指向上面两个命令（退出码 1） | 不会 |
 
 `[地址]` 是本地清单路径，或 `github:<owner>/<repo>[/<路径>]`；不写时使用上次的地址（记在 `~/.kitport/state.json`）。清单格式见 [manifest.md](../manifest.md)：`extends` 多层继承、`packages`（winget / brew / cask）、`runtimes`（可写多个并存版本）、`tools`（`npm:pnpm` 这类全局命令行工具）。
@@ -37,7 +37,7 @@
 
 | 步骤 | 状态 | 现在的实现 / 差距 |
 |---|---|---|
-| ① 安装 kp（`irm … \| iex`、`curl … \| sh`） | 🟡🔍 | 脚本和 `kp self-update` 已写好并用本地模拟的发布文件实测（见 [install.md](../install.md)）：装到 `~/.kitport`，下载官方签名的 Bun 和 kp.js 并校验 SHA256，加进用户 PATH，Windows 上当前终端立即可用。已发布 v0.0.1，线上命令在另一台 Windows 上实测通过。**还差**：结束页现在显示 `kp apply` / `kp check`，等 M2 做好再改成 `kp init` / `kp sync` |
+| ① 安装 kp（`irm … \| iex`、`curl … \| sh`） | 🟡🔍 | 脚本和 `kp update` 已写好并用本地模拟的发布文件实测（见 [install.md](../install.md)）：装到 `~/.kitport`，下载官方签名的 Bun 和 kp.js 并校验 SHA256，加进用户 PATH，Windows 上当前终端立即可用。已发布 v0.0.1，线上命令在另一台 Windows 上实测通过。**还差**：结束页现在显示 `kp apply` / `kp check`，等 M2 做好再改成 `kp init` / `kp sync` |
 | 2-0 检查 GitHub | ✅ | 见设计规矩 5。另外：读取环境变量 `HTTPS_PROXY` / `ALL_PROXY` 和 Windows 系统代理（注册表），PAC 只提示；socks 代理不支持时给出一行说明 |
 | 2-1 开场说明 | ⬜ | M2 |
 | 2-2 登录 GitHub | 🟡🔍 | 新电脑运行 `kp apply github:…` 时：确认后用 winget / brew 装好 gh，刷新 PATH，直接在当前终端运行 `gh auth login`（先说明用途，以及 kitport 不读取密码和令牌），登录后接着读清单。不能交互或登录没完成时，说明怎么手动登录。**缺**：权限范围的说明 |
@@ -110,16 +110,15 @@
 `kp apply ./team.kit.yaml --dry-run`：
 
 ```
-开发工具：
-   1  node 22.11.0，已装好，只需设为默认版本
-   2  java zulu-21、zulu-17（默认用 zulu-21），本机已有 zulu-21.54.201.0，会保留
+预览，不会改动本机。清单：team.kit.yaml
+
+要安装：
+   1  node 22.11.0（已装好，只需设为默认版本）
+   2  java zulu-21、zulu-17（默认用 zulu-21）（本机已有 zulu-21.54.201.0，会保留）
    3  python 3.12
-   4  npm:@salesforce/cli 2，已装好，只需设为默认版本
+   4  npm:@salesforce/cli 2（已装好，只需设为默认版本）
 
-已经装好，不用处理：git、bun、zed
 不适用于 Windows，跳过：mac-only
-
-共安装 4 项：node、java、python、npm:@salesforce/cli
 ```
 
 `kp check ./team.kit.yaml`：
@@ -134,14 +133,7 @@
      · 把 java zulu-21 设为默认版本（kitport 已装好，但还没设为默认）
      · 补装 java zulu-17
 
-⚠ 提醒：1 项由 nvm 管理，版本和清单不同
-
-  node   清单 22.11.0，实际 24.22.1
-
-  kitport 不会改动 nvm，你可以继续用现在的版本。
-  想和清单一致时，用 nvm 切换：
-    nvm install 22.11.0
-    nvm use 22.11.0
+⚠ node 正在用 nvm 的 24.22.1；清单的 22.11.0 已装好，但没有生效
 
 ⚠ 1 项版本正确，但不是 kitport 装的
   python   3.12.10（电脑上原来装的）
@@ -164,12 +156,14 @@
 | 读公开仓库的清单也要先装 gh、登录 | ✅ 公开仓库直接读取；`kp apply owner/repo` 可以省略 `github:` |
 | 电脑上原来装了另一个 java 时，提示看不懂 | ✅ 说明原因和两种处理方法；清单里的版本还没装时，先提示安装 |
 | Windows 自带的假 python 排在前面，却提示「打开新终端再试」 | ✅ 安装时自动调整顺序，装完直接确认能用；自动处理不了时帮用户打开设置页面 |
+| 不知道 `kp self-update` 升级的是什么，也不知道有新版本 | ✅ 改名为 `kp update`，帮助里写明只升级 kp 本身；有新版本时主动提示 |
+| `kp apply` 的输出太长；nvm 提醒看不出清单版本装没装 | ✅ 去掉重复内容，每项装完只留一行，选择写成一行；写明「已装好，但没有生效」或「还没有装」 |
 | 没法重复测试「新电脑」的情况 | ✅ `kp reset` 清空 kitport 装过的内容 |
 | 没有写怎么卸载 kitport | ✅ 见 [install.md](../install.md#卸载) |
 
 ## 还没在真机上验证的
 
 - 已验证（另一台 Windows，v0.0.1）：线上命令安装 kp、winget 装软件和 mise、装完 mise 后接着装 node 和 pnpm、写入用户 PATH、重复运行不重复安装。
-- 还没验证：用「当前用户」方式装 gh 和 mise、在当前终端登录并读取私有清单；`kp reset` 真正删除；自动调整 PATH 顺序、打开「应用执行别名」设置页面；安装过程中的百分比（下载进度已用真实的 winget、mise 命令验证）。
+- 还没验证：用「当前用户」方式装 gh 和 mise、在当前终端登录并读取私有清单；`kp reset` 真正删除；打开「应用执行别名」设置页面；安装过程中的百分比（下载进度已用真实的 winget、mise 命令验证）。
 - macOS 的全部流程（Homebrew 安装、brew 软件安装、zsh 配置），暂时没有 Mac。
 - 公司证书环境。
