@@ -1,4 +1,4 @@
-export const VERSION = "0.0.5";
+export const VERSION = "0.0.6";
 
 export { classifyWindows, filtersSchemaVersion } from "./filters.ts";
 export type { Verdict, WindowsItem } from "./filters.ts";
@@ -38,8 +38,8 @@ export { formatReview, reviewPrompt, parseNumbers, parseReviewAnswer, reviewName
 export type { ReviewAnswer } from "./review.ts";
 export { createProgressParser, InstallProgress } from "./progress.ts";
 export type { ProgressOutput } from "./progress.ts";
-export { executeReset, formatResetPlan, formatResetResult, planReset } from "./reset.ts";
-export type { ResetItem, ResetResult } from "./reset.ts";
+export { describeResetPick, executeReset, formatResetPlan, formatResetResult, planReset, resetChoices } from "./reset.ts";
+export type { ResetChoice, ResetItem, ResetResult } from "./reset.ts";
 export { proxyEnvFor } from "./network.ts";
 
 export { createManifestReader, DEFAULT_GITHUB_MANIFEST_PATH, isGitHubRef, parseGitHubRef, suggestGitHubRef } from "./manifest-reader.ts";
@@ -73,7 +73,6 @@ export {
 export type {
   CheckFailure,
   CheckReport,
-  FormatCheckOptions,
   CommandProbeSpec,
   ExecutableOrigin,
   OriginKind,

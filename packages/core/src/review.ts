@@ -41,15 +41,14 @@ export function formatReview(plan: ApplyPlan, deps: DepsPlan, options: { dryRun?
   const blocks: string[][] = [[`${options.dryRun ? "预览，不会改动本机。" : ""}清单：${plan.sources.map(shortSource).join(" → ")}`]];
 
   if (plan.warnings.length > 0) {
-    blocks.push([...plan.warnings.map((w) => `⚠ ${w}`), "  以下结果可能不准确：已经装好的也可能显示为要安装。"]);
+    blocks.push([...plan.warnings.map((w) => `⚠ ${w}`), "以下结果可能不准确：已经装好的也可能显示为要安装。"]);
   }
 
   const installs = deps.actions.filter((a) => a.kind.startsWith("install-"));
-  if (installs.length > 0) blocks.push(["先安装需要用到的：", ...installs.map((a) => `   ·  ${a.label}\n      ${a.detail}`)]);
+  if (installs.length > 0) blocks.push(["先安装需要用到的：", ...installs.map((a) => `· ${a.label}（${a.detail}）`)]);
 
-  const width = String(steps.length).length;
   const section = (title: string, kinds: InstallStep["kind"][]) => {
-    const rows = steps.flatMap((s, i) => (kinds.includes(s.kind) ? [`  ${String(i + 1).padStart(width + 1)}  ${describeStep(s, plan)}`] : []));
+    const rows = steps.flatMap((s, i) => (kinds.includes(s.kind) ? [`${i + 1}. ${describeStep(s, plan)}`] : []));
     if (rows.length > 0) blocks.push([title, ...rows]);
   };
   section(steps.some((s) => s.kind === "package") ? "开发工具：" : "要安装：", ["runtime", "tool"]);
@@ -70,13 +69,13 @@ export function formatReview(plan: ApplyPlan, deps: DepsPlan, options: { dryRun?
   const unsupported = plan.packages.filter((p) => p.status === "unsupported").map((p) => p.id);
   if (unsupported.length > 0) blocks.push([`不适用于 ${platformLabel(plan.platform)}，跳过：${unsupported.join("、")}`]);
   if (options.dryRun && steps.length + deps.actions.length === 0) blocks.push(["没有需要安装的内容。"]);
-  return blocks.map((b) => b.join("\n")).join("\n\n");
+  return blocks.flat().join("\n");
 }
 
 /** 审阅清单后的提问：一行，只列出这次用得上的选择 */
 export function reviewPrompt(steps: InstallStep[]): string {
   const hasBoth = steps.some((s) => s.kind === "package") && steps.some((s) => s.kind !== "package");
-  return `\n${["回车安装", ...(steps.length > 1 ? ["输入编号跳过（如 1 3）"] : []), ...(hasBoth ? ["s 只装开发工具"] : []), "n 取消"].join("，")}：`;
+  return `${["回车安装", ...(steps.length > 1 ? ["输入编号跳过（如 1 3-5）"] : []), ...(hasBoth ? ["s 只装开发工具"] : []), "n 取消"].join("，")}：`;
 }
 
 export type ReviewAnswer = { kind: "all" } | { kind: "cancel" } | { kind: "skip"; steps: InstallStep[] } | { kind: "invalid" };

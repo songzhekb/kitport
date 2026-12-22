@@ -286,5 +286,5 @@ export async function loadManifest(
 /** 把错误整理成给用户看的文字，如「team.kit.yaml:7:5  packages.zed.wingt：不认识的字段…」 */
 export function formatError(e: ManifestError): string {
   const where = e.line > 0 ? `${e.source}:${e.line}:${e.column}` : e.source;
-  return e.path ? `${where}  ${e.path}：${e.message}` : `${where}  ${e.message}`;
+  return e.path ? `${where} ${e.path}：${e.message}` : `${where} ${e.message}`;
 }

@@ -10,12 +10,12 @@ function capture() {
 }
 
 describe("CLI 命令入口", () => {
-  test("help 只把能用的命令放在「用法」里，init / sync 标为开发中", async () => {
+  test("help 只列出能用的命令，每个可用的命令都在里面", async () => {
     const { out, io } = capture();
     expect(await runCli(["help"], createFakeSys(), io)).toBe(0);
     const text = out.join("\n");
-    expect(text.indexOf("kp apply")).toBeLessThan(text.indexOf("开发中"));
-    expect(text.indexOf("kp init")).toBeGreaterThan(text.indexOf("开发中"));
+    for (const cmd of ["apply", "check", "update", "reset"]) expect(text).toContain(`kp ${cmd}`);
+    expect(text).not.toMatch(/kp (init|sync)/);
   });
 
   test("kp init / kp sync 说明还在开发中，指向能用的命令，退出码 1", async () => {

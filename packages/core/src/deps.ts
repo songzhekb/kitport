@@ -243,8 +243,8 @@ export function planDeps(state: DepsState, req: DepsRequirements, homeDir: strin
     } else {
       actions.push({
         kind: "install-brew",
-        label: "Homebrew（macOS 软件包管理器）",
-        detail: "首次安装需下载 Xcode 命令行工具，约 10～20 分钟，中途会请你输入一次电脑密码",
+        label: "Homebrew",
+        detail: "macOS 软件包管理器，约 10～20 分钟，会请你输入一次电脑密码",
       });
     }
   }
@@ -255,8 +255,8 @@ export function planDeps(state: DepsState, req: DepsRequirements, homeDir: strin
     } else {
       actions.push({
         kind: "install-gh",
-        label: "gh（GitHub 官方命令行工具）",
-        detail: `用于登录 GitHub、读取私有清单${state.platform === "windows" ? "；一般不需要管理员权限，需要时会先提示再弹出授权窗口" : ""}`,
+        label: "gh",
+        detail: state.platform === "windows" ? "GitHub 官方命令行工具，可能需要管理员权限" : "GitHub 官方命令行工具",
       });
     }
   }
@@ -267,8 +267,8 @@ export function planDeps(state: DepsState, req: DepsRequirements, homeDir: strin
     } else {
       actions.push({
         kind: "install-mise",
-        label: "mise（管理 Node、Java、Python 等版本的工具）",
-        detail: state.platform === "windows" ? "一般不需要管理员权限，需要时会先提示再弹出授权窗口" : "用 Homebrew 安装",
+        label: "mise",
+        detail: `版本管理工具${state.platform === "windows" ? "，可能需要管理员权限" : ""}`,
       });
     }
 

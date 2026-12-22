@@ -64,7 +64,7 @@ describe("detectDepsState + planDeps", () => {
     expect(plan.blocker).toBeUndefined();
     expect(plan.actions.map((a) => a.kind)).toEqual(["install-gh", "install-mise", "enable-mise-shims"]);
 
-    expect(plan.actions.map((a) => a.label).join("\n")).toContain("GitHub 官方命令行工具");
+    expect(plan.actions[0]!.detail).toContain("GitHub 官方命令行工具");
     // 可能弹授权窗口的两项都要事先说明
     expect(plan.actions.slice(0, 2).every((a) => a.detail.includes("管理员权限"))).toBe(true);
     expect(plan.conflictingManagers).toEqual(["nvm"]);

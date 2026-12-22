@@ -230,10 +230,10 @@ export function formatGitHubCheckResult(result: GitHubCheckResult, retryCommand?
     }
     if (result.proxy.unsupported && !result.proxy.url) {
       const u = result.proxy.unsupported;
-      lines.push(`  提示：检测到 ${describeUnsupportedProtocol(u.url)}（${u.url}，${describeProxySource(u)}），kitport 暂不支持，已按直连检查。`);
+      lines.push(`提示：检测到 ${describeUnsupportedProtocol(u.url)}（${u.url}，${describeProxySource(u)}），kitport 暂不支持，已按直连检查。`);
     }
     if (result.proxy.pacUrl && !result.proxy.url) {
-      lines.push(`  提示：检测到系统自动代理脚本（PAC：${result.proxy.pacUrl}），kitport 无法直接读取，已按直连检查。`);
+      lines.push(`提示：检测到系统自动代理脚本（PAC：${result.proxy.pacUrl}），kitport 无法直接读取，已按直连检查。`);
     }
     return maskProxyCredentials(lines.join("\n"));
   }
@@ -242,49 +242,39 @@ export function formatGitHubCheckResult(result: GitHubCheckResult, retryCommand?
   if (unsupportedBlocksDirect(result.proxy)) {
     const u = result.proxy.unsupported!;
     // 原因只有一个：Bun 用不了 HTTPS_PROXY 里的非 HTTP 代理。不逐个列地址，也不附 Bun 的英文原始报错
-    lines.push(`✗ 无法访问 GitHub（kitport 暂不支持环境变量 ${u.envVar} 中的 ${describeUnsupportedProtocol(u.url)}）`);
-  } else if (failed.length === 1) {
-    const only = failed[0]!;
-    lines.push(`✗ 无法访问 GitHub（${only.host}：${describeFailure(only, result.timeoutMs)}）`);
+    lines.push(`✗ 无法访问 GitHub：kitport 不支持 ${u.envVar} 里的 ${describeUnsupportedProtocol(u.url)}（${u.url}）`);
   } else {
-    lines.push(`✗ 无法访问 GitHub（以下 ${failed.length} 个地址不通）：`);
+    // 多个地址通常是同一个原因：原因相同的合在一起
+    const byReason = new Map<string, string[]>();
     for (const ep of failed) {
-      lines.push(`  · ${ep.host}：${describeFailure(ep, result.timeoutMs)}`);
+      const reason = describeFailure(ep, result.timeoutMs);
+      byReason.set(reason, [...(byReason.get(reason) ?? []), ep.host]);
     }
+    const reasons = [...byReason].map(([reason, hosts]) => (failed.length === result.endpoints.length && byReason.size === 1 ? reason : `${hosts.join("、")} ${reason}`));
+    lines.push(`✗ 无法访问 GitHub：${reasons.join("；")}`);
   }
 
   if (result.proxy.url) {
-    lines.push(`  当前使用的代理：${result.proxy.url}（${describeProxySource(result.proxy)}）`);
+    lines.push(`当前使用的代理：${result.proxy.url}（${describeProxySource(result.proxy)}）`);
   }
-
-  lines.push("");
-  lines.push("kitport 的清单保存在 GitHub，kitport 本身和运行环境也从 GitHub 下载，现在继续很可能中途失败。");
-  lines.push("本机没有做任何改动。");
 
   const hints: string[] = [];
   const u = result.proxy.unsupported;
   if (u && unsupportedBlocksDirect(result.proxy)) {
-    hints.push(`环境变量 ${u.envVar} 设置的是 ${describeUnsupportedProtocol(u.url)}（${u.url}），kitport 暂不支持。请改成 HTTP 代理地址，或取消这个环境变量后重试。`);
+    hints.push(`请改成 HTTP 代理地址，或取消这个环境变量。`);
   } else if (u && !result.proxy.url) {
-    hints.push(`检测到 ${describeUnsupportedProtocol(u.url)}（${u.url}，${describeProxySource(u)}），kitport 暂不支持，已按直连检查。如需代理，请把 HTTPS_PROXY 环境变量设为 HTTP 代理地址后重试。`);
+    hints.push(`kitport 不支持 ${describeUnsupportedProtocol(u.url)}（${u.url}，${describeProxySource(u)}）。需要代理时，请把 HTTPS_PROXY 设为 HTTP 代理地址。`);
   } else if (result.proxy.pacUrl) {
-    hints.push(`检测到系统使用了自动代理配置（PAC：${result.proxy.pacUrl}），kitport 无法直接读取，请手动设置 HTTPS_PROXY 环境变量。`);
+    hints.push(`kitport 读不了系统的自动代理配置（PAC：${result.proxy.pacUrl}），请设置 HTTPS_PROXY。`);
   } else if (!result.proxy.url && failed.some((e) => e.errorKind === "timeout" || e.errorKind === "network")) {
-    hints.push("如使用代理，请设置 HTTPS_PROXY 环境变量后重试。");
+    hints.push("使用代理时，请设置 HTTPS_PROXY。");
   }
   if (failed.some((e) => e.errorKind === "tls")) {
-    hints.push("检测到证书校验失败（常见于公司网络会替换 HTTPS 证书）。请向 IT 部门索取公司根证书，并设置 NODE_EXTRA_CA_CERTS 指向该证书文件后重试。");
+    hints.push("公司网络可能替换了证书：请向 IT 部门要公司根证书，并把 NODE_EXTRA_CA_CERTS 设为它的路径。");
   }
 
-  if (hints.length > 0) {
-    lines.push("");
-    for (const h of hints) lines.push(h);
-  }
-
-  if (retryCommand) {
-    lines.push("");
-    lines.push(`请确认网络可以访问 GitHub 后，重新运行  ${retryCommand}`);
-  }
+  lines.push(...hints);
+  if (retryCommand) lines.push(`处理好后重新运行 ${retryCommand}`);
 
   return maskProxyCredentials(lines.join("\n"));
 }

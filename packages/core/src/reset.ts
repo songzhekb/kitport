@@ -1,5 +1,5 @@
 // kp reset：清空测试环境，方便从头再测一遍。
-// 只默认删除有记录的「kitport 装的」；其他的只列出来，用户按编号明确指定才删。不碰 nvm 等版本管理器，也不删 kp 本身和备份。
+// 每一项都有编号：输入 yes 删除有记录的「kitport 装的」全部，输入编号就只删选中的。不碰 nvm 等版本管理器，也不删 kp 本身和备份。
 import { defaultFixFor, versionMatches } from "./apply.ts";
 import { backupStamp, failureReason, joinFor } from "./common.ts";
 import { removeShimsFromPath, restoreWindowsAppsOrder, type DepsState } from "./deps.ts";
@@ -59,7 +59,7 @@ export function planReset({ deps, machine, ghLoggedIn, installed, manifest }: Re
     packages.set(key, { record: { kind: "package", name }, label, recorded: has("package", name), installer });
   };
   for (const [id, spec] of Object.entries(manifest?.packages ?? {})) {
-    if (machine.platform === "windows" && spec.winget) addPackage(`${id}（${spec.winget}）`, spec.winget, "winget");
+    if (machine.platform === "windows" && spec.winget) addPackage(id, spec.winget, "winget");
     else if (machine.platform === "macos" && spec.brew) addPackage(id, spec.brew, "brew");
     else if (machine.platform === "macos" && spec.cask) addPackage(id, spec.cask, "cask");
   }
@@ -71,22 +71,57 @@ export function planReset({ deps, machine, ghLoggedIn, installed, manifest }: Re
   items.push(...packages.values());
 
   const order = installed.find((r) => r.kind === "path-order");
-  if (order) items.push({ record: order, label: "PATH 的顺序（恢复成 kitport 调整前的样子）", recorded: true });
-  if (deps.miseShimsEnabled) items.push({ record: { kind: "shims" }, label: "PATH 里的 mise 目录（改动前先备份）", recorded: has("shims") });
-  if (deps.miseInstalled) items.push({ record: { kind: "mise" }, label: "mise（删掉后，它装的版本都不能再用）", recorded: has("mise") });
-  if (ghLoggedIn) items.push({ record: { kind: "login" }, label: "gh 的 GitHub 登录状态", recorded: has("login") });
-  if (deps.ghInstalled) items.push({ record: { kind: "gh" }, label: "gh（GitHub CLI）", recorded: has("gh") });
+  if (order) items.push({ record: order, label: "PATH 的顺序", recorded: true });
+  if (deps.miseShimsEnabled) items.push({ record: { kind: "shims" }, label: "PATH 里的 mise 目录", recorded: has("shims") });
+  if (deps.miseInstalled) items.push({ record: { kind: "mise" }, label: "mise", recorded: has("mise") });
+  if (ghLoggedIn) items.push({ record: { kind: "login" }, label: "GitHub 登录", recorded: has("login") });
+  if (deps.ghInstalled) items.push({ record: { kind: "gh" }, label: "gh", recorded: has("gh") });
 
   return [...items.filter((i) => i.recorded), ...items.filter((i) => !i.recorded)];
 }
 
-export function formatResetPlan(items: ResetItem[]): string {
-  const row = (i: ResetItem) => `  ${String(items.indexOf(i) + 1).padStart(2)}  ${i.label}`;
-  const [mine, others] = [items.filter((i) => i.recorded), items.filter((i) => !i.recorded)];
-  const lines = ["清空测试环境（kp 本身、备份、nvm 等版本管理器都不会动）"];
-  if (mine.length > 0) lines.push("", "kitport 装的：", ...mine.map(row));
-  if (others.length > 0) lines.push("", "本机已有，没有记录是 kitport 装的（默认保留；v0.0.2 及以前装的也在这里）：", ...others.map(row));
-  return lines.join("\n");
+const isPath = (i: ResetItem) => i.record.kind === "shims" || i.record.kind === "path-order";
+const labels = (items: ResetItem[]) => items.filter((i) => !isPath(i)).map((i) => i.label);
+
+/** 可以按编号选择的一行；gh 和它的登录状态、mise 和它的 PATH 设置各合成一行 */
+export interface ResetChoice {
+  label: string;
+  recorded: boolean;
+  items: ResetItem[];
+}
+
+/** kitport 装的排在前面，编号从 1 开始，两组连续 */
+export function resetChoices(items: ResetItem[]): ResetChoice[] {
+  const removesMise = items.some((i) => i.recorded && i.record.kind === "mise");
+  return [true, false].flatMap((recorded) => {
+    const group = items.filter((i) => i.recorded === recorded);
+    const find = (kind: InstalledRecord["kind"]) => group.find((i) => i.record.kind === kind);
+    const [mise, gh, login] = [find("mise"), find("gh"), find("login")];
+    const paths = group.filter(isPath);
+    return group.flatMap((i): ResetChoice[] => {
+      if (i === mise) return [{ label: "mise（版本管理工具）", recorded, items: [...paths, i] }];
+      if (isPath(i)) return mise || i !== paths[0] ? [] : [{ label: "恢复用户 PATH", recorded, items: paths }];
+      if (i === login && gh) return [];
+      if (i === gh && login) return [{ label: "gh（包括 GitHub 登录）", recorded, items: [login, gh] }];
+      // 不选它，也会因为 mise 被删而不能用
+      const byMise = i.record.kind === "runtime" || i.record.kind === "tool";
+      return [{ label: byMise && !recorded && removesMise ? `${i.label}（由 mise 安装）` : i.label, recorded, items: [i] }];
+    });
+  });
+}
+
+export function formatResetPlan(choices: ResetChoice[]): string {
+  const rows = (recorded: boolean) =>
+    choices.flatMap((c, n) => (c.recorded === recorded ? [`${n + 1}. ${c.label}`] : []));
+  const [mine, others] = [rows(true), rows(false)];
+  return [...(mine.length > 0 ? ["kitport 装的：", ...mine] : []), ...(others.length > 0 ? ["其他已有的：", ...others] : [])].join("\n");
+}
+
+/** 选好以后、输入 yes 之前再说一遍要删什么 */
+export function describeResetPick(items: ResetItem[]): string {
+  const names = labels(items).join("、");
+  if (!names) return "将恢复用户 PATH";
+  return `将删除：${names}${items.some(isPath) ? "，并恢复用户 PATH" : ""}`;
 }
 
 export interface ResetResult {
@@ -102,7 +137,7 @@ export async function executeReset(
   items: ResetItem[],
   sys: Sys,
   machine: MachineState,
-  options: { onProgress?: (line: string) => void; now?: Date } = {},
+  options: { onProgress?: (text: string) => void; now?: Date } = {},
 ): Promise<ResetResult[]> {
   const results: ResetResult[] = [];
   const stamp = backupStamp(options.now);
@@ -121,7 +156,7 @@ export async function executeReset(
 
   const ordered = [...items].sort((a, b) => ORDER.indexOf(a.record.kind) - ORDER.indexOf(b.record.kind));
   for (const [i, item] of ordered.entries()) {
-    options.onProgress?.(`[${i + 1}/${ordered.length}] 正在删除 ${item.label}…`);
+    options.onProgress?.(`[${i + 1}/${ordered.length}] 正在${isPath(item) ? "恢复用户 PATH" : `删除 ${item.label}`}…`);
     const { kind, name } = item.record;
     let error: string | undefined;
     let backupPath: string | undefined;
@@ -168,10 +203,17 @@ export async function executeReset(
   return results;
 }
 
-export function formatResetResult(results: ResetResult[]): string {
-  const lines = results.map((r) => (r.error ? `  ✗ ${r.item.label}：${r.error}` : `  ✓ ${r.item.label}`));
-  for (const r of results) if (r.backupPath) lines.push(`  原设置已备份到：${r.backupPath}`);
-  const failed = results.filter((r) => r.error).length;
-  lines.push("", failed > 0 ? `${failed} 项没有删掉，其余已删除。` : "✓ 已清空。", "⚠ 请打开一个新的终端窗口，再重新测试。");
+/** retry：重新测试要运行的命令 */
+export function formatResetResult(results: ResetResult[], retry: string): string {
+  const ok = results.filter((r) => !r.error).map((r) => r.item);
+  const failed = results.filter((r) => r.error);
+  const names = labels(ok);
+  const lines: string[] = [];
+  if (names.length > 0) lines.push(`✓ 已删除：${names.join("、")}`);
+  if (ok.some(isPath) && !failed.some((r) => isPath(r.item))) lines.push("✓ 用户 PATH 已恢复原样");
+  for (const r of failed) lines.push(`✗ ${r.item.label} 没有成功：${r.error}`);
+  lines.push(failed.length > 0 ? "处理好后重新运行 kp reset，会继续处理剩下的。" : `打开新终端，运行 ${retry} 就可以重新测试。`);
+  const backup = results.find((r) => r.backupPath)?.backupPath;
+  if (backup) lines.push(`改动前的设置备份在 ${backup.replace(/[\\/][^\\/]+$/, "")}`);
   return lines.join("\n");
 }

@@ -246,8 +246,8 @@ export function formatInstallSummary(result: Pick<InstallResult, "results">, opt
     blocks.push(
       [
         `✗ ${failed.length} 项没装好${failed.length < result.results.length ? `，其余 ${result.results.length - failed.length} 项成功` : ""}`,
-        ...failed.map((f) => `  ${f.step.name}：${f.error ?? "失败"}`),
-        "  处理好后重新运行 kp apply，已经装好的会自动跳过。",
+        ...failed.map((f) => `· ${f.step.name}：${f.error ?? "失败"}`),
+        "处理好后重新运行 kp apply，已经装好的会自动跳过。",
       ].join("\n"),
     );
     if (usable) blocks.push(`✓ ${usable}`);
@@ -260,5 +260,5 @@ export function formatInstallSummary(result: Pick<InstallResult, "results">, opt
   }
   if (options.backupDir) next.push(`改动前的设置备份在 ${options.backupDir}`);
   if (next.length > 0) blocks.push(next.join("\n"));
-  return blocks.join("\n\n");
+  return blocks.join("\n");
 }

@@ -159,9 +159,8 @@ describe("CLI kp apply", () => {
     expect(prompts).toHaveLength(1);
     expect(sys.execCalls.some((c) => c.args.includes("jdx.mise"))).toBe(false);
     const text = out.join("\n");
-    expect(text).toContain("要登录 GitHub，需要先安装");
-    expect(text).toContain("  2. 运行 gh auth login 登录 GitHub");
-    expect(text).toContain("  3. 重新运行 kp apply github:acme/team-env");
+    expect(text).toContain("私有仓库要先登录 GitHub，需要安装：gh（");
+    expect(text).toContain("然后运行：\ngh auth login\nkp apply github:acme/team-env");
     // 不重复显示通用的「打开新终端」提示，也不误报「未安装 gh」
     expect(text).not.toContain("打开新终端就能用");
     expect(err.join("\n")).not.toContain("未安装 GitHub CLI");
@@ -237,7 +236,7 @@ describe("CLI kp apply", () => {
     const code = await runCli(["apply", "./team.kit.yaml"], sys, io);
     expect(code).toBe(0);
     expect(prompts).toHaveLength(1);
-    expect(prompts[0]).toBe("\n回车安装，输入编号跳过（如 1 3），s 只装开发工具，n 取消：");
+    expect(prompts[0]).toBe("回车安装，输入编号跳过（如 1 3-5），s 只装开发工具，n 取消：");
     const installs = sys.execCalls
       .filter((c) => ["install", "use"].includes(c.args[0]!))
       .map((c) => `${c.command} ${c.args.slice(0, 3).join(" ")}`);
@@ -284,7 +283,7 @@ describe("CLI kp apply", () => {
     expect(sys.execCalls.some((c) => c.args[0] === "install" && c.args.includes("Git.Git"))).toBe(true);
     const text = out.join("\n");
     expect(text).toContain("✗ 1 项没装好，其余 1 项成功");
-    expect(text).toContain("  zed：安装程序哈希不匹配（退出码 1）");
+    expect(text).toContain("· zed：安装程序哈希不匹配（退出码 1）");
     expect(text).toContain("处理好后重新运行 kp apply，已经装好的会自动跳过");
   });
 
@@ -308,7 +307,7 @@ describe("CLI kp apply", () => {
     const code = await runCli(["apply", "./team.kit.yaml"], sys, io);
     expect(code).toBe(0);
     expect(sys.httpCalls).toEqual([]);
-    expect(prompts).toEqual(["\n继续？[Y/n] "]);
+    expect(prompts).toEqual(["继续？[Y/n] "]);
     const text = out.join("\n");
     expect(text).toContain("打开新终端就能用");
     expect(text).not.toContain("不需要安装任何东西");
@@ -372,7 +371,7 @@ describe("CLI kp apply", () => {
     expect(code).toBe(1);
     expect(sys.execCalls.some((c) => c.args.includes("ZedIndustries.Zed"))).toBe(true);
     const text = out.join("\n");
-    expect(text).toContain("  node：mise 没装成功（见上方），这一项没有安装");
+    expect(text).toContain("· node：mise 没装成功（见上方），这一项没有安装");
     expect(text).not.toContain("如果刚装好");
   });
 
@@ -426,8 +425,8 @@ runtimes:
     expect(err).toEqual([SCANNING]);
     const text = out.join("\n");
     expect(text).not.toContain("git"); // 已经装好的不提
-    expect(text).toContain("   1  node 22.11.0\n");
-    expect(text).toContain("   2  zed（ZedIndustries.Zed）\n");
+    expect(text).toContain("1. node 22.11.0\n");
+    expect(text).toContain("2. zed（ZedIndustries.Zed）\n");
   });
 
   test("github: 清单先检查 GitHub 连通性，不通时立即停止", async () => {
@@ -475,7 +474,7 @@ runtimes:
     expect(code).toBe(0);
     expect(err).toEqual([SCANNING]);
     expect(out.join("\n")).toContain("github:acme/team-env/kit.yaml");
-    expect(out.join("\n")).toContain("   1  git（Git.Git）");
+    expect(out.join("\n")).toContain("1. git（Git.Git）");
   });
 
   test("本地清单 extends GitHub 清单时，也先检查 GitHub 连通性", async () => {
@@ -493,8 +492,8 @@ runtimes:
     const code = await runCli(["apply", "./my.kit.yaml", "--dry-run"], sys, io);
     expect(code).toBe(1);
     const text = err.join("\n");
-    expect(text).toContain("✗ 无法访问 GitHub（github.com：5 秒内无响应）");
-    expect(text).toContain("重新运行  kp apply ./my.kit.yaml --dry-run");
+    expect(text).toContain("✗ 无法访问 GitHub：github.com 5 秒内无响应");
+    expect(text).toContain("重新运行 kp apply ./my.kit.yaml --dry-run");
     expect(text).not.toContain(SCANNING);
     expect(sys.execCalls).toEqual([]);
   });
@@ -554,7 +553,7 @@ describe("CLI kp apply：计划与提示", () => {
     const { out, prompts, io } = captureIO(false);
     await runCli(["apply", "./team.kit.yaml"], sys, io);
     expect(out.join("\n")).not.toContain("Homebrew");
-    expect(out.join("\n")).toContain("要安装：\n   1  node 22");
+    expect(out.join("\n")).toContain("要安装：\n1. node 22");
     expect(prompts).toHaveLength(1);
   });
 
@@ -672,7 +671,7 @@ describe("CLI kp apply：计划与提示", () => {
       const { err, io } = captureIO();
       const code = await runCli(["apply", "github:acme/team-env", "--yes"], sys, { ...io, isInteractive: () => interactive });
       expect(code).toBe(1);
-      expect(err.join("\n")).toContain("请先运行 gh auth login 登录 GitHub，再重新运行 kp apply github:acme/team-env");
+      expect(err.join("\n")).toContain("请先运行 gh auth login，再重新运行 kp apply github:acme/team-env");
       expect(sys.execCalls.some((c) => c.args[1] === "login")).toBe(interactive);
       expect(sys.execCalls.some((c) => c.args.includes("jdx.mise"))).toBe(false);
     }
@@ -733,8 +732,8 @@ describe("CLI kp apply：计划与提示", () => {
       { kind: "runtime", name: "node", version: "22" },
       { kind: "package", name: "ZedIndustries.Zed" },
     ]);
-    expect(err).toContain("[1/3] node 22 ✓  （总进度 33%）");
-    expect(err).toContain("[3/3] zed ✓  （总进度 100%）");
+    expect(err).toContain("[1/3] node 22 ✓（总进度 33%）");
+    expect(err).toContain("[3/3] zed ✓（总进度 100%）");
     expect(err.join("\n")).not.toMatch(/\d+ 秒/);
   });
 
