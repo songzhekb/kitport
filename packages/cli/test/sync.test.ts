@@ -40,7 +40,7 @@ describe("第一次 kp sync", () => {
     expect(installs(sys)).toEqual(["GitHub.cli", "jdx.mise", "node@20.11.0", "python@3.12", "jqlang.jq"]);
     // 之后不写地址也能检查
     expect(JSON.parse(await sys.readFile("C:\\Users\\demo\\.kitport\\state.json")).lastManifest).toBe("github:alice/my-kit");
-    expect((await sync(sys, [], [])).text).toContain("本机已经和清单一致");
+    expect((await sync(sys, [], [])).text).toContain("本机和清单一致");
   });
 
   test("版本已经用 nvm 装好：不重装，也不接管", async () => {

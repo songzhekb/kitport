@@ -50,18 +50,18 @@ describe("没有写版本读取方法的工具", () => {
     expect(calls).toEqual(["ruby@3.3.6"]);
   });
 
-  test("被电脑上原来的挡住：不再显示正常，写明是哪一份和怎么处理", async () => {
+  test("被本机原来的挡住：不再显示正常，写明是哪一份和怎么处理", async () => {
     const report = await check("ruby", RUBY, { ruby: "C:\\Ruby31\\bin\\ruby.exe" });
     expect(report.ok).toBe(false);
     expect(formatCheckReport(report)).toBe(
       [
         "清单：team.kit.yaml",
         "✗ 1 项和清单不一致",
-        "· ruby：要求 3.3，现在用的是电脑上原来的版本（C:\\Ruby31\\bin\\ruby.exe）",
+        "· ruby：要求 3.3，现在用的是本机原来的版本（C:\\Ruby31\\bin\\ruby.exe）",
         "怎么修：ruby：卸载原来那份，或把 C:\\Ruby31\\bin 移到 PATH 的最后",
       ].join("\n"),
     );
-    expect(formatShadowedVersions(report)).toStartWith("⚠ ruby 正在用电脑上原来的版本，清单的 3.3 没有生效\n");
+    expect(formatShadowedVersions(report)).toStartWith("⚠ ruby 正在用本机原来的版本，清单的 3.3 没有生效\n");
     expect(inactiveNames(report)).toEqual(new Set(["ruby"]));
     expect(isConfirmed(report)).toBe(true);
   });

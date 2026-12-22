@@ -91,7 +91,7 @@ export async function pickApps(scan: AppScan, env: RuntimeScan, screen: Screen):
 export async function pickVersions(env: RuntimeScan, screen: Screen): Promise<{ runtimes: ScannedRuntime[]; tools: ScannedTool[] } | undefined> {
   const rows = versionRows(env);
   if (rows.length === 0) return { runtimes: [], tools: [] };
-  const notes = [{ text: "这台电脑上现有的安装保持不变" }, ...env.warnings.map(warn)];
-  const chosen = await pick(screen, { title: "在其他电脑上也装这些版本吗？", rows, picked: new Set(rows), enter: "下一步", long: true, notes: () => notes });
+  const notes = [{ text: "本机现有的安装不变" }, ...env.warnings.map(warn)];
+  const chosen = await pick(screen, { title: "其他电脑也装这些版本？", rows, picked: new Set(rows), enter: "下一步", long: true, notes: () => notes });
   return chosen && { runtimes: chosen.flatMap((r) => r.runtime ?? []), tools: chosen.flatMap((r) => r.tool ?? []) };
 }

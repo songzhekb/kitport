@@ -630,7 +630,7 @@ describe("PATH 修复建议", () => {
   test("formatShadowedVersions：只报 kp apply 解决不了的；还没设为默认时不报", async () => {
     const text = formatShadowedVersions(await run({ [SYSTEM]: DIR }))!;
     // 怎么处理放在 kp check 里
-    expect(text).toBe("⚠ node 正在用电脑上原来的 24.22.1，清单的 22.11.0 没有生效\n想用清单的 node，运行 kp check 查看处理方法。");
+    expect(text).toBe("⚠ node 正在用本机原来的 24.22.1，清单的 22.11.0 没有生效\n想用清单的 node，运行 kp check 查看处理方法。");
     // 已经说明了没有生效，其他都确认过，不用再让用户运行 kp check 确认
     expect(isConfirmed(await run({ [SYSTEM]: DIR }))).toBe(true);
     expect(isConfirmed(await run({ [SYSTEM]: DIR }, false))).toBe(false);

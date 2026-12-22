@@ -89,7 +89,7 @@ describe("kp apply 的勾选画面", () => {
     }
     // 画面上有了，不再输出编号清单
     expect(out).not.toContain("1. node");
-    expect(busy).toContain("正在扫描本机已安装的软件和运行环境…");
+    expect(busy).toContain("正在扫描本机…");
   });
 
   test("取消时什么都不装", async () => {
@@ -99,7 +99,7 @@ describe("kp apply 的勾选画面", () => {
       expect(code).toBe(0);
       expect(installs).toEqual([]);
       expect(sys.userEnvWrites).toEqual([]);
-      expect(out).toContain("已取消，本机没有做任何改动");
+      expect(out).toContain("已取消，本机没有改动");
     }
   });
 
