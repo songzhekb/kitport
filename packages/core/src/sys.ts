@@ -3,7 +3,7 @@
 //   - 运行时用 createRealSys()（Bun / Node 专有 API 只出现在本文件，方便以后换成 Go）
 //   - 测试时用 createFakeSys()，无需真实软件或网络即可测试
 import { existsSync } from "node:fs";
-import { access, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname } from "node:path";
 
@@ -127,6 +127,8 @@ export interface Sys {
   renameFile(from: string, to: string): Promise<void>;
   exists(path: string): Promise<boolean>;
   readDir(path: string): Promise<string[]>;
+  /** 是不是链接（含 Windows 的目录联接）；路径不存在时返回 false */
+  isLink(path: string): Promise<boolean>;
   /** 读取 Windows 注册表单个键值；键/值不存在或非 Windows 时返回 undefined */
   readRegistryValue(keyPath: string, valueName: string): Promise<RegistryValue | undefined>;
   /** 读取 Windows 用户环境变量的原始文字和注册表类型（非 Windows 时返回空） */
@@ -389,6 +391,7 @@ export function createRealSys(): Sys {
       }
     },
     readDir: (path) => readdir(path),
+    isLink: (path) => lstat(path).then((s) => s.isSymbolicLink(), () => false),
     readRegistryValue,
     readUserEnv: async (name) => {
       if (platform !== "windows") return { value: "" };

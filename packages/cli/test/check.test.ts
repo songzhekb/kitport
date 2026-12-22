@@ -106,6 +106,6 @@ runtimes:
     expect(await runCli(["check", "nofile.yaml"], sys, captureIO().io)).toBe(1);
     const { err, io } = captureIO();
     expect(await runCli(["check"], sys, io)).toBe(1);
-    expect(err.join("\n")).toContain("还没有清单？参考示例写一份");
+    expect(err.join("\n")).toContain("还没有清单？运行 kp init 生成一份");
   });
 });

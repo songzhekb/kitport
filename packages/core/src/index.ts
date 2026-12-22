@@ -1,6 +1,6 @@
-export const VERSION = "0.0.10";
+export const VERSION = "0.1.0";
 
-export { classifyWindows, filtersSchemaVersion } from "./filters.ts";
+export { classifyBrew, classifyStore, classifyWindows, filtersSchemaVersion } from "./filters.ts";
 export type { Verdict, WindowsItem } from "./filters.ts";
 
 export { formatError, loadManifest, MAX_EXTENDS_DEPTH, parseManifest, SCHEMA_VERSION } from "./manifest.ts";
@@ -32,7 +32,7 @@ export type {
   ProxySource,
 } from "./network.ts";
 
-export { addInstalled, readInstalled, readLastManifest, readUpdateCheck, removeInstalled, saveLastManifest, saveUpdateCheck } from "./state.ts";
+export { addInstalled, readInitDraft, readInstalled, readLastManifest, readUpdateCheck, removeInstalled, saveInitDraft, saveLastManifest, saveUpdateCheck } from "./state.ts";
 export type { InstalledKind, InstalledRecord, UpdateCheck } from "./state.ts";
 export { depNames, formatReview, reviewNotes, reviewPrompt, reviewRows, parseNumbers, parseReviewAnswer, reviewNames, withoutSteps } from "./review.ts";
 export type { ReviewAnswer, ReviewRow } from "./review.ts";
@@ -45,8 +45,14 @@ export { proxyEnvFor } from "./network.ts";
 export { createManifestReader, DEFAULT_GITHUB_MANIFEST_PATH, isGitHubRef, parseGitHubRef, suggestGitHubRef } from "./manifest-reader.ts";
 export type { CreateManifestReaderOptions, GitHubManifestRef } from "./manifest-reader.ts";
 
-export { parseBrewInstalled, parseMiseList, parseWingetExport, rescanMise, scanMachine } from "./scan.ts";
-export type { InstalledMiseEntry, MachineState } from "./scan.ts";
+export { parseBrewInstalled, parseMiseList, parseWingetExport, rescanMise, addStoreApps, scanFor, scanMachine } from "./scan.ts";
+export type { InstalledMiseEntry, MachineState, WingetPackage } from "./scan.ts";
+export { isSameApp, scanApps } from "./scan-apps.ts";
+export type { AppScan, AppSource, ScannedApp } from "./scan-apps.ts";
+export { detectJavaVendor, scanRuntimes } from "./scan-runtimes.ts";
+export type { RuntimeScan, ScannedRuntime, ScannedTool } from "./scan-runtimes.ts";
+export { findInstalledStoreIds, listStorePackages, lookupStorePackages, parseStoreProducts } from "./store.ts";
+export type { InstalledStorePackages, StoreLookup, StorePackage, StoreProduct } from "./store.ts";
 
 export { planApply, versionMatches } from "./apply.ts";
 export type {
@@ -130,3 +136,11 @@ export {
   sha256,
 } from "./self-update.ts";
 export type { SelfUpdateOptions, SelfUpdateResult } from "./self-update.ts";
+
+export { formatManifest } from "./manifest-writer.ts";
+export type { ManifestContent } from "./manifest-writer.ts";
+export { createKitRepo, currentAccount, DEFAULT_KIT_REPO_NAME, findKitRepos, inspectRepo, saveKitFile } from "./kit-repo.ts";
+export type { GitHubAccount, KitFile, KitRepo, KitRepoFailure, KitRepoFailureReason, KitRepoOptions, KitRepoResult, RepoInspection } from "./kit-repo.ts";
+export { categoryOf, findApp, packageKeyFor } from "./apps.ts";
+export type { AppCategory, AppInfo } from "./apps.ts";
+export { composeManifest, describeApp, withoutCurrent } from "./compose.ts";

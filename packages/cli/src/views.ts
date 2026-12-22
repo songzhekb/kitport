@@ -36,20 +36,30 @@ export interface PickListOptions<T extends PickRow> {
   enter: string;
   /** 根据当前勾选显示的说明 */
   notes?: () => Note[];
+  /** 列表可能很长：可以搜索（/）和全选（a），也可以一项都不选 */
+  long?: boolean;
+  /** 默认不显示的行，按 h 显示后也可以勾选；勾选过的一直显示 */
+  more?: T[];
 }
 
-/** 勾选列表。onKey 返回 next（已勾选至少一项）或 cancel；其他按键在里面处理，由调用方重画 */
+/** 勾选列表。onKey 返回 next（已勾选至少一项，long 时可以不选）或 cancel；其他按键在里面处理，由调用方重画 */
 export function createPickList<T extends PickRow>(screen: Screen, options: PickListOptions<T>) {
-  const { rows, picked } = options;
+  const { picked, more = [] } = options;
+  const rows = [...options.rows, ...more];
   const width = columnWidth(rows.map((r) => r.name));
   let cursor = 0;
   let hint = "";
+  let query = "";
+  let typing = false;
+  let showMore = false;
+  const visible = () => rows.filter((r) => (showMore || !more.includes(r) || picked.has(r)) && `${r.name} ${r.detail ?? ""}`.toLowerCase().includes(query.toLowerCase()));
   return {
     draw(): void {
       const body: string[] = [];
       let focus = 0;
-      for (const [i, row] of rows.entries()) {
-        if (row.group !== rows[i - 1]?.group) body.push(`  ${gray(row.group)}`);
+      const shown = visible();
+      for (const [i, row] of shown.entries()) {
+        if (row.group !== shown[i - 1]?.group) body.push(`  ${gray(row.group)}`);
         if (i === cursor) focus = body.length;
         const name = padTo(row.name, width);
         const detail = row.detail ?? "";
@@ -58,11 +68,22 @@ export function createPickList<T extends PickRow>(screen: Screen, options: PickL
         body.push(`${i === cursor ? accent("❯") : " "} ${text}`);
       }
       const notes = noteLines(options.notes?.() ?? [], screen.columns());
-      const keys = ["↑↓ 移动", "空格 勾选", `回车 ${options.enter}`, "q 取消"];
+      if (shown.length === 0) body.push(`  ${gray("没有找到")}`);
+      const keys = typing
+        ? ["输入文字筛选", "回车 确定", "Esc 清除"]
+        : [
+            "↑↓ 移动",
+            "空格 勾选",
+            ...(options.long ? ["a 全选", "/ 搜索"] : []),
+            ...(more.length > 0 ? [showMore ? "h 收起" : `h 显示隐藏的 ${more.length} 项`] : []),
+            `回车 ${options.enter}`,
+            "q 取消",
+          ];
       const header = [`  ${bold(options.title)}${options.subtitle ? `   ${gray(options.subtitle)}` : ""}`];
       const footer = [
         "",
         ...notes,
+        ...(typing || query ? [`  搜索：${query}${typing ? gray("▏") : ""}`] : []),
         `  ${hint ? yellow(hint) : `已选 ${picked.size} 项`}`,
         `  ${gray(keys.join("   "))}`,
       ];
@@ -70,14 +91,40 @@ export function createPickList<T extends PickRow>(screen: Screen, options: PickL
     },
     onKey(key: string): "next" | "cancel" | undefined {
       hint = "";
-      const row = rows[cursor]!;
+      if (typing && key !== "ctrl-c" && key !== "close" && key !== "up" && key !== "down") {
+        if (key === "enter") {
+          typing = false;
+          return undefined;
+        }
+        if (key === "escape") [typing, query] = [false, ""];
+        else if (key === "backspace") query = [...query].slice(0, -1).join("");
+        else query += key === "space" ? " " : key;
+        cursor = 0;
+        return undefined;
+      }
+      const shown = visible();
+      const row = shown[cursor];
+      if (query && key === "escape") {
+        [query, cursor] = ["", 0];
+        return undefined;
+      }
       // Esc 也能取消，只是不提示
       if (key.toLowerCase() === "q" || key === "escape" || key === "ctrl-c" || key === "close") return "cancel";
-      if (key === "up") cursor = (cursor + rows.length - 1) % rows.length;
-      else if (key === "down") cursor = (cursor + 1) % rows.length;
-      else if (key === "space") picked.has(row) ? picked.delete(row) : picked.add(row);
+      if (key === "up") cursor = Math.max(0, (cursor + shown.length - 1) % Math.max(1, shown.length));
+      else if (key === "down") cursor = (cursor + 1) % Math.max(1, shown.length);
+      else if (key === "space" && row) picked.has(row) ? picked.delete(row) : picked.add(row);
+      else if (options.long && key === "/") [typing, query, cursor] = [true, "", 0];
+      else if (options.long && key === "a") {
+        const all = shown.every((r) => picked.has(r));
+        for (const r of shown) all ? picked.delete(r) : picked.add(r);
+      } else if (more.length > 0 && key === "h") {
+        showMore = !showMore;
+        // 显示时跳到这一组，收起时光标不超出列表
+        const next = visible();
+        cursor = showMore ? Math.max(0, next.findIndex((r) => more.includes(r))) : Math.min(cursor, Math.max(0, next.length - 1));
+      }
       else if (key === "enter") {
-        if (picked.size > 0) return "next";
+        if (picked.size > 0 || options.long) return "next";
         hint = "还没有勾选，按空格勾选";
       }
       return undefined;

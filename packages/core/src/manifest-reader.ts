@@ -31,7 +31,7 @@ export function parseGitHubRef(ref: string): GitHubManifestRef | undefined {
   if (parts.length < 2) return undefined;
   const [owner, repo, ...pathParts] = parts;
   if (!owner || !repo) return undefined;
-  if (!/^[A-Za-z0-9-]+$/.test(owner) || !/^[A-Za-z0-9._-]+$/.test(repo)) return undefined;
+  if (!/^[A-Za-z0-9_-]+$/.test(owner) || !/^[A-Za-z0-9._-]+$/.test(repo)) return undefined;
   const rawPath = pathParts.join("/").replace(/^\/+|\/+$/g, "");
   const normalizedPath = rawPath ? posix.normalize(rawPath) : DEFAULT_GITHUB_MANIFEST_PATH;
   if (normalizedPath === "." || normalizedPath === ".." || normalizedPath.startsWith("../")) return undefined;
@@ -41,7 +41,7 @@ export function parseGitHubRef(ref: string): GitHubManifestRef | undefined {
 /** 用户直接粘贴了 GitHub 网址或 owner/repo 时，给出正确写法（kitport 只读默认分支，网址里的分支名去掉） */
 export function suggestGitHubRef(input: string): string | undefined {
   const url = input.match(/^(?:https?:\/\/)?(?:www\.)?github\.com\/([^/\s?#]+)\/([^/\s?#]+?)(?:\.git)?(?:\/(?:blob|tree)\/[^/\s?#]+(?:\/([^\s?#]+))?)?\/?(?:[?#].*)?$/i);
-  const short = url ?? input.match(/^([A-Za-z0-9-]+)\/([A-Za-z0-9_-]+)$/);
+  const short = url ?? input.match(/^([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)$/);
   if (!short) return undefined;
   const ref = `github:${short[1]}/${short[2]}${short[3] ? `/${short[3]}` : ""}`;
   return parseGitHubRef(ref) ? ref : undefined;

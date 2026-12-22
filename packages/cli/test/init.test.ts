@@ -1,0 +1,125 @@
+import { describe, expect, test } from "bun:test";
+import { simulatedMachine } from "../../../scripts/demo.ts";
+import { runCli } from "../src/main.ts";
+import { fakeScreen } from "./fake-screen.ts";
+
+const DRAFT = "C:\\Users\\demo\\.kitport\\init-draft.yaml";
+
+/** answers：依次回答提问；keys：勾选画面里的按键（默认两页都直接回车） */
+async function init(sys: ReturnType<typeof simulatedMachine>, answers: string[], keys = "\r\r") {
+  const lines: string[] = [];
+  const say = (t: string) => void lines.push(t);
+  // 每个画面从头读一遍按键，所以按画面分开给
+  const pages = keys.match(/[^\r]*\r|[^\r]+$/g) ?? [];
+  const { screen } = fakeScreen("");
+  screen.readKeys = (onKey) => fakeScreen(pages.shift() ?? "").screen.readKeys(onKey);
+  const ask = async (prompt: string) => {
+    lines.push(prompt);
+    const answer = answers.shift();
+    if (answer === undefined) throw new Error(`没有准备回答：${prompt}`);
+    return answer;
+  };
+  const code = await runCli(["init"], sys, { out: say, err: say, ask, isInteractive: () => true, screen });
+  expect(answers).toEqual([]);
+  return { code, text: lines.join("\n") };
+}
+const exec = (sys: ReturnType<typeof simulatedMachine>, ...args: string[]) => sys.exec("gh", args);
+const savedKit = async (sys: ReturnType<typeof simulatedMachine>) => {
+  const res = await exec(sys, "api", "repos/alice/my-kit/contents/kit.yaml");
+  return res.exitCode === 0 ? Buffer.from(JSON.parse(res.stdout).content, "base64").toString() : undefined;
+};
+const wroteToGitHub = (sys: ReturnType<typeof simulatedMachine>) => sys.execCalls.some((c) => c.command === "gh" && c.args.includes("--method"));
+
+describe("kp init", () => {
+  test("从选择、安装 gh、登录到保存；保存后 kp check 直接能用这份清单", async () => {
+    const sys = simulatedMachine("nvm", 0);
+    const { code, text } = await init(sys, ["", "", ""]);
+    expect(code).toBe(0);
+    expect(text).toContain("将保存到 GitHub：alice/my-kit（私有仓库，新建）\n软件：1 项\n运行环境：node 20.11.0");
+    expect(text).toContain("✓ 清单已保存：https://github.com/alice/my-kit");
+    // 先选好，再说登录
+    expect(text.indexOf("开始？")).toBeLessThan(text.indexOf("登录 GitHub"));
+    expect(await savedKit(sys)).toContain('winget: "9P1WXPKB68KX"');
+    expect(await sys.exists(DRAFT)).toBe(false);
+    const out: string[] = [];
+    await runCli(["check"], sys, { out: (t) => void out.push(t), err: (t) => void out.push(t) });
+    expect(out.join("\n")).toContain("alice/my-kit");
+  });
+
+  test("保存前取消：没有动 GitHub；重新运行接着保存，不用重新选", async () => {
+    const sys = simulatedMachine("new", 0);
+    const first = await init(sys, ["", "", "n"]);
+    expect(first.code).toBe(0);
+    expect(first.text).toContain("没有保存。选好的内容已经留在本机");
+    expect(wroteToGitHub(sys)).toBe(false);
+
+    const second = await init(sys, ["", ""], "");
+    expect(second.text).toContain("上次选好的清单还没有保存到 GitHub：\n软件：1 项");
+    expect(second.code).toBe(0);
+    expect(await savedKit(sys)).toContain("snipaste");
+  });
+
+  test("仓库里已有不同的清单：直接回车不替换，回答 y 才替换", async () => {
+    const sys = simulatedMachine("new", 0);
+    await init(sys, ["", "", ""]);
+    const old = "schema_version: 1\n";
+    await sys.exec("gh", ["api", "repos/alice/my-kit/contents/kit.yaml"], { stdin: JSON.stringify({ content: Buffer.from(old).toString("base64") }) });
+    const kept = await init(sys, ["", ""]);
+    expect(kept.text).toContain("会整份换成这次选的");
+    expect(await savedKit(sys)).toBe(old);
+    expect((await init(sys, ["", "y"], "")).code).toBe(0);
+    expect(await savedKit(sys)).toContain("snipaste");
+  });
+
+  test("仓库名被别的仓库占用：换一个名字", async () => {
+    const sys = simulatedMachine("new", 0);
+    await sys.exec("winget", ["install", "--id", "GitHub.cli"]);
+    await exec(sys, "auth", "login");
+    await sys.exec("gh", ["api", "user/repos"], { stdin: JSON.stringify({ name: "my-kit", description: "别的" }) });
+    const { code, text } = await init(sys, ["", "a b", "kit2", ""]);
+    expect(code).toBe(0);
+    expect(text).toContain("alice/my-kit 已经存在，而且不是 kitport 的仓库。");
+    expect(text).toContain("✓ 清单已保存：https://github.com/alice/kit2");
+  });
+
+  test("一开始就取消、勾选时取消、什么都不选：不留草稿，不登录", async () => {
+    for (const [answers, keys] of [[["n"], ""], [[""], "q"], [[""], "a\ra\r"]] as [string[], string][]) {
+      const sys = simulatedMachine("nvm", 0);
+      expect((await init(sys, answers, keys)).code).toBe(0);
+      expect(await sys.exists(DRAFT)).toBe(false);
+      expect(sys.execCalls.some((c) => c.command === "gh")).toBe(false);
+    }
+  });
+
+  test("连不上 GitHub：扫描前就停；不是终端时不能运行", async () => {
+    const sys = simulatedMachine("new", 0);
+    sys.httpRequest = async () => ({ ok: false, error: "x", errorKind: "timeout" });
+    expect(await init(sys, [], "")).toMatchObject({ code: 1, text: expect.stringContaining("无法访问 GitHub") });
+    expect(sys.execCalls.some((c) => c.command === "winget")).toBe(false);
+    const err: string[] = [];
+    expect(await runCli(["init"], simulatedMachine("new", 0), { out: () => {}, err: (t) => void err.push(t) })).toBe(1);
+    expect(err[0]).toContain("要在终端里勾选");
+  });
+
+  test("软件没扫描出来：说明原因并停下，不存成空的清单", async () => {
+    const sys = simulatedMachine("new", 0);
+    const { exec: run } = sys;
+    sys.exec = (command, args = [], options) =>
+      command === "powershell" || args[0] === "export" ? Promise.resolve({ exitCode: 1, stdout: "", stderr: "坏了" }) : run(command, args, options);
+    const { code, text } = await init(sys, [""], "");
+    expect(code).toBe(1);
+    expect(text).toContain("无法读取已安装的软件（winget export 失败");
+    expect(wroteToGitHub(sys)).toBe(false);
+  });
+
+  test("gh 装不上：说明原因，选好的内容留在本机", async () => {
+    const sys = simulatedMachine("new", 0);
+    const { exec: run } = sys;
+    sys.exec = (command, args = [], options) =>
+      args.includes("GitHub.cli") ? Promise.resolve({ exitCode: 1, stdout: "", stderr: "网络断了" }) : run(command, args, options);
+    const { code, text } = await init(sys, ["", ""]);
+    expect(code).toBe(1);
+    expect(text).toContain("✗ gh：网络断了");
+    expect(await sys.exists(DRAFT)).toBe(true);
+  });
+});

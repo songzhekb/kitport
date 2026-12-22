@@ -164,6 +164,6 @@ if [ "$MODIFY_PATH" = "1" ]; then
 else
   ok "安装完成。没有修改 PATH，请用完整路径运行：$BIN_DIR/kp"
 fi
-say "按清单安装：${c_accent}kp apply owner/repo$c_off"
-say "清单怎么写：https://github.com/songzhekb/kitport/blob/main/docs/manifest.md"
+say "第一次使用：${c_accent}kp init$c_off"
+say "已经在其他电脑上用过：${c_accent}kp sync$c_off"
 [ "$backed_up" = "0" ] || say "$c_gray备份  $BACKUP_DIR$c_off"

@@ -74,7 +74,7 @@ export function wrapText(text: string, width: number): string[] {
 }
 
 /** 提到的命令，如 kp apply owner/repo */
-const COMMAND = /(?<![\w-])(?:kp (?:apply|check|update|reset|help)|gh auth login)(?: [\w.:/\\"@-]+)*/g;
+const COMMAND = /(?<![\w-])(?:kp (?:init|sync|apply|check|update|reset|help)|gh auth login)(?: [\w.:/\\"@-]+)*/g;
 
 /** 一行文字上色：行首标记用对应的颜色，次要信息用灰色，要运行的命令用强调色 */
 export function paintLine(line: string): string {
@@ -82,6 +82,7 @@ export function paintLine(line: string): string {
   if (secondary) return gray(`${secondary[2] ?? ""}${secondary[1] ?? secondary[3]}  ${secondary[4]}`);
   return line
     .replace(COMMAND, (c) => accent(c))
+    .replace(/https:\/\/[\w./-]+/g, (url) => accent(url))
     .replace(/^✓/, green("✓"))
     .replace(/^✗/, red("✗"))
     // ⚠ 在很多终端里会变成彩色表情，还占两格

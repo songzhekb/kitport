@@ -1,5 +1,5 @@
 // 在模拟电脑上运行真实的 kp：界面、按键、流程都是真的，电脑是内存里的，不会安装或删除任何东西。
-// 用法：bun run demo [场景]（new / nvm / fail / store-python），进入后输入 apply、check、reset、exit
+// 用法：bun run demo [场景]（new / nvm / fail / store-python），进入后输入 init、sync、apply、check、reset、exit
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { createFakeSys, type ExecOptions, type ExecResult, type FakeSys } from "../packages/core/src/index.ts";
@@ -31,12 +31,29 @@ packages:
   jq: { winget: jqlang.jq }
 `;
 
+/** 每台模拟电脑都从微软商店装了 Snipaste */
+const STORE_FAMILY = "45479liulios.17062D84F7C46_p7pnf6hceqser";
+const STORE_PACKAGES = JSON.stringify({
+  region: "JP",
+  language: "zh-CN",
+  packages: [
+    { name: "45479liulios.17062D84F7C46", family: STORE_FAMILY, title: "Snipaste" },
+    { name: "Microsoft.WindowsCalculator", family: "Microsoft.WindowsCalculator_8wekyb3d8bbwe", title: "计算器" },
+  ],
+});
+const STORE_REPLY = JSON.stringify({
+  Products: [{ ProductId: "9P1WXPKB68KX", LocalizedProperties: [{ ProductTitle: "Snipaste" }], Properties: { PackageFamilyName: STORE_FAMILY } }],
+});
+
 const ok = (stdout = ""): ExecResult => ({ exitCode: 0, stdout, stderr: "" });
 const failed = (stderr: string): ExecResult => ({ exitCode: 1, stdout: "", stderr });
 const notFound: ExecResult = { exitCode: -1, stdout: "", stderr: "", notFound: true };
 
+/** 假 GitHub 上的仓库；传同一个给两台模拟电脑，就能测「第二台电脑找到清单」 */
+export type FakeRepos = Map<string, { description: string; file?: string }>;
+
 /** delay：下载进度每前进 20% 等多少毫秒。清单已经放好并记住，apply / check 可以不写地址 */
-export function simulatedMachine(name: string, delay = 120): FakeSys {
+export function simulatedMachine(name: string, delay = 120, repos: FakeRepos = new Map()): FakeSys {
   const s = SCENARIOS[name]!;
   const manifest = resolve("demo.kit.yaml");
   const packages = new Set<string>();
@@ -112,16 +129,53 @@ export function simulatedMachine(name: string, delay = 120): FakeSys {
     return ok("2026.12.0 windows-x64");
   };
 
+  /** 假的 GitHub，账号是 alice。没有装 gh 时找不到命令，和真的一样 */
+  let loggedIn = false;
+  const gh = (args: string[], options: ExecOptions): ExecResult => {
+    if (!has("github.cli")) return notFound;
+    if (args[0] === "auth") {
+      if (args[1] === "login") loggedIn = true;
+      if (args[1] === "logout") loggedIn = false;
+      return loggedIn || args[1] === "logout" ? ok() : failed("not logged in");
+    }
+    if (args[0] !== "api") return ok("gh version 2.80.0");
+    if (!loggedIn) return { exitCode: 4, stdout: "", stderr: "gh auth login" };
+    const missing: ExecResult = { exitCode: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" };
+    const path = args.find((a) => /^(user|repos)\b/.test(a)) ?? "";
+    const body = options.stdin ? JSON.parse(options.stdin) : undefined;
+    const raw = (name: string) => JSON.stringify({ full_name: name, private: true, description: repos.get(name)!.description, pushed_at: null, updated_at: "2026-12-22T00:00:00Z" });
+    if (path === "user") return ok('HTTP/2.0 200 OK\r\nX-Oauth-Scopes: repo\r\n\r\n{"login":"alice"}');
+    if (path === "user/repos") {
+      repos.set(`alice/${body.name}`, { description: body.description });
+      return ok(raw(`alice/${body.name}`));
+    }
+    if (path.startsWith("user/repos?")) return ok([...repos.keys()].map(raw).join("\n"));
+    const [, name, contents] = path.match(/^repos\/([^/]+\/[^/]+)(\/contents\/kit\.yaml.*)?$/) ?? [];
+    const repo = repos.get(name ?? "");
+    if (!repo) return missing;
+    if (!contents) return ok(raw(name!));
+    const sha = (text: string) => String(Bun.hash(text));
+    if (body) {
+      repo.file = Buffer.from(body.content, "base64").toString("utf8");
+      return ok(JSON.stringify({ content: { sha: sha(repo.file) } }));
+    }
+    if (repo.file === undefined) return missing;
+    if (args.some((a) => a.includes("raw"))) return ok(repo.file);
+    return ok(JSON.stringify({ type: "file", encoding: "base64", content: Buffer.from(repo.file).toString("base64"), sha: sha(repo.file) }));
+  };
+
   const sys: FakeSys = createFakeSys({
     platform: "windows",
     homeDir: HOME,
     env: { LOCALAPPDATA: LOCAL, PATH: s.nvm ? "C:\\nvm4w\\nodejs" : "" },
     registry: { [PATH_KEY]: APPS },
     files: { [manifest]: MANIFEST, [`${HOME}\\.kitport\\state.json`]: JSON.stringify({ lastManifest: manifest }) },
-    http: () => ({ ok: true, status: 200, body: "" }),
+    http: (url) => ({ ok: true, status: 200, body: url.includes("displaycatalog") ? STORE_REPLY : "" }),
     commands: async (command, args, options) => {
       if (command === "winget") return winget(args, options);
       if (command === "mise") return mise(args, options);
+      if (command === "gh") return gh(args, options);
+      if (command === "powershell") return ok(STORE_PACKAGES);
       if (command === "where") {
         const found = await resolveCommand(args[0]!);
         return found ? ok(found.path) : failed("找不到");
@@ -143,7 +197,7 @@ if (import.meta.main) {
     process.exit(1);
   }
   const sys = simulatedMachine(name);
-  console.log(`模拟电脑：${scenario.about}。不会改动这台电脑。输入 apply、check、reset，或 exit 退出。\nreset 之后重新安装：apply demo.kit.yaml`);
+  console.log(`模拟电脑：${scenario.about}。不会改动这台电脑，GitHub 也是假的。输入 init、sync、apply、check、reset，或 exit 退出。\nreset 之后重新安装：apply demo.kit.yaml`);
   for (;;) {
     const rl = createInterface({ input: process.stdin, output: process.stdout });
     const line = (await rl.question("demo> kp ")).trim().replace(/^kp\s+/, "");

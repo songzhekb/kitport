@@ -7,7 +7,7 @@
 
 ## 一句话结论
 
-**个人用户的两个命令 `kp init`、`kp sync` 都还没做**（M2、M4）。已经做好的是它们共用的「引擎」：团队场景的 `kp apply`（按清单安装）和 `kp check`（检查是否一致）。new-user.md 第 3 节「第二台电脑第一次 `kp sync`」里的 **GitHub 检查、计划页、执行、完成页**，大部分逻辑已经在 `kp apply` 里实现；缺的是自动找清单、字体、设置、跨系统适配。
+**`kp init` 已经能用（M2，不含设置和字体），`kp sync` 能完成第一次安装，日常的双向同步还没做（M4）**。它们共用的「引擎」已经做好：团队场景的 `kp apply`（按清单安装）和 `kp check`（检查是否一致）。new-user.md 第 3 节「第二台电脑第一次 `kp sync`」里的 **GitHub 检查、计划页、执行、完成页**，大部分逻辑已经在 `kp apply` 里实现；缺的是字体、设置、跨系统适配。
 
 ## 现在能用的命令
 
@@ -17,7 +17,9 @@
 | `kp apply [地址]` | 准备依赖（gh、mise、PATH）并按清单安装；只确认一次（`--yes` 跳过确认） | 会，确认后才改 |
 | `kp check [地址]` | 检查本机**实际用到的**版本是否和清单一致，并给出修复步骤 | 不会 |
 | `kp update` | 升级到最新发布的 kp（新版本要换运行时时提示重新运行安装命令） | 只替换 `~/.kitport/lib/kp.js` |
-| `kp init` / `kp sync` | 显示「还在开发中」，指向上面两个命令（退出码 1） | 不会 |
+| `kp init` | 勾选软件和版本 → 登录 GitHub → 建私有仓库 `my-kit` 并保存清单 | 不装软件（没有 gh 时，确认后安装）；会建 GitHub 仓库 |
+| `kp init --dry-run [--all]` | 预览：扫描 → 勾选软件和版本 → 显示会生成的清单，不保存、不登录。`--all` 不提问，全部列出来（含隐藏的） | 不会 |
+| `kp sync [--dry-run] [--yes]` | 在登录的 GitHub 账号下找到清单，走 `kp apply` 的流程安装；本机已经在用的版本不重装 | 会，确认后才改 |
 
 `[地址]` 是本地清单路径，或 `github:<owner>/<repo>[/<路径>]`；不写时使用上次的地址（记在 `~/.kitport/state.json`）。清单格式见 [manifest.md](../manifest.md)：`extends` 多层继承、`packages`（winget / brew / cask）、`runtimes`（可写多个并存版本）、`tools`（`npm:pnpm` 这类全局命令行工具）。
 
@@ -37,16 +39,16 @@
 
 | 步骤 | 状态 | 现在的实现 / 差距 |
 |---|---|---|
-| ① 安装 kp（`irm … \| iex`、`curl … \| sh`） | 🟡🔍 | 脚本和 `kp update` 已写好并用本地模拟的发布文件实测（见 [install.md](../install.md)）：装到 `~/.kitport`，下载官方签名的 Bun 和 kp.js 并校验 SHA256，加进用户 PATH，Windows 上当前终端立即可用。已发布 v0.0.1，线上命令在另一台 Windows 上实测通过。**还差**：结束页现在显示 `kp apply` / `kp check`，等 M2 做好再改成 `kp init` / `kp sync` |
+| ① 安装 kp（`irm … \| iex`、`curl … \| sh`） | 🟡🔍 | 脚本和 `kp update` 已写好并用本地模拟的发布文件实测（见 [install.md](../install.md)）：装到 `~/.kitport`，下载官方签名的 Bun 和 kp.js 并校验 SHA256，加进用户 PATH，Windows 上当前终端立即可用。已发布 v0.0.1，线上命令在另一台 Windows 上实测通过。结束页显示 `kp init` / `kp sync`（0.1.0） |
 | 2-0 检查 GitHub | ✅ | 见设计规矩 5。另外：读取环境变量 `HTTPS_PROXY` / `ALL_PROXY` 和 Windows 系统代理（注册表），PAC 只提示；socks 代理不支持时给出一行说明 |
-| 2-1 开场说明 | ⬜ | M2 |
-| 2-2 登录 GitHub | 🟡🔍 | 新电脑运行 `kp apply github:…` 时：确认后用 winget / brew 装好 gh，刷新 PATH，直接在当前终端运行 `gh auth login`（先说明用途，以及 kitport 不读取密码和令牌），登录后接着读清单。不能交互或登录没完成时，说明怎么手动登录。**缺**：权限范围的说明 |
-| 2-3 扫描 | 🟡 | 扫描**只用于和清单对比**：Windows 读 `winget export`，macOS 读 `brew info --json`，运行环境和工具读 `mise ls --json`。扫描失败时在计划页顶部警告，不会当成「都没装」。过滤名单（`catalog/filters.yaml`，隐藏运行库、驱动等）已经写好并有测试，但还没接到任何命令上。注册表补充名称和版本 ⬜ |
-| 2-4 选择软件 | ⬜ | M2。软件分类数据 ⬜ |
-| 2-5 运行环境 | ⬜ | M2（记录本机版本）。但 `kp check` 已经能识别本机版本的来源：nvm、fnm、Volta、nodenv、pyenv、conda、rbenv、RVM、jEnv、SDKMAN、goenv、asdf、Homebrew、Microsoft Store、单独安装 |
+| 2-1 开场说明 | ✅ | 三行：做什么、不读取什么、商店软件的名称会发给微软 |
+| 2-2 登录 GitHub | 🟡🔍 | 新电脑运行 `kp apply github:…` 时：确认后用 winget / brew 装好 gh，刷新 PATH，直接在当前终端运行 `gh auth login`（先说明用途，以及 kitport 不读取密码和令牌），登录后接着读清单。不能交互或登录没完成时，说明怎么手动登录。`kp init` 在保存前登录，确认页说明 gh 的权限范围 |
+| 2-3 扫描 | 🟡 | 扫描**只用于和清单对比**：Windows 读 `winget export`，macOS 读 `brew info --json`，运行环境和工具读 `mise ls --json`。扫描失败时在计划页顶部警告，不会当成「都没装」。`kp init --dry-run` 合并 `winget export` 和微软商店软件，去重并按 `catalog/filters.yaml` 隐藏系统组件；`kp apply` / `kp check` 认得出清单里写的商店 ID。注册表补充没有安装来源的软件 ⬜ |
+| 2-4 选择软件 | 🟡 | 按分类勾选、搜索、全选；公司统一安装的、随系统带来的默认隐藏，按 `h` 显示后可以勾选。分类数据在 `catalog/apps.yaml` |
+| 2-5 运行环境 | ✅ | 记录正在用的版本和 npm 全局工具，默认全选。`kp check` 能识别本机版本的来源：nvm、fnm、Volta、nodenv、pyenv、conda、rbenv、RVM、jEnv、SDKMAN、goenv、asdf、Homebrew、Microsoft Store、单独安装 |
 | 2-6 选择设置 / 字体 | ⬜ | M3（chezmoi、设置文件位置库、字体） |
-| 2-8 确认并保存（建私有仓库） | ⬜ | M2 |
-| 2-9 完成页 | ⬜ | M2 |
+| 2-8 确认并保存（建私有仓库） | 🟡 | 2026-12-22 用真实账号新建仓库并保存成功；换名、替换已有清单只在模拟的 GitHub 上测过。仓库名被占用或公开时让用户换名；已有清单时默认不替换；别处改过就不覆盖；中断后接着保存。不记录电脑名 |
+| 2-9 完成页 | ✅ | 显示仓库链接，提示另一台电脑运行 `kp sync` |
 
 ## 3. 第二台电脑：第一次 `kp sync`（现在对应 `kp apply`）
 
@@ -54,7 +56,7 @@
 |---|---|---|
 | 3-0 检查 GitHub | ✅ | 同 2-0 |
 | 3-0 登录 | 🟡 | 同 2-2 |
-| 3-0 自动找到清单 | ⬜ | 现在必须写出地址，如 `kp apply github:acme/team-env`（M2） |
+| 3-0 自动找到清单 | 🟡 | `kp sync` 列出账号下的仓库来找；有几份时让用户选，记住后下次直接用。2026-12-22 用真实账号找到过；还没在第二台电脑上装过 |
 | 3-1 显示计划 | 🟡 | 依赖计划 + 安装计划一起列出：每项标「已安装 / 要安装 / 版本不同 / 已安装但需设为默认版本 / 当前系统不适用」，并注明来自哪份清单；最后一行汇总。**缺**：字体、还原设置、预计耗时、「会弹出一次管理员授权」「中途要输一次密码」的提示 |
 | 3-2 跨系统适配说明 | ⬜ | M3。现在只做到：清单里只写了 `cask` 的软件在 Windows 上标「Windows 上不适用」并跳过 |
 | 3-3 执行 | 🟡🔍 | 顺序：依赖（Homebrew → gh → mise → 把 mise 加入用户 PATH）→ 软件（winget / brew **逐个**安装）→ 运行环境（`mise install` 装齐所有版本，再把第一个设为全局默认）→ 命令行工具。进度每项一行，显示下载百分比，完成后标 ✓ 或 ✗。一项失败继续往下装。装完 mise 后刷新当前进程的 PATH，不用开新终端就能接着装。**缺**：先并行下载、Windows 只授权一次（等真机实测 winget 后设计）、字体、设置 |
@@ -71,8 +73,8 @@
 | 开始前 GitHub 访问不了 | ✅ | 在改动电脑前停止，说明哪个地址不通、是否用了代理，提示重新运行的命令 |
 | 运行中途断网 | ✅ | 该项记为失败并写出原因，其他项继续；重新运行时已装好的跳过 |
 | 运行中按 Ctrl+C | 🟡 | 没有专门处理；重新运行时靠重新扫描跳过已装好的，不会询问「继续上次的安装？」 |
-| 找不到清单 | 🟡 | 地址写错或没有权限时，报出 `gh` 的原因（未登录、没有权限、不存在）。自动查找 ⬜ |
-| 仓库名被占用 / 仓库是公开的 | ⬜ | M2 |
+| 找不到清单 | ✅ | 地址写错或没有权限时，报出 `gh` 的原因（未登录、没有权限、不存在）；`kp sync` 找不到时说明换账号或运行 `kp init` |
+| 仓库名被占用 / 仓库是公开的 | ✅ | `kp init` 让用户换一个仓库名 |
 | Windows 上没有 winget | ✅ | 需要 winget 时停止，提示从 Microsoft Store 安装「应用安装程序」。只用到 mise 的本地清单不会被拦 |
 | 用户拒绝管理员授权 | ⬜ | 「只授权一次」还没做；现在每个 winget 安装各自可能弹授权，拒绝的那一项记为失败 |
 | 已装了不同版本的运行环境 | ✅ | 不卸载；mise 安装清单版本并设为全局默认，原有版本保留。nvm 等版本管理器管理的只提醒 |
@@ -88,7 +90,7 @@
 | 3 | 公司自签名证书 | 🟡🔍 | 启动脚本已带 `bun --use-system-ca`（使用系统证书库）；这台电脑没有证书替换，还没实测 |
 | 4 | 登录交给 gh | 🟡 | 见 2-2 |
 | 5 | `winget list` 解析脆弱 | ✅ | 不解析 `winget list`，改用 `winget export` 的 JSON |
-| 6 | `MSIX\…`、`ARP\…` 条目 | 🟡 | 过滤规则已写好（`catalog/filters.yaml`），还没接到命令上 |
+| 6 | `MSIX\…`、`ARP\…` 条目 | 🟡 | 过滤规则（`catalog/filters.yaml`）已接到 `kp init --dry-run` |
 | 13 | Java 发行版 | ✅ | 清单写 `zulu-21`；`kp check` 能对上 Zulu 的两套版本号（`java -version` 的 21.0.13 和 mise 的 zulu-21.54.201） |
 | 14 | 全局命令行工具 | ✅ | 清单 `tools` 段，如 `npm:@salesforce/cli` |
 | 19 | 管理员是另一个账号 | ⬜ | 和「只授权一次」一起做 |

@@ -1,4 +1,5 @@
 // 对比清单与本机状态，生成安装计划（纯逻辑，不改动电脑）。
+import { idsFromOtherSource } from "./apps.ts";
 import { lookupMiseEntries } from "./common.ts";
 import type { ResolvedManifest } from "./manifest.ts";
 import type { InstalledMiseEntry, MachineState } from "./scan.ts";
@@ -82,7 +83,7 @@ export function planApply(manifest: ResolvedManifest, state: MachineState): Appl
       if (!spec.winget) {
         packages.push({ id, status: "unsupported", from: spec.from });
       } else {
-        const installed = state.wingetIds.has(spec.winget.toLowerCase());
+        const installed = [spec.winget.toLowerCase(), ...idsFromOtherSource(spec.winget)].some((i) => state.wingetIds.has(i));
         packages.push({
           id,
           installer: { kind: "winget", name: spec.winget },

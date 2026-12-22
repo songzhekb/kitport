@@ -6,7 +6,11 @@ import {
   checkDetails,
   checkGitHub,
   checkMachine,
+  createKitRepo,
   createManifestReader,
+  currentAccount,
+  DEFAULT_KIT_REPO_NAME,
+  composeManifest,
   countInstallActions,
   depNames,
   createRealSys,
@@ -23,6 +27,7 @@ import {
   formatError,
   formatGitHubCheckResult,
   formatInstallSummary,
+  formatManifest,
   formatResetPlan,
   formatResetResult,
   formatReview,
@@ -31,18 +36,21 @@ import {
   inactiveNames,
   installedRecords,
   InstallProgress,
+  inspectRepo,
   isConfirmed,
   isGitHubRef,
   listInstallSteps,
   loadManifest,
   maskProxyCredentials,
   planApply,
+  parseManifest,
   parseNumbers,
   parseReviewAnswer,
   planDeps,
   planReset,
   resetChoices,
   proxyEnvFor,
+  readInitDraft,
   readInstalled,
   readLastManifest,
   removeInstalled,
@@ -51,42 +59,58 @@ import {
   reviewNotes,
   reviewPrompt,
   reviewRows,
+  saveInitDraft,
+  saveKitFile,
   saveLastManifest,
+  addStoreApps,
+  scanApps,
+  scanFor,
   scanMachine,
+  scanRuntimes,
   suggestGitHubRef,
   unconfirmedNames,
   usableVersions,
   withInstalledPackages,
+  withoutCurrent,
   withoutSteps,
   selfUpdate,
+  findKitRepos,
   findNewVersion,
   locateInstall,
   readUpdateCheck,
   saveUpdateCheck,
   type DepsPlan,
   type InstallStep,
+  type KitRepo,
   type InstallStepResult,
   type ResetChoice,
   type ResetItem,
   type ResetResult,
+  type AppScan,
   type CheckReport,
   type GitHubCheckResult,
+  type Manifest,
   type MachineState,
   type ManifestReader,
   type ProgressSink,
   type ResolvedManifest,
+  type RuntimeScan,
   type Sys,
   VERSION,
 } from "@kitport/core";
 import { pickReset, showResetProgress } from "./reset-view.ts";
 import { pickInstall, showInstallProgress, type InstallProgressView } from "./apply-view.ts";
 import { checkLines } from "./check-view.ts";
+import { pickApps, pickVersions, scanLines } from "./scan-view.ts";
 import { createScreen, paint, stripColor, type Screen } from "./screen.ts";
 import { startSpinner } from "./views.ts";
 
 const MANIFEST_GUIDE = "https://github.com/songzhekb/kitport/blob/main/docs/manifest.md";
 
 const HELP = `kitport ${VERSION}
+  kp init          把这台电脑的软件和版本记成清单，存到你的 GitHub 私有仓库
+    --dry-run      只看会记录什么，不保存
+  kp sync          在另一台电脑上找到这份清单并安装（先列出来，确认后才安装）
   kp apply [清单]  安装清单里的内容（先列出来，确认后才安装）
     --dev-only     只装开发工具，不装软件
     --dry-run      只看会装什么，不安装
@@ -147,7 +171,7 @@ async function resolveTarget(target: string | undefined, command: "apply" | "che
   }
   const last = await readLastManifest(sys);
   if (last) return last;
-  io.err(`请写上清单，例如 kp ${command} owner/repo 或 kp ${command} kit.yaml\n还没有清单？参考示例写一份：${MANIFEST_GUIDE}`);
+  io.err(`请写上清单，例如 kp ${command} owner/repo 或 kp ${command} kit.yaml\n还没有清单？运行 kp init 生成一份，或参考示例自己写：${MANIFEST_GUIDE}`);
   return undefined;
 }
 
@@ -182,8 +206,9 @@ async function askUntilValid<T>(prompt: string, parse: (answer: string) => T | u
 const SCANNING = "正在扫描本机已安装的软件和运行环境…";
 const CANCELLED = "已取消，本机没有做任何改动。";
 
-async function confirm(prompt: string, io: CliIO): Promise<boolean> {
-  const parse = (a: string) => (/^(y|yes)?$/i.test(a.trim()) ? true : /^(n|no)$/i.test(a.trim()) ? false : undefined);
+/** fallback：直接回车时的回答 */
+async function confirm(prompt: string, io: CliIO, fallback = true): Promise<boolean> {
+  const parse = (a: string) => (a.trim() === "" ? fallback : /^(y|yes)$/i.test(a.trim()) ? true : /^(n|no)$/i.test(a.trim()) ? false : undefined);
   return (await askUntilValid(prompt, parse, io)) ?? false;
 }
 
@@ -329,10 +354,10 @@ async function offerAliasSettings(report: CheckReport | undefined, yes: boolean,
 }
 
 /**
- * 清单可能在私有仓库里：没有 gh 就先装（事先说明并确认），再在当前终端登录，之后接着读清单。
+ * 没有 gh 就先装（事先说明并确认），再在当前终端登录。command 是之后要接着做的命令，why 说明为什么要登录。
  * 不能继续时说明原因或手动步骤，返回退出码；可以继续时返回 undefined。
  */
-async function setUpGitHubAccess(ref: string, yes: boolean, memo: NetCheckMemo, sys: Sys, io: CliIO): Promise<number | undefined> {
+async function setUpGitHubAccess(command: string, why: string, yes: boolean, memo: NetCheckMemo, sys: Sys, io: CliIO): Promise<number | undefined> {
   let deps = await detectDepsState(sys);
   if (!deps.ghInstalled) {
     const plan = planDeps(deps, { needMise: false, needGh: true, needBrew: false }, sys.homeDir);
@@ -340,27 +365,26 @@ async function setUpGitHubAccess(ref: string, yes: boolean, memo: NetCheckMemo, 
       io.err(`✗ ${plan.blocker}`);
       return 1;
     }
-    io.out(
-      [
-        "读取不到这份清单：地址可能写错了，或者是私有仓库。",
-        `私有仓库要先登录 GitHub，需要安装：${plan.actions.map((a) => `${a.label}（${a.detail}）`).join("、")}`,
-      ].join("\n"),
-    );
+    io.out(`${why}，需要安装：${plan.actions.map((a) => `${a.label}（${a.detail}）`).join("、")}`);
     if (!yes) {
-      if (!canAsk(`kp apply ${ref}`, io)) return 1;
+      if (!canAsk(command, io)) return 1;
       if (!(await confirm("安装 gh 并登录？[Y/n] ", io))) {
         io.out(CANCELLED);
         return 0;
       }
     }
     const result = await withInstallProgress(plan, [], io, (progress) => executeDepsPlan(plan, sys, { proxyUrl: memo.proxyUrl, progress }));
-    if (!result.ok) return 1;
+    if (!result.ok) {
+      // 没有画面时，进度里已经写了原因
+      if (io.screen) io.err(formatDepsProblems(result));
+      return 1;
+    }
     if (result.results.some((r) => r.action.kind === "install-gh" && r.fresh)) await addInstalled(sys, [{ kind: "gh" }]);
     // winget 改的是注册表里的 PATH，刷新后当前进程才能找到刚装好的 gh
     await sys.refreshPath();
     deps = await detectDepsState(sys);
   }
-  return (await ensureGitHubLogin(deps.ghInstalled, ref, memo.proxyUrl, sys, io)) ? undefined : 1;
+  return (await ensureGitHubLogin(deps.ghInstalled, command, memo.proxyUrl, sys, io)) ? undefined : 1;
 }
 
 async function isGhLoggedIn(sys: Sys, proxyUrl?: string): Promise<boolean> {
@@ -371,7 +395,7 @@ async function isGhLoggedIn(sys: Sys, proxyUrl?: string): Promise<boolean> {
 /** 没登录时直接在当前终端运行 gh auth login；找不到 gh、不能交互或登录没完成时，说明怎么手动处理并返回 false */
 async function ensureGitHubLogin(
   ghInstalled: boolean,
-  ref: string,
+  command: string,
   proxyUrl: string | undefined,
   sys: Sys,
   io: CliIO,
@@ -382,16 +406,16 @@ async function ensureGitHubLogin(
         "",
         "请打开新终端（刚装的 gh 在新终端里才能用），然后运行：",
         "gh auth login",
-        `kp apply ${ref}`,
+        command,
       ].join("\n"),
     );
     return false;
   }
   if (await isGhLoggedIn(sys, proxyUrl)) return true;
 
-  const manual = `请先运行 gh auth login，再重新运行 kp apply ${ref}`;
+  const manual = `请先运行 gh auth login，再重新运行 ${command}`;
   if (io.isInteractive && !io.isInteractive()) {
-    io.err(`还没有登录 GitHub，无法读取清单。${manual}`);
+    io.err(`还没有登录 GitHub。${manual}`);
     return false;
   }
   io.out("登录 GitHub：按下面的提示在浏览器里输入验证码。登录由 gh 完成，kitport 不会读取或保存你的密码和令牌。");
@@ -407,7 +431,12 @@ async function ensureGitHubLogin(
   return false;
 }
 
-async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number> {
+/** kp sync 找到清单后走 kp apply 的流程：提示里写 kp sync，不重复检查网络，本机已经在用的版本不重装 */
+interface SyncContext {
+  memo: NetCheckMemo;
+}
+
+async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncContext): Promise<number> {
   let input: string | undefined;
   let dryRun = false;
   let devOnly = false;
@@ -438,12 +467,12 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
   if (!target) return 1;
 
   const ref = quoteArg(target);
-  const retryCommand = `kp apply ${ref}${devOnly ? " --dev-only" : ""}${dryRun ? " --dry-run" : ""}`;
-  const memo: NetCheckMemo = {};
+  const retryCommand = `${sync ? "kp sync" : `kp apply ${ref}`}${devOnly ? " --dev-only" : ""}${dryRun ? " --dry-run" : ""}`;
+  const memo: NetCheckMemo = sync?.memo ?? {};
 
   let loaded = await loadManifestForCli(target, retryCommand, sys, io, memo, !dryRun);
   if (loaded.loginRequired) {
-    const exitCode = await setUpGitHubAccess(ref, yes, memo, sys, io);
+    const exitCode = await setUpGitHubAccess(`kp apply ${ref}`, "读取不到这份清单：地址可能写错了，或者是私有仓库。\n私有仓库要先登录 GitHub", yes, memo, sys, io);
     if (exitCode !== undefined) return exitCode;
     loaded = await loadManifestForCli(target, retryCommand, sys, io, memo);
   }
@@ -455,7 +484,10 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
   await rememberTarget(target, sys);
 
   // 第一次运行 winget 时可能要十几秒（更新软件源），先告诉用户在做什么
-  const [deps, machine] = await withBusy(io, SCANNING, () => Promise.all([detectDepsState(sys), scanMachine(sys)]));
+  const [deps, machine, env] = await withBusy(io, SCANNING, () =>
+    Promise.all([detectDepsState(sys), scanFor(sys, manifest), sync ? scanRuntimes(sys) : undefined]),
+  );
+  if (env) manifest = withoutCurrent(manifest, env);
   const makePlans = (resolved: ResolvedManifest) => {
     const plan = planApply(resolved, machine);
     const needPython = "python" in resolved.runtimes;
@@ -594,6 +626,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
             notice: reportNotice(report),
             confirmed: report && isConfirmed(report),
             backupDir: backupPath?.replace(/[\\/][^\\/]+$/, ""),
+            retryCommand: sync && "kp sync",
           },
         ),
     );
@@ -650,13 +683,15 @@ async function handleReset(args: string[], sys: Sys, io: CliIO): Promise<number>
   const last = await readLastManifest(sys);
   // 上次的清单读不到也能继续，只是列不出其中本机已有的软件
   const quiet: CliIO = { ...io, err: () => {}, out: () => {}, screen: undefined };
-  const [deps, machine, installed, ghLoggedIn, loaded] = await withBusy(io, SCANNING, () => Promise.all([
+  const [deps, scanned, installed, ghLoggedIn, loaded] = await withBusy(io, SCANNING, () => Promise.all([
     detectDepsState(sys),
     scanMachine(sys),
     readInstalled(sys),
     isGhLoggedIn(sys),
     last ? loadManifestForCli(last, "", sys, quiet) : Promise.resolve(undefined),
   ]));
+  const storeIds = [...Object.values(loaded?.resolved?.packages ?? {}).map((p) => p.winget), ...installed.map((r) => (r.kind === "package" ? r.name : undefined))];
+  const machine = await addStoreApps(sys, scanned, storeIds);
   for (const w of machine.warnings) io.err(`⚠ ${w}，下面的列表可能不完整。`);
   const items = planReset({ deps, machine, ghLoggedIn, installed, manifest: loaded?.resolved });
   if (items.length === 0) {
@@ -737,6 +772,234 @@ async function handleCheck(args: string[], sys: Sys, io: CliIO): Promise<number>
   return report.ok ? 0 : 1;
 }
 
+const STORE_QUERY_NOTE = "从微软商店装的软件，会把名称发给微软，查询安装用的 ID。";
+
+/** 选软件和版本，返回清单文字；取消时返回 undefined */
+async function chooseKit(scan: AppScan, env: RuntimeScan, screen: Screen): Promise<string | undefined> {
+  const apps = await pickApps(scan, env, screen);
+  const versions = apps && (await pickVersions(env, screen));
+  return versions && formatManifest(composeManifest(apps, versions.runtimes, versions.tools));
+}
+
+/** 清单里有什么，每类一行 */
+function describeKit({ packages, runtimes, tools }: Manifest): string[] {
+  const list = (record: Record<string, string | string[]>) =>
+    Object.entries(record).map(([name, v]) => `${name.replace(/^[^:]+:/, "")} ${[v].flat().join("、")}`).join("、");
+  return [
+    `软件：${Object.keys(packages).length} 项`,
+    ...(Object.keys(runtimes).length > 0 ? [`运行环境：${list(runtimes)}`] : []),
+    ...(Object.keys(tools).length > 0 ? [`命令行工具：${list(tools)}`] : []),
+  ];
+}
+
+/** 找一个能用的仓库名：被占用或公开时让用户换一个。取消或出错时返回 undefined */
+async function chooseRepo(login: string, proxyUrl: string | undefined, sys: Sys, io: CliIO) {
+  for (let name = DEFAULT_KIT_REPO_NAME; ; ) {
+    const fullName = `${login}/${name}`;
+    const res = await withBusy(io, "正在查看 GitHub 上的仓库…", () => inspectRepo(sys, fullName, { proxyUrl }));
+    if (!res.ok && res.reason !== "bad-name") {
+      io.err(`✗ ${res.message}`);
+      return undefined;
+    }
+    if (res.ok && (res.info.status === "missing" || res.info.status === "kitport")) {
+      return { name, fullName, exists: res.info.status === "kitport", file: res.info.status === "kitport" ? res.info.file : undefined };
+    }
+    io.out(!res.ok ? res.message : res.info.status === "public" ? `${fullName} 已经存在，而且是公开的，不能用来保存清单。` : `${fullName} 已经存在，而且不是 kitport 的仓库。`);
+    name = (await (io.ask ?? defaultAsk)("换一个仓库名（回车取消）：")).trim();
+    if (!name) return undefined;
+  }
+}
+
+/** kp init：选好后先存在本地，确认后才登录 GitHub、建私有仓库并保存。中断后重新运行会接着保存 */
+async function handleInit(args: string[], sys: Sys, io: CliIO): Promise<number> {
+  if (args.includes("--dry-run")) return handleInitPreview(args, sys, io);
+  if (args.length > 0) {
+    io.err(`未知参数：${args.join(" ")}\n用法：kp init [--dry-run]`);
+    return 1;
+  }
+  if (!io.screen || io.isInteractive?.() === false) {
+    io.err("kp init 要在终端里勾选，请直接在终端窗口里运行。");
+    return 1;
+  }
+  const memo: NetCheckMemo = {};
+  if (!(await withBusy(io, "正在检查网络…", () => ensureGitHubReachable(sys, memo, false)))) {
+    io.err(formatGitHubCheckResult(memo.failure!, "kp init"));
+    return 1;
+  }
+
+  let text = await readInitDraft(sys);
+  let kit = text === undefined ? undefined : parseManifest(text, "清单").manifest;
+  if (kit) {
+    io.out(["上次选好的清单还没有保存到 GitHub：", ...describeKit(kit)].join("\n"));
+    if (!(await confirm("接着保存？选 n 重新选择 [Y/n] ", io))) kit = undefined;
+  }
+  if (!kit) {
+    io.out(
+      [
+        "把这台电脑的软件和版本记成一份清单，存到你自己的 GitHub 私有仓库，在其他电脑上一条命令就能装好。",
+        "不会读取你的密码、密钥和软件设置。",
+        ...(sys.platform === "windows" ? [STORE_QUERY_NOTE] : []),
+      ].join("\n"),
+    );
+    if (!(await confirm("开始？[Y/n] ", io))) {
+      io.out(CANCELLED);
+      return 0;
+    }
+    const [scan, env] = await withBusy(io, SCANNING, () => Promise.all([scanApps(sys), scanRuntimes(sys)]));
+    // 列表为空时没有勾选页可以显示提醒；软件没扫描出来就不要接着保存
+    const noApps = scan.apps.length + scan.optional.length === 0;
+    if (noApps && scan.warnings.length > 0) {
+      io.err([...scan.warnings.map((w) => `✗ ${w}`), "没有列出任何软件，所以没有继续。处理好后重新运行 kp init。"].join("\n"));
+      return 1;
+    }
+    if (env.runtimes.length + env.tools.length === 0) for (const w of env.warnings) io.err(`⚠ ${w}`);
+    text = await chooseKit(scan, env, io.screen);
+    if (text === undefined) {
+      io.out(CANCELLED);
+      return 0;
+    }
+    kit = parseManifest(text, "清单").manifest!;
+    if (Object.keys({ ...kit.packages, ...kit.runtimes, ...kit.tools }).length === 0) {
+      io.out("什么都没有选，没有保存。");
+      return 0;
+    }
+    await saveInitDraft(sys, text);
+  }
+
+  const later = "选好的内容已经留在本机，重新运行 kp init 可以接着保存。";
+  const exitCode = await setUpGitHubAccess("kp init", "保存清单要登录 GitHub", false, memo, sys, io);
+  if (exitCode !== undefined) {
+    io.out(later);
+    return exitCode;
+  }
+  const { proxyUrl } = memo;
+  const account = await currentAccount(sys, { proxyUrl });
+  if (!account.ok) {
+    io.err(`✗ ${account.message}\n${later}`);
+    return 1;
+  }
+  const target = await chooseRepo(account.login, proxyUrl, sys, io);
+  if (!target) {
+    io.out(later);
+    return 1;
+  }
+
+  const replaces = target.file !== undefined && target.file.text !== text;
+  io.out(
+    [
+      `将保存到 GitHub：${target.fullName}（私有仓库，${target.exists ? "已经有了" : "新建"}）`,
+      ...describeKit(kit),
+      "登录信息由 gh 保管，kitport 不另存。gh 的权限能访问你所有的私有仓库，kitport 只操作这一个。",
+      ...(replaces ? ["⚠ 仓库里已有一份清单，会整份换成这次选的。旧的可以在 GitHub 的历史记录里找回。"] : []),
+    ].join("\n"),
+  );
+  if (!(await confirm(replaces ? "替换？[y/N] " : "保存？[Y/n] ", io, !replaces))) {
+    io.out(`没有保存。${later}`);
+    return 0;
+  }
+  const saved = await withBusy(io, "正在保存…", async () => {
+    const repo = await createKitRepo(sys, { name: target.name, proxyUrl });
+    // 带上确认时看到的那一版：之后被别处改过就不会覆盖
+    return repo.ok ? saveKitFile(sys, repo.repo.fullName, text!, { expectedSha: target.file?.sha, proxyUrl }) : repo;
+  });
+  if (!saved.ok) {
+    io.err(`✗ ${saved.message}\n${later}`);
+    return 1;
+  }
+  await saveInitDraft(sys, undefined);
+  await saveLastManifest(sys, `github:${target.fullName}`);
+  io.out(`✓ 清单已保存：https://github.com/${target.fullName}\n在另一台电脑上装好 kitport，运行 kp sync`);
+  return 0;
+}
+
+/** 有好几份清单时选一份：上次用过的直接用，否则让用户选。取消或不能提问时返回 undefined */
+async function pickKitRepo(repos: KitRepo[], sys: Sys, io: CliIO): Promise<KitRepo | undefined> {
+  if (repos.length === 1) return repos[0];
+  const last = (await readLastManifest(sys))?.toLowerCase();
+  const used = repos.find((r) => last === `github:${r.fullName}`.toLowerCase());
+  if (used) return used;
+  io.out(["找到几份清单：", ...repos.map((r, i) => `${i + 1}. ${r.fullName}（${r.updatedAt.slice(0, 10)} 更新）`)].join("\n"));
+  if (io.isInteractive?.() === false) {
+    io.err("请写明用哪一份，例如 kp apply " + repos[0]!.fullName);
+    return undefined;
+  }
+  const parse = (a: string) => (a.trim() === "" ? 0 : /^\d+$/.test(a.trim()) && repos[Number(a) - 1] ? Number(a) : undefined);
+  const n = await askUntilValid("用哪一份？输入编号，回车取消：", parse, io);
+  if (!n) io.out(CANCELLED);
+  return n ? repos[n - 1] : undefined;
+}
+
+/** kp sync：在登录的 GitHub 账号下找到清单，按它安装。日常的双向同步还没做 */
+async function handleSync(args: string[], sys: Sys, io: CliIO): Promise<number> {
+  const unknown = args.filter((a) => !["--dry-run", "--yes", "-y"].includes(a));
+  if (unknown.length > 0) {
+    io.err(`未知参数：${unknown.join(" ")}\n用法：kp sync [--dry-run] [--yes]`);
+    return 1;
+  }
+  const memo: NetCheckMemo = {};
+  if (!(await withBusy(io, "正在检查网络…", () => ensureGitHubReachable(sys, memo, false)))) {
+    io.err(formatGitHubCheckResult(memo.failure!, "kp sync"));
+    return 1;
+  }
+  const yes = args.includes("--yes") || args.includes("-y");
+  if (args.includes("--dry-run")) {
+    // 预览不改动本机，所以不装 gh、不登录
+    if (!(await isGhLoggedIn(sys, memo.proxyUrl))) {
+      io.err("还没有登录 GitHub，找不到你的清单。请先运行 kp sync，按提示登录。");
+      return 1;
+    }
+  } else {
+    const exitCode = await setUpGitHubAccess("kp sync", "你的清单在 GitHub 私有仓库里，要先登录", yes, memo, sys, io);
+    if (exitCode !== undefined) return exitCode;
+  }
+  const found = await withBusy(io, "正在查找你的清单…", () => findKitRepos(sys, { proxyUrl: memo.proxyUrl }));
+  if (!found.ok) {
+    io.err(`✗ ${found.message}`);
+    return 1;
+  }
+  const { account, repos } = found;
+  if (repos.length === 0) {
+    io.err(
+      [
+        `账号 ${account.login} 下没有找到 kitport 清单${account.accessUnknown ? "，也可能是当前登录没有权限读取它" : ""}。`,
+        "清单在别的账号下时，先运行 gh auth login 换成那个账号；这是第一台电脑时，运行 kp init。",
+      ].join("\n"),
+    );
+    return 1;
+  }
+  const repo = await pickKitRepo(repos, sys, io);
+  if (!repo) return io.isInteractive?.() === false ? 1 : 0;
+  io.out(`✓ 找到你的清单 ${repo.fullName}（${repo.updatedAt.slice(0, 10)} 更新）`);
+  if (!repo.private) io.out("⚠ 这个仓库是公开的，任何人都能看到你的清单。建议在 GitHub 上改为私有。");
+  return handleApply([`github:${repo.fullName}`, ...args], sys, io, { memo });
+}
+
+/** kp init --dry-run：在终端里选好后显示会生成的清单；不能勾选或加了 --all 时只列出扫描结果。都不保存 */
+async function handleInitPreview(args: string[], sys: Sys, io: CliIO): Promise<number> {
+  const unknown = args.filter((a) => a !== "--dry-run" && a !== "--all");
+  if (unknown.length > 0) {
+    io.err(`未知参数：${unknown.join(" ")}\n用法：kp init --dry-run [--all]`);
+    return 1;
+  }
+  io.out(
+    ["预览，不会保存，也不会改动本机。", ...(sys.platform === "windows" ? [STORE_QUERY_NOTE] : [])].join("\n"),
+  );
+  const [scan, env] = await withBusy(io, SCANNING, () => Promise.all([scanApps(sys), scanRuntimes(sys)]));
+  if (io.screen && !args.includes("--all") && io.isInteractive?.() !== false) {
+    const text = await chooseKit(scan, env, io.screen);
+    if (text === undefined) {
+      io.out(CANCELLED);
+      return 0;
+    }
+    io.screen.print(["", "  会生成这样的清单（没有保存）", "", ...text.trimEnd().split("\n").map((l) => (l ? `  ${l}` : ""))]);
+    return 0;
+  }
+  const lines = scanLines(scan, env, args.includes("--all"));
+  if (io.screen) io.screen.print(["", ...lines]);
+  else io.out(lines.map((l) => stripColor(l).replace(/^ {2}/, "").trimEnd()).join("\n"));
+  return scan.apps.length === 0 && scan.warnings.length > 0 ? 1 : 0;
+}
+
 async function handleSelfUpdate(args: string[], sys: Sys, io: CliIO): Promise<number> {
   if (args.length === 1 && ["-h", "--help"].includes(args[0]!)) {
     io.out("用法：kp update\n升级 kp 程序本身，不影响清单和已装的软件。");
@@ -770,7 +1033,7 @@ async function handleSelfUpdate(args: string[], sys: Sys, io: CliIO): Promise<nu
  * 只在用户自己运行 apply / check、且 kp 是用安装脚本装的时候查（脚本、CI、从源码运行时不查）。
  */
 async function startUpdateCheck(cmd: string | undefined, sys: Sys, io: CliIO, scriptPath: string) {
-  if ((cmd !== "apply" && cmd !== "check") || !io.isInteractive?.()) return undefined;
+  if ((cmd !== "apply" && cmd !== "check" && cmd !== "sync") || !io.isInteractive?.()) return undefined;
   if (!(await locateInstall(sys, scriptPath))) return undefined;
   return findNewVersion(sys, await readUpdateCheck(sys), {
     currentVersion: VERSION,
@@ -822,9 +1085,9 @@ async function dispatch(argv: string[], sys: Sys, io: CliIO): Promise<number> {
     case "upgrade":
       return handleSelfUpdate(rest, sys, io);
     case "init":
+      return handleInit(rest, sys, io);
     case "sync":
-      io.err(`kp ${cmd} 还在开发中。现在可以用 kp apply 安装，用 kp check 检查。`);
-      return 1;
+      return handleSync(rest, sys, io);
     default:
       io.err(`未知命令：${cmd}\n运行 kp help 查看用法。`);
       return 1;
