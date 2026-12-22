@@ -1,6 +1,6 @@
 # kitport 方案
 
-> 状态：M0 已完成（项目骨架已建好），M1 进行中；仓库已公开。最后更新：2026-12-21。
+> 状态：M0 已完成（项目骨架已建好），M1 已完成（2026-12-22 在另一台 Windows 上通过验收，macOS 搁置），下一步 M2；仓库已公开。最后更新：2026-12-22。
 > 本文记录已定的决定和待定事项。改决定时先改这里，再动代码。
 
 ## 一、开工三行（2026-12-18 定稿）
@@ -152,7 +152,7 @@
 | macOS 安装 | 基本按顺序 | Homebrew 默认按顺序安装 |
 | 运行环境（mise） | 可以 | mise 支持并行安装 |
 
-**耗时估计**（27 个软件 + 3 个运行环境，普通家用网络；M1 实测后替换为基线）：
+**耗时估计**（27 个软件 + 3 个运行环境，普通家用网络）。M1 实测：mise + 3 个运行环境（java 两个版本）+ 3 个小工具共 **2 分 16 秒**。软件数量差很多，不能直接换算，下面仍是估计：
 
 | 场景 | 估计 | 主要耗时 |
 |---|---|---|
@@ -175,7 +175,7 @@
 
 | # | 问题 | 改法 | 时机 |
 |---|---|---|---|
-| 1 | Windows 上 winget 每装一个系统级软件都可能弹一次 UAC | 开始时统一申请一次管理员权限，之后批量安装 | M1 |
+| 1 | Windows 上 winget 每装一个系统级软件都可能弹一次 UAC | 开始时统一申请一次管理员权限，之后批量安装 | 暂缓：M1 验收只弹了 1 次（只有 1 个软件需要）。以后清单里这类软件多、弹窗影响使用时再做 |
 | 2 | macOS 首次装 Homebrew 要先下载 Xcode 命令行工具，耗时长，中途要输密码 | 开始前提示预计耗时和「中途要输一次密码」；耗时长的步骤显示进度 | M1 |
 | 3 | mise 不在 shell 里激活，版本就不会随项目目录切换 | kp 自动把激活命令写进 PowerShell / zsh / fish 的配置文件；`kp check` 也检查是否已激活 | M1 |
 | 4 | 装完后要开新终端 PATH 才生效，容易误以为没装上 | 结束时醒目提示；能刷新当前窗口的就直接刷新 | M1 |
@@ -256,7 +256,11 @@
 
 - 只有 `winget list` 能把 Store 软件对应到 msstore ID；`winget export`（包括 `-s msstore`）导不出来。
 - `winget list` 没有 JSON 输出，不能直接用（问题 5）。
-- **待决定**：Store 软件怎么扫描（见下方 B）。
+- Store 软件怎么扫描：已决定（2026-12-22，见下方 B）。
+- **2026-12-22 复测**（同一台电脑）：`winget list` 现在也对应不上了，Snipaste、Keeper 都显示成 `MSIX\…`，只认出 1 个 msstore ID。结果不稳定，不能依赖。
+- **不装模块的办法**：`Get-AppxPackage`（Windows 自带，0.5 秒）列出 `SignatureKind = Store` 的软件，再用微软商店接口 `displaycatalog.mp.microsoft.com/v7.0/products/lookup`（按 PackageFamilyName 查）换成商店 ID。64 个里查到 63 个，共 1 秒；没查到的是 winget 自己的数据包。用 `winget show -s msstore` 核对了 3 个 ID，都能找到。还没有用这些 ID 实际安装过。
+- **过滤**：大部分是系统组件、Windows 自带应用和电脑厂商的工具。只留开始菜单里有的，剩 34 个，还要用名单隐藏自带应用和厂商工具（Lenovo、Intel、Realtek、Dolby 等）。注册表里的「预装」标记不可靠：Slack 也被标成预装。
+- **重复**：同一个软件可能同时有 winget ID 和商店 ID（如 Slack、Windows Terminal），优先用 winget ID。
 
 **结果 4：过滤名单第一版完成**（`catalog/filters.yaml`）
 
@@ -294,7 +298,7 @@
 |---|---|---|---|
 | A | ~~kp 怎么分发~~ → **已决定**（2026-12-21）：先用 Bun 开发、脚本方式发给用户；以后换 Go + 代码签名，保留脚本方式备用 | — | — |
 | A2 | ~~给用户带哪个运行时~~ → **已决定**（2026-12-21）：Bun | — | — |
-| B | 从 Microsoft Store 装的软件怎么扫描 | ① 用微软官方的 `Microsoft.WinGet.Client` PowerShell 模块（输出结构化数据）；② 解析 `winget list` 的文字表格；③ 第一版不支持 Store 软件，在扫描结果里说明 | ①：结构化、不受语言影响；但要在用户电脑上安装这个模块，需要在 M1 实测 |
+| B | ~~从 Microsoft Store 装的软件怎么扫描~~ → **已决定**（2026-12-22）：用 ④ | ① 微软官方的 `Microsoft.WinGet.Client` PowerShell 模块；② 解析 `winget list` 的文字表格；③ 第一版不支持，在扫描结果里说明；④ `Get-AppxPackage` + 微软商店接口查 ID | ④（实测见 M0 结果 3）：不用多装东西，换 Go 后也能用。① 下载 22 MB、解压 53 MB，编译不进 Go；② 复测时认不出。④ 的代价：接口没有找到正式文档，可能会变；查询时会把商店软件的名称发给微软，`kp init` 要事先说明；查不到时列出名称，让用户手动处理。`kp check` / `kp apply` 判断商店软件装没装也要用同样的办法，否则每次都会当成没装 |
 
 ## 七、开发阶段
 
@@ -303,7 +307,7 @@
 | 阶段 | 做什么 | 覆盖场景 | 完成标准 |
 |---|---|---|---|
 | **M0 验证与准备**（2026-12-21 完成，macOS 部分移到 M1） | 「六、需要验证」中的各项；装 Bun，搭项目骨架；整理第一版过滤名单 | — | 各项验证都有结论并记入本文；骨架能在两个系统上打包运行 |
-| **M1 引擎** | 清单格式（含 `extends`）；`kp apply [--dry-run]`、`kp check`；自动安装 Homebrew、mise 并激活；体验要求 1～4；安装脚本 + GitHub Releases + GitHub Pages 子域名 `kitport.kelvoid.com`（仓库已于 2026-12-21 公开） | B、C | 手写一份团队清单，在另一台 Windows 上从零装一次，`kp check` 全部 ✓；中途失败后重跑能补齐。**macOS 部分暂时搁置**（没有可测试的 Mac），代码照常按两个系统写，验收等有 Mac 再补 |
+| **M1 引擎**（2026-12-22 完成，macOS 搁置） | 清单格式（含 `extends`）；`kp apply [--dry-run]`、`kp check`；自动安装 Homebrew、mise 并激活；体验要求 1～4；安装脚本 + GitHub Releases + GitHub Pages 子域名 `kitport.kelvoid.com`（仓库已于 2026-12-21 公开） | B、C | 手写一份团队清单，在另一台 Windows 上从零装一次，`kp check` 全部 ✓；中途失败后重跑能补齐。**macOS 部分暂时搁置**（没有可测试的 Mac），代码照常按两个系统写，验收等有 Mac 再补 |
 | **M2 新用户上手** | `kp init`：扫描、过滤、交互勾选、建私有仓库；第一次 `kp sync`（自动找到清单，复用 M1 的安装引擎）；`kp snapshot`（与 init 共用扫描）；体验要求 6 | E（前半）、A | 一位没用过 kitport 的开发者，不看说明，10 分钟内完成 `kp init` 并在第二台电脑第一次 `kp sync` 装好 |
 | **M3 设置与字体** | 设置文件位置库第一批（待定 9）；调用 chezmoi 存储和还原；字体；体验要求 5 | D | 换一台电脑后，Zed、Obsidian 的界面、字号、主题与旧电脑一致 |
 | **M4 日常同步** | `kp sync` 双向同步；冲突处理（待定 8）；与 `kp check` 的分工（待定 7） | E（日常） | 两台电脑各自新装软件后，各运行一次 `kp sync`，两边清单与实际安装一致 |
@@ -321,11 +325,11 @@
 | 4 | ✅ `kp apply --dry-run`：对比清单和本机，列出计划（支持本地与 `github:` 清单，2026-12-21 完成） | 否 | 只读，可在开发电脑上反复测 |
 | 5 | ✅ `kp check`：检查实际执行到的版本与来源路径（2026-12-21 完成） | 否 | 问题 23 |
 | 6 | ✅ 准备依赖：按需安装 mise / gh / macOS Homebrew，备份并把 mise shims 加入用户 PATH（2026-12-21 完成） | 是 | 体验要求 2、3 |
-| 7 | 🔄 `kp apply` 执行。**已完成**：依赖和安装合成一份计划只确认一次；软件逐个安装，运行环境 / 工具交给 mise；一项失败不影响其他项，完成页汇总原因；重新运行时已装好的自动跳过（中断续装）；装完 mise 后刷新当前进程 PATH；改 mise 全局配置前先备份。**待做（要先在真机上实测 winget 行为）**：并行下载、Windows 只授权一次、问题 19、20 | 是 | 体验要求 1、4，问题 19、20 |
-| 8 | 🔄 安装脚本 `install.ps1` / `install.sh`（Bun 运行时 + kp.js + 启动脚本）和 `kp update`。**已完成**（2026-12-22，见 [install.md](install.md)）：两个脚本和 `kp update`；所有下载校验 SHA256；用户 PATH 保留类型和 `%变量%` 并备份；启动脚本带 `--use-system-ca`；发布的 `install.ps1` 只含 ASCII。用本地模拟的发布文件实测通过（`irm \| iex` 安装、重复运行、校验失败、自升级、退出码透传；`install.sh` 模拟 macOS）。执行策略：`irm \| iex` 运行的是字符串，不受执行策略限制。**待验证**：`.cmd` 按 Ctrl+C 的提示、公司证书下的 `--use-system-ca`、真机 macOS | 是 | M0 结果 1、6 |
-| 9 | 🔄 发布流程：GitHub Actions 打包 kp.js、生成 release.json 与 SHASUMS256.txt 并发布 Release；GitHub Pages 部署 install.ps1 / install.sh + `kitport.kelvoid.com` CNAME（流程 2026-12-22 写好）。**待做**：在仓库设置里开启 Pages、添加 DNS、填 Custom domain（步骤见 [install.md](install.md)），再打第一个标签实际发布一次 | 否 | — |
-| 10 | 真机验收：在另一台 Windows 上从零装一次，记录耗时作为基线 | 是 | M1 完成标准 |
-| （插入） | 待决定 B：实测 `Microsoft.WinGet.Client` 模块，定下 Store 软件的扫描方式 | 是（装模块） | M2 前要定 |
+| 7 | ✅ `kp apply` 执行。**已完成**：依赖和安装合成一份计划只确认一次；软件逐个安装，运行环境 / 工具交给 mise；一项失败不影响其他项，完成页汇总原因；重新运行时已装好的自动跳过（中断续装）；装完 mise 后刷新当前进程 PATH；改 mise 全局配置前先备份。**暂缓**：并行下载、Windows 只授权一次（验收只弹 1 次、用时 2 分 16 秒，暂时没有必要）、问题 19、20 | 是 | 体验要求 1、4，问题 19、20 |
+| 8 | ✅ 安装脚本 `install.ps1` / `install.sh`（Bun 运行时 + kp.js + 启动脚本）和 `kp update`。**已完成**（2026-12-22，见 [install.md](install.md)）：两个脚本和 `kp update`；所有下载校验 SHA256；用户 PATH 保留类型和 `%变量%` 并备份；启动脚本带 `--use-system-ca`；发布的 `install.ps1` 只含 ASCII。用本地模拟的发布文件实测通过（`irm \| iex` 安装、重复运行、校验失败、自升级、退出码透传；`install.sh` 模拟 macOS）。执行策略：`irm \| iex` 运行的是字符串，不受执行策略限制。按 Ctrl+C 直接结束（0.0.10）。**待验证**：公司证书下的 `--use-system-ca`、真机 macOS | 是 | M0 结果 1、6 |
+| 9 | ✅ 发布流程：GitHub Actions 打包 kp.js、生成 release.json 与 SHASUMS256.txt 并发布 Release；GitHub Pages 部署 install.ps1 / install.sh + `kitport.kelvoid.com` CNAME（2026-12-22 完成，设置步骤见 [install.md](install.md)，已实际发布到 0.0.10） | 否 | — |
+| 10 | ✅ 真机验收：在另一台 Windows 上从零装一次，记录耗时作为基线（2026-12-22 通过，见 [acceptance/m1.md](acceptance/m1.md)） | 是 | M1 完成标准 |
+| （插入） | ✅ 待决定 B：Store 软件用 `Get-AppxPackage` + 微软商店接口扫描，不装模块（2026-12-22 实测并决定） | 否 | M2 前要定 |
 
 - **测试环境**：「从零安装」在用户的另一台 Windows 上测；1～5 在开发电脑上测。
 - **macOS**：暂时搁置（2026-12-21 决定），代码按两个系统写，验收等有 Mac 再补。
