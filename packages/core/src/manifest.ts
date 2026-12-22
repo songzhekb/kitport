@@ -257,7 +257,7 @@ export async function loadManifest(
     try {
       file = await read(ref, from);
     } catch (e) {
-      return extendsError(`读取「${ref}」失败：${e instanceof Error ? e.message : String(e)}`);
+      return extendsError(`${chain.length > 0 ? `读取「${ref}」失败` : "读取清单失败"}：${e instanceof Error ? e.message : String(e)}`);
     }
     if (chain.some((c) => c.source === file.source)) {
       const loop = [...chain.map((c) => c.source), file.source].join(" → ");

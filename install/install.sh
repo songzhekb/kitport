@@ -148,4 +148,4 @@ if [ "$MODIFY_PATH" = "1" ]; then
 else
   printf '  没有修改 PATH（KITPORT_NO_MODIFY_PATH=1），请用完整路径运行：%s\n' "$BIN_DIR/kp"
 fi
-printf '\n按团队清单安装：  kp apply <清单地址>\n检查是否一致：    kp check <清单地址>\n以后升级：        kp self-update\n'
+printf '\n按团队清单安装：  kp apply <清单地址>\n检查是否一致：    kp check <清单地址>\n以后升级：        kp self-update\n\n还没有清单？参考示例写一份：https://github.com/songzhekb/kitport/blob/main/docs/manifest.md\n'

@@ -1,7 +1,8 @@
 // kp check 核心逻辑：检查软件是否已安装，以及运行环境/命令行工具「实际执行到的版本」是否与清单一致。
 // 固定在用户主目录（sys.homeDir）下运行版本命令，避免项目目录的 .mise.toml 干扰全局检查。
 import { defaultFixFor, planApply, versionMatches, type PackagePlanItem } from "./apply.ts";
-import { lookupMiseEntries, platformLabel, shortSource, VERSION_MANAGER_PATTERNS } from "./common.ts";
+import { pathContainsDir, WINDOWS_USER_ENV_KEY } from "./deps.ts";
+import { lookupMiseEntries, platformLabel, shortSource, VERSION_MANAGER_PATTERNS, type ManagerPattern } from "./common.ts";
 import type { ResolvedManifest } from "./manifest.ts";
 import { scanMachine, type MachineState } from "./scan.ts";
 import type { Platform, Sys } from "./sys.ts";
@@ -12,6 +13,26 @@ export interface ExecutableOrigin {
   kind: OriginKind;
   label: string;
   path: string;
+  /** 所在目录写在哪个 PATH 里（仅 Windows；都不在时为 undefined，如只在当前终端里临时加的） */
+  pathScope?: "system" | "user" | "both";
+}
+
+const SYSTEM_ENV_KEY = "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment";
+
+/**
+ * 标出每个来源的目录在系统 PATH 还是用户 PATH 里：Windows 总是把系统 PATH 排在用户 PATH 前面，
+ * 而 kitport 只写用户 PATH，所以抢先的目录在系统 PATH 里时，调整用户 PATH 没有用。
+ */
+async function markPathScopes(sys: Sys, origins: ExecutableOrigin[]): Promise<void> {
+  if (sys.platform !== "windows" || origins.length === 0) return;
+  const [system, user] = await Promise.all(
+    [SYSTEM_ENV_KEY, WINDOWS_USER_ENV_KEY].map(async (key) => String((await sys.readRegistryValue(key, "Path")) ?? "")),
+  );
+  for (const origin of origins) {
+    const inPath = (value: string | undefined) => pathContainsDir(value, dirOf(origin.path), (n) => sys.env(n));
+    const [inSystem, inUser] = [inPath(system), inPath(user)];
+    origin.pathScope = inSystem && inUser ? "both" : inSystem ? "system" : inUser ? "user" : undefined;
+  }
 }
 
 export interface CommandProbeSpec {
@@ -58,6 +79,8 @@ export interface RuntimeCheckItem {
   reason?: string;
   /** ok 为 true 但需要注意（如不是 mise 管理的）；不影响退出码 */
   warning?: string;
+  /** 由用户自己的版本管理器（nvm 等）管理、版本和清单不同：只提醒，ok 为 true */
+  managedMismatch?: boolean;
   from: string;
 }
 
@@ -75,6 +98,7 @@ export interface ToolCheckItem {
   reason?: string;
   /** ok 为 true 但需要注意（如不是 mise 管理的）；不影响退出码 */
   warning?: string;
+  managedMismatch?: boolean;
   from: string;
 }
 
@@ -260,9 +284,14 @@ function timeoutReason(spec: CommandProbeSpec, timeoutMs: number): string {
   return `运行 ${spec.command} ${spec.args.join(" ")} 超过 ${seconds} 秒没有结果`;
 }
 
+/** nvm、fnm、Volta、pyenv：用户自己选择的版本管理方式，kitport 只提醒，不建议卸载或调整 PATH */
+function isVersionManager(origin: ExecutableOrigin | undefined): origin is ExecutableOrigin & { kind: ManagerPattern["kind"] } {
+  return !!origin && VERSION_MANAGER_PATTERNS.some((m) => m.kind === origin.kind);
+}
+
 /** 版本一致但不是 mise 提供的：不算失败，但换电脑时不会同步 */
 function notMiseWarning(origin: ExecutableOrigin | undefined): string | undefined {
-  if (!origin || origin.kind === "mise") return undefined;
+  if (!origin || origin.kind === "mise" || isVersionManager(origin)) return undefined;
   const fromLabel = origin.kind === "other" ? origin.path : `${origin.label}（${origin.path}）`;
   return `版本一致，但来自 ${fromLabel}，不是 kitport 装的；团队以后升级版本时，它不会跟着更新。`;
 }
@@ -287,6 +316,7 @@ interface InspectResult {
   failure?: CheckFailure;
   reason?: string;
   warning?: string;
+  managedMismatch?: boolean;
   actualVersion?: string;
   origin?: ExecutableOrigin;
   hasDefault: boolean;
@@ -333,6 +363,7 @@ async function inspect(sys: Sys, state: MachineState, target: InspectTarget): Pr
   const defaultOk =
     [actualVersion, ...probe.altVersions].some((v) => actualVersionMatches(defaultWanted, v)) ||
     (vendorFromMise && actualVersionMatches(stripVendor(defaultWanted), actualVersion));
+  if (!defaultOk && isVersionManager(origin)) return { ...common, ok: true, managedMismatch: true, origin, actualVersion };
   if (!defaultOk) {
     return fail("mismatch", `实际版本为 ${actualVersion}${originDescription(origin)}（清单要求 ${defaultWanted}）`, { origin, actualVersion });
   }
@@ -378,6 +409,9 @@ export async function checkMachine(
     ),
   ]);
 
+  const foreignOrigins = [...runtimes, ...tools].flatMap((i) => (i.origin && i.origin.kind !== "mise" ? [i.origin] : []));
+  await markPathScopes(sys, foreignOrigins);
+
   return {
     ok: packages.every((p) => p.status !== "install") && [...runtimes, ...tools].every((i) => i.ok),
     platform: state.platform,
@@ -403,7 +437,7 @@ function dirOf(path: string): string {
   return path.replace(/[\\/][^\\/]+$/, "");
 }
 
-/** nvm、fnm、Volta、pyenv、Homebrew 这类管理器：多个项目可以合成一条修复步骤 */
+/** Homebrew、Microsoft Store 这类来源：多个项目可以合成一条修复步骤 */
 function isManager(origin: ExecutableOrigin | undefined): origin is ExecutableOrigin {
   return !!origin && origin.kind !== "mise" && origin.kind !== "other";
 }
@@ -412,6 +446,122 @@ type AnyItem = (RuntimeCheckItem | ToolCheckItem) & { kind: "runtime" | "tool" }
 
 function wantedOf(item: AnyItem): string {
   return item.kind === "runtime" ? (item as RuntimeCheckItem).wanted[0]! : (item as ToolCheckItem).wanted;
+}
+
+/** 怎么让 kitport 装的版本优先于 origin（步骤文字的后半段，每行已缩进） */
+function pathFix(origin: ExecutableOrigin): string {
+  const dir = dirOf(origin.path);
+  const it = isManager(origin) ? ` ${origin.label}` : "它";
+  if (origin.pathScope === "system" || origin.pathScope === "both") {
+    const then = origin.pathScope === "both" ? "，再在用户 PATH 里把它移到最后" : "";
+    return [
+      `     ${dir} 在系统 PATH 里，Windows 总是先用系统 PATH，只调整用户 PATH 没有用。任选一种：`,
+      `     · 不再需要${it}：卸载`,
+      `     · 还要保留：从系统 PATH 里删掉这个目录（需要管理员权限）${then}`,
+      "     按 Win 键搜索「环境变量」可以打开设置，改完后打开新终端。",
+    ].join("\n");
+  }
+  const target = origin.pathScope === "user" ? "用户 PATH 的最后（按 Win 键搜索「环境变量」可以打开设置）" : " PATH 后面";
+  return `     把 ${dir} 移到${target}，或卸载${it}，然后打开新终端。`;
+}
+
+/** 其他来源的版本抢在 kitport 前面时的修复步骤：同一来源（如 Homebrew）的项目合成一步 */
+function pathFixSteps(failed: AnyItem[], warned: AnyItem[]): { steps: string[]; managerStep: Map<string, number> } {
+  const steps: string[] = [];
+  const managerStep = new Map<string, number>();
+  const byManager = new Map<string, { origin: ExecutableOrigin; names: string[] }>();
+  for (const i of failed) {
+    if (i.failure === "mismatch" && isManager(i.origin)) {
+      const g = byManager.get(i.origin.kind) ?? { origin: i.origin, names: [] };
+      g.names.push(i.displayName);
+      byManager.set(i.origin.kind, g);
+    }
+  }
+  for (const i of warned) {
+    if (isManager(i.origin)) byManager.get(i.origin.kind)?.names.push(i.displayName);
+  }
+  for (const [kind, g] of byManager) {
+    steps.push(`PATH 里 ${g.origin.label} 排在 kitport 前面，影响 ${g.names.join("、")}。\n${pathFix(g.origin)}`);
+    managerStep.set(kind, steps.length);
+  }
+  for (const i of failed) {
+    if (i.failure === "mismatch" && i.origin?.kind === "other") {
+      steps.push(`${i.displayName} 用的是单独安装的 ${i.origin.path}。\n${pathFix(i.origin)}`);
+    }
+  }
+  return { steps, managerStep };
+}
+
+/** 用户自己的版本管理器里切换到清单版本的命令；工具（如 sf）或不确定时不给 */
+function switchCommands(kind: ManagerPattern["kind"], item: AnyItem, platform: Platform): string[] {
+  const version = wantedOf(item);
+  const name = item.name.toLowerCase();
+  if (item.kind !== "runtime" || name !== (kind === "pyenv" ? "python" : "node")) return [];
+  switch (kind) {
+    case "nvm":
+      return [`nvm install ${version}`, platform === "windows" ? `nvm use ${version}` : `nvm alias default ${version}`];
+    case "fnm":
+      return [`fnm install ${version}`, `fnm default ${version}`];
+    case "volta":
+      return [`volta install node@${version}`];
+    case "pyenv":
+      return [`pyenv install ${version}`, `pyenv global ${version}`];
+  }
+}
+
+/** 由 nvm 等管理、版本和清单不同的项目：只提醒，不算不一致 */
+function managedNotice(items: AnyItem[], platform: Platform): string[] {
+  const lines: string[] = [];
+  for (const { kind, label } of VERSION_MANAGER_PATTERNS) {
+    const group = items.filter((i) => i.managedMismatch && i.origin?.kind === kind);
+    if (group.length === 0) continue;
+    if (lines.length > 0) lines.push("");
+    lines.push(`⚠ 提醒：${group.length} 项由 ${label} 管理，版本和清单不同`, "");
+    lines.push(...padRows(group.map((i): [string, string] => [i.displayName, `清单 ${wantedOf(i)}，实际 ${i.actualVersion}`])));
+    lines.push("", `  kitport 不会改动 ${label}，你可以继续用现在的版本。`);
+    const commands = group.flatMap((i) => switchCommands(kind, i, platform));
+    if (commands.length > 0) lines.push(`  想和清单一致时，用 ${label} 切换：`, ...commands.map((c) => `    ${c}`));
+  }
+  return lines;
+}
+
+function allItems(report: CheckReport): AnyItem[] {
+  return [
+    ...report.runtimes.map((r) => ({ ...r, kind: "runtime" as const })),
+    ...report.tools.map((t) => ({ ...t, kind: "tool" as const })),
+  ];
+}
+
+function mismatchText(item: AnyItem): string {
+  const from = originShort(item.origin);
+  return `要求 ${wantedOf(item)}，实际 ${item.actualVersion}${from ? `（${from}）` : ""}`;
+}
+
+/**
+ * kp apply 结束时用：清单版本已装好并设为默认，但实际运行的是别处装的版本，再运行 kp apply 也解决不了。
+ * 单独安装的给出调整 PATH 的步骤；nvm 等版本管理器只提醒。没有这种情况时返回 undefined。
+ */
+export function formatShadowedVersions(report: CheckReport): string | undefined {
+  const shadowed = allItems(report).filter(
+    (i) =>
+      i.failure === "mismatch" &&
+      !i.miseDefaultUnset &&
+      i.origin !== undefined &&
+      i.origin.kind !== "mise" &&
+      (i.kind === "runtime" ? (i as RuntimeCheckItem).miseHasDefault : (i as ToolCheckItem).miseHasWanted),
+  );
+  const notice = managedNotice(allItems(report), report.platform);
+  if (shadowed.length === 0) return notice.length > 0 ? notice.join("\n") : undefined;
+  const { steps } = pathFixSteps(shadowed, []);
+  return [
+    `⚠ ${shadowed.length} 项已装好，但实际用的还是电脑上原来的版本：`,
+    "",
+    ...padRows(shadowed.map((i): [string, string] => [i.displayName, mismatchText(i)])),
+    "",
+    "  kitport 不会改动原来的软件，需要你手动调整：",
+    ...steps.map((step, n) => `  ${n + 1}. ${step}`),
+    ...(notice.length > 0 ? ["", ...notice] : []),
+  ].join("\n");
 }
 
 function padRows(rows: [string, string][]): string[] {
@@ -439,56 +589,27 @@ export function formatCheckReport(report: CheckReport, options: FormatCheckOptio
     lines.push("  以下结果可能不准确。");
   }
 
-  const items: AnyItem[] = [
-    ...report.runtimes.map((r) => ({ ...r, kind: "runtime" as const })),
-    ...report.tools.map((t) => ({ ...t, kind: "tool" as const })),
-  ];
+  const items = allItems(report);
   const missingPkgs = report.packages.filter((p) => p.status === "install");
   const failed = items.filter((i) => !i.ok);
   const warned = items.filter((i) => i.ok && i.warning);
   const okNames = [
     ...report.packages.filter((p) => p.status === "installed").map((p) => p.id),
-    ...items.filter((i) => i.ok && !i.warning).map((i) => (i.probed ? i.displayName : `${i.displayName}（未检查实际版本）`)),
+    ...items.filter((i) => i.ok && !i.warning && !i.managedMismatch).map((i) => (i.probed ? i.displayName : `${i.displayName}（未检查实际版本）`)),
   ];
   const unsupported = report.packages.filter((p) => p.status === "unsupported").map((p) => p.id);
 
   // ---- 修复步骤：相同原因合成一步 ----
-  const steps: string[] = [];
-  /** 管理器（如 nvm）对应的步骤序号，⚠ 里同一管理器的项目会注明「上面第 N 步会一起解决」 */
-  const managerStep = new Map<string, number>();
-
-  const byManager = new Map<string, { origin: ExecutableOrigin; names: string[] }>();
-  for (const i of failed) {
-    if (i.failure === "mismatch" && isManager(i.origin)) {
-      const g = byManager.get(i.origin.kind) ?? { origin: i.origin, names: [] };
-      g.names.push(i.displayName);
-      byManager.set(i.origin.kind, g);
-    }
-  }
-  for (const i of warned) {
-    if (isManager(i.origin) && byManager.has(i.origin.kind)) byManager.get(i.origin.kind)!.names.push(i.displayName);
-  }
-  for (const [kind, g] of byManager) {
-    steps.push(
-      `PATH 里 ${g.origin.label} 排在 kitport 前面，影响 ${g.names.join("、")}。\n` +
-        `     把 ${dirOf(g.origin.path)} 移到 PATH 后面，或卸载 ${g.origin.label}，然后打开新终端。`,
-    );
-    managerStep.set(kind, steps.length);
-  }
-
-  for (const i of failed) {
-    if (i.failure === "mismatch" && i.origin?.kind === "other") {
-      steps.push(
-        `${i.displayName} 用的是单独安装的 ${i.origin.path}。\n` +
-          `     把 ${dirOf(i.origin.path)} 移到 PATH 后面，或卸载它，然后打开新终端。`,
-      );
-    }
-  }
+  // managerStep：管理器（如 Homebrew）对应的步骤序号，⚠ 里同一管理器的项目会注明「上面第 N 步会一起解决」
+  const { steps, managerStep } = pathFixSteps(failed, warned);
 
   const notFound = failed.filter((i) => i.failure === "not-found").map((i) => i.displayName);
   if (notFound.length > 0) {
     steps.push(`kitport 已装好 ${notFound.join("、")}，但当前终端找不到。请打开新终端再试；还不行就运行 kp apply ${ref}。`);
   }
+
+  /** 运行一次 kp apply 就能解决的，合成一步 */
+  const applyTasks: string[] = [];
 
   // kitport 里已有清单版本，但当前生效的是 kitport 装的其他版本（或无法确定来源）
   const toSwitch = failed
@@ -499,7 +620,7 @@ export function formatCheckReport(report: CheckReport, options: FormatCheckOptio
     })
     .map((i) => `${i.displayName} ${wantedOf(i)}`);
   if (toSwitch.length > 0) {
-    steps.push(`运行 kp apply ${ref} 切换默认版本到 ${toSwitch.join("、")}。`);
+    applyTasks.push(`切换默认版本到 ${toSwitch.join("、")}`);
   }
 
   // kitport 已装好清单版本，但还没设为默认：就算调好 PATH，kitport 的版本也不会生效
@@ -507,7 +628,7 @@ export function formatCheckReport(report: CheckReport, options: FormatCheckOptio
     .filter((i) => i.miseDefaultUnset && !toSwitch.includes(`${i.displayName} ${wantedOf(i)}`))
     .map((i) => `${i.displayName} ${wantedOf(i)}`);
   if (toSetDefault.length > 0) {
-    steps.push(`运行 kp apply ${ref} 把 ${toSetDefault.join("、")} 设为默认版本（kitport 已装好，但还没设为默认）。`);
+    applyTasks.push(`把 ${toSetDefault.join("、")} 设为默认版本（kitport 已装好，但还没设为默认）`);
   }
 
   // 需要 kp apply 补装的：没装的软件、没装的版本、缺少的并存版本，以及 kitport 里也没有对应版本的不一致项
@@ -523,7 +644,11 @@ export function formatCheckReport(report: CheckReport, options: FormatCheckOptio
       return [];
     }),
   ];
-  if (toInstall.length > 0) steps.push(`运行 kp apply ${ref} 补装 ${toInstall.join("、")}。`);
+  if (toInstall.length > 0) applyTasks.push(`补装 ${toInstall.join("、")}`);
+  if (applyTasks.length === 1) steps.push(`运行 kp apply ${ref} ${applyTasks[0]}。`);
+  else if (applyTasks.length > 1) {
+    steps.push([`运行 kp apply ${ref}，会一次完成：`, ...applyTasks.map((t) => `     · ${t}`)].join("\n"));
+  }
 
   const timedOut = failed.filter((i) => i.failure === "timeout");
   if (timedOut.length > 0) {
@@ -543,10 +668,8 @@ export function formatCheckReport(report: CheckReport, options: FormatCheckOptio
       ...failed.map((i): [string, string] => {
         const wanted = wantedOf(i);
         switch (i.failure) {
-          case "mismatch": {
-            const from = originShort(i.origin);
-            return [i.displayName, `要求 ${wanted}，实际 ${i.actualVersion}${from ? `（${from}）` : ""}`];
-          }
+          case "mismatch":
+            return [i.displayName, mismatchText(i)];
           case "missing-extra": {
             const r = i as RuntimeCheckItem;
             return [i.displayName, `缺少 ${r.missingExtraVersions.join("、")}（${wanted} 正常）`];
@@ -571,6 +694,8 @@ export function formatCheckReport(report: CheckReport, options: FormatCheckOptio
   }
 
   // ---- ⚠ 可留意 ----
+  const managed = managedNotice(items, report.platform);
+  if (managed.length > 0) lines.push("", ...managed);
   if (warned.length > 0) {
     lines.push("");
     lines.push(`⚠ ${warned.length} 项版本正确，但不是 kitport 装的`);
@@ -597,7 +722,7 @@ export function formatCheckReport(report: CheckReport, options: FormatCheckOptio
   if (unsupported.length > 0) {
     lines.push(`${okNames.length > 0 ? "" : "\n"}— ${unsupported.length} 项不适用于 ${platformLabel(report.platform)}：${unsupported.join("、")}`);
   }
-  if (failCount === 0 && warned.length === 0 && okNames.length === 0 && unsupported.length === 0) {
+  if (failCount === 0 && warned.length === 0 && managed.length === 0 && okNames.length === 0 && unsupported.length === 0) {
     lines.push("");
     lines.push("清单为空，没有需要检查的内容。");
   }

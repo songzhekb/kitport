@@ -63,6 +63,22 @@ export function detectConflictingManagers(pathValue: string | undefined): string
   return found;
 }
 
+/** 运行耗时较长的操作时每秒报告一次已用时间，结束后用 undefined 清除 */
+export async function withElapsed<T>(onTick: ((text: string | undefined) => void) | undefined, run: () => Promise<T>): Promise<T> {
+  if (!onTick) return run();
+  const started = performance.now();
+  const timer = setInterval(() => {
+    const secs = Math.round((performance.now() - started) / 1000);
+    onTick(`      已用 ${secs < 60 ? `${secs} 秒` : `${Math.floor(secs / 60)} 分 ${secs % 60} 秒`}`);
+  }, 1000);
+  try {
+    return await run();
+  } finally {
+    clearInterval(timer);
+    onTick(undefined);
+  }
+}
+
 /**
  * winget install 是否成功。软件其实已经装好时（如扫描失败，误列为「要安装」）winget 返回非 0，也算成功：
  * 0x8A15002B 没有可用的更新、0x8A150061 已经安装。退出码只剩低 8 位（见 ExecResult.exitCode），所以比较低 8 位。

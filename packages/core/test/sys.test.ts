@@ -195,6 +195,12 @@ describe("createRealSys", () => {
     expect(res.exitCode).toBe(-1);
   });
 
+  test("execInteractive 返回退出码，命令不存在时为 -1", async () => {
+    const sys = createRealSys();
+    expect(await sys.execInteractive(process.execPath, ["-e", "process.exit(7)"])).toBe(7);
+    expect(await sys.execInteractive("kitport-definitely-not-installed-cmd-xyz")).toBe(-1);
+  });
+
   test("命令执行超时返回 timedOut", async () => {
     const sys = createRealSys();
     const res = await sys.exec(process.execPath, ["-e", "await Bun.sleep(2000)"], { timeoutMs: 80 });

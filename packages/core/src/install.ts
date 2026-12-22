@@ -5,7 +5,7 @@
 // - 一项失败不影响其他项；重新运行时会重新扫描，已经装好的自动跳过（中断后接着装）
 // 暂未做（要先在真机上实测 winget 的行为）：Windows 只授权一次、先并行下载再逐个安装。
 import type { ApplyPlan } from "./apply.ts";
-import { backupStamp, failureReason, joinFor, platformLabel, shortSource, wingetInstallOk } from "./common.ts";
+import { backupStamp, failureReason, joinFor, platformLabel, shortSource, wingetInstallOk, withElapsed } from "./common.ts";
 import { proxyEnvFor } from "./network.ts";
 import type { Sys } from "./sys.ts";
 
@@ -41,6 +41,8 @@ export interface ExecuteInstallOptions {
   proxyUrl?: string;
   /** 进度提示（每一步开始和结束各一行） */
   onProgress?: (line: string) => void;
+  /** 安装过程中每秒更新的已用时间；undefined 表示清除 */
+  onTick?: (text: string | undefined) => void;
   /** 备份目录，默认 ~/.kitport/backups */
   backupDir?: string;
   now?: Date;
@@ -91,6 +93,7 @@ export async function executeInstallPlan(
   const width = String(steps.length).length;
   const stamp = backupStamp(options.now);
   const backupDir = options.backupDir ?? joinFor(sys.platform, sys.homeDir, ".kitport", "backups");
+  const exec: Sys["exec"] = (...args) => withElapsed(options.onTick, () => sys.exec(...args));
   let miseConfigBackup: string | undefined;
   // mise 固定在主目录运行：项目目录的 .mise.toml 可能未被信任（mise 会拒绝执行），或固定了别的版本
   const miseOpts = { cwd: sys.homeDir, env: proxyEnv, timeoutMs: MISE_TIMEOUT_MS };
@@ -148,7 +151,7 @@ export async function executeInstallPlan(
             ? ["install", "--cask", installer.name]
             : ["install", installer.name];
       // winget 不读 HTTPS_PROXY（用系统代理），传 proxyEnv 只对 brew 有效
-      const res = await sys.exec(command, args, { env: proxyEnv, timeoutMs: PACKAGE_TIMEOUT_MS });
+      const res = await exec(command, args, { env: proxyEnv, timeoutMs: PACKAGE_TIMEOUT_MS });
       if (installer.kind === "winget" ? wingetInstallOk(res) : res.exitCode === 0) finish("done");
       else finish("failed", failureReason(res, PACKAGE_TIMEOUT_MS));
       continue;
@@ -173,20 +176,20 @@ export async function executeInstallPlan(
     if (step.kind === "runtime") {
       const rt = plan.runtimes.find((r) => r.name === step.name)!;
       const specs = rt.wanted.map((v) => `${rt.name}@${v}`);
-      const install = await sys.exec("mise", ["install", ...specs], miseOpts);
+      const install = await exec("mise", ["install", ...specs], miseOpts);
       if (install.exitCode !== 0) {
         finish("failed", failureReason(install, MISE_TIMEOUT_MS));
         continue;
       }
       // 第一个版本是默认版本：写进 mise 全局配置
-      const use = await sys.exec("mise", ["use", "--global", specs[0]!], miseOpts);
+      const use = await exec("mise", ["use", "--global", specs[0]!], miseOpts);
       if (use.exitCode === 0) finish("done");
       else finish("failed", `已安装，但设为默认版本失败：${failureReason(use, MISE_TIMEOUT_MS)}`);
       continue;
     }
 
     const tool = plan.tools.find((t) => t.name === step.name)!;
-    const res = await sys.exec("mise", ["use", "--global", `${tool.name}@${tool.wanted}`], miseOpts);
+    const res = await exec("mise", ["use", "--global", `${tool.name}@${tool.wanted}`], miseOpts);
     if (res.exitCode === 0) finish("done");
     else finish("failed", failureReason(res, MISE_TIMEOUT_MS));
   }
@@ -209,7 +212,7 @@ export async function executeInstallPlan(
 export function formatInstallSummary(
   result: InstallResult,
   plan: ApplyPlan,
-  options: { manifestRef?: string; newTerminalHint?: boolean } = {},
+  options: { manifestRef?: string; newTerminalHint?: boolean; /** 装完后检查出的问题，放在「打开新终端」之前 */ notice?: string } = {},
 ): string {
   const ref = options.manifestRef ?? "<清单>";
   const lines: string[] = [];
@@ -238,6 +241,8 @@ export function formatInstallSummary(
     lines.push(`已备份运行环境的全局配置（想恢复时把它复制回去即可）：`);
     lines.push(`  ${result.miseConfigBackup}`);
   }
+
+  if (options.notice) lines.push("", options.notice);
 
   if (done.length > 0 && options.newTerminalHint !== false) {
     lines.push("");

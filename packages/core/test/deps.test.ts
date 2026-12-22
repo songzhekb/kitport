@@ -69,7 +69,7 @@ describe("detectDepsState + planDeps", () => {
     expect(text).toContain("安装 GitHub CLI (gh)");
     expect(text).toContain("安装运行环境管理工具 (mise)");
     expect(text).toContain("加入用户 PATH");
-    expect(text).toContain("检测到本机已安装 nvm，kitport 不会改动它");
+    expect(text).toContain("本机已有 nvm，kitport 不会改动它");
   });
 
   test("全部依赖已就绪时跳过准备", async () => {
