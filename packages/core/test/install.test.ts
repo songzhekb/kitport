@@ -159,15 +159,19 @@ describe("安装结果判断", () => {
   });
 });
 
-test("formatInstallSummary：有失败时先说哪些没装好，仍写明能用的", () => {
+test("formatInstallSummary：有失败时先说哪些没装好；有的没生效时只写真正能用的", () => {
   const step = (name: string, error?: string) => ({ step: { kind: "tool" as const, name, detail: "" }, status: error ? ("failed" as const) : ("done" as const), error });
   expect(formatInstallSummary({ results: [step("a"), step("b", "网络错误")] }, { usable: ["a 1.0.0"] })).toBe(
     [
       "✗ 1 项没装好，其余 1 项成功",
       "· b：网络错误",
       "处理好后重新运行 kp apply，已经装好的会自动跳过。",
-      "✓ 可以使用：a 1.0.0",
       "打开新终端就能用，再运行 kp check 确认。",
     ].join("\n"),
   );
+  const done = { results: [step("a"), step("b")] };
+  expect(formatInstallSummary(done, { working: ["a"], confirmed: true })).toBe("✓ 完成\n打开新终端，就能用 a。");
+  expect(formatInstallSummary(done, { working: [], confirmed: true })).toBe("✓ 完成");
+  // 只改了 PATH、没有安装内容时，说明什么能用了
+  expect(formatInstallSummary({ results: [] }, { usable: ["a 1.0.0"], confirmed: true })).toBe("✓ 完成，可以使用：a 1.0.0\n打开新终端就能用。");
 });

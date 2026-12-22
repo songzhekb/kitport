@@ -148,7 +148,7 @@ describe("checkMachine + formatCheckReport", () => {
     expect(text).toBe(
       [
         "清单：team.kit.yaml",
-        "⚠ node 正在用 nvm 的 24.22.1；清单的 22.11.0 已装好，但没有生效",
+        "⚠ node 正在用 nvm 的 24.22.1，清单的 22.11.0 没有生效",
       ].join("\n"),
     );
   });
@@ -339,7 +339,7 @@ describe("formatCheckReport 分组与合并修复步骤", () => {
         "1. 运行 kp apply，处理 zed",
         "2. python：卸载原来那份，或把 C:\\Python311 移到 PATH 的最后",
         "3. 打开新终端再试 go；还不行就运行 kp apply",
-        "⚠ node 正在用 nvm 的 24.22.1；清单的 22.11.0 已装好，但没有生效",
+        "⚠ node 正在用 nvm 的 24.22.1，清单的 22.11.0 没有生效",
         "✓ 其余 1 项正常",
       ].join("\n"),
     );

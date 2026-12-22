@@ -5,6 +5,7 @@ export function fakeScreen(input: string, rows = 40) {
   const frames: string[] = [];
   const busy: string[] = [];
   const kept: string[] = [];
+  const printed: string[] = [];
   const events: string[] = [];
   const screen: Screen = {
     columns: () => 80,
@@ -17,6 +18,7 @@ export function fakeScreen(input: string, rows = 40) {
     },
     clear: () => void events.push("clear"),
     done: () => void kept.push(frames.at(-1)!),
+    print: (lines) => void printed.push(Bun.stripANSI(lines.join("\n"))),
     readKeys: async (onKey) => {
       for (const key of [...parseKeys(input), "close"]) {
         const result = onKey(key);
@@ -25,5 +27,5 @@ export function fakeScreen(input: string, rows = 40) {
       throw new Error("没有结束");
     },
   };
-  return { screen, frames, busy, kept, events };
+  return { screen, printed, frames, busy, kept, events };
 }

@@ -3,6 +3,7 @@ import { createInterface } from "node:readline/promises";
 import {
   addInstalled,
   blockedNames,
+  checkDetails,
   checkGitHub,
   checkMachine,
   createManifestReader,
@@ -14,6 +15,7 @@ import {
   executeDepsPlan,
   executeInstallPlan,
   describeResetPick,
+  displayNames,
   executeReset,
   inResetOrder,
   formatCheckReport,
@@ -26,6 +28,7 @@ import {
   formatReview,
   formatSelfUpdateResult,
   formatShadowedVersions,
+  inactiveNames,
   installedRecords,
   InstallProgress,
   isGitHubRef,
@@ -75,7 +78,8 @@ import {
 } from "@kitport/core";
 import { pickReset, showResetProgress } from "./reset-view.ts";
 import { pickInstall, showInstallProgress, type InstallProgressView } from "./apply-view.ts";
-import { createScreen, paint, type Screen } from "./screen.ts";
+import { checkLines } from "./check-view.ts";
+import { createScreen, paint, stripColor, type Screen } from "./screen.ts";
 import { startSpinner } from "./views.ts";
 
 const MANIFEST_GUIDE = "https://github.com/songzhekb/kitport/blob/main/docs/manifest.md";
@@ -113,12 +117,16 @@ async function defaultAsk(prompt: string): Promise<string> {
   }
 }
 
-const colored = (stream: NodeJS.WriteStream) => stream.isTTY && process.env.TERM !== "dumb" && !process.env.NO_COLOR;
+/** 终端里缩进、上色；输出到文件时保持纯文字 */
+function styled(stream: NodeJS.WriteStream, text: string): string {
+  if (!stream.isTTY || process.env.TERM === "dumb") return text;
+  return process.env.NO_COLOR ? stripColor(paint(text)) : paint(text);
+}
 
 const defaultIO: CliIO = {
-  out: (text) => console.log(colored(process.stdout) ? paint(text) : text),
-  err: (text) => console.error(colored(process.stderr) ? paint(text) : text),
-  ask: defaultAsk,
+  out: (text) => console.log(styled(process.stdout, text)),
+  err: (text) => console.error(styled(process.stderr, text)),
+  ask: (prompt) => defaultAsk(styled(process.stdout, prompt)),
   isInteractive: () => process.stdin.isTTY === true,
   // 只在终端里显示；输出到文件时会留下一堆控制符
   status: process.stderr.isTTY ? (text) => process.stderr.write(`\r\x1b[2K${text ?? ""}`) : undefined,
@@ -297,6 +305,16 @@ function reportNotice(report: CheckReport | undefined): string | undefined {
   const unconfirmed = unconfirmedNames(report);
   const parts = [unconfirmed.length > 0 ? `⚠ 没能确认能不能使用：${unconfirmed.join("、")}` : undefined, formatShadowedVersions(report)];
   return parts.filter((t) => t !== undefined).join("\n") || undefined;
+}
+
+/** 有的项目没有生效时，这次装的里面真正能用的；全部都生效时返回 undefined */
+function workingNames(results: InstallStepResult[], report: CheckReport): string[] | undefined {
+  const inactive = inactiveNames(report);
+  if (!results.some((r) => r.step.kind !== "package" && inactive.has(r.step.name))) return undefined;
+  const names = displayNames(report);
+  return results
+    .filter((r) => r.status === "done" && (r.step.kind === "package" || !inactive.has(r.step.name)))
+    .map((r) => (r.step.kind === "package" ? r.step.name : (names.get(r.step.name) ?? r.step.name)));
 }
 
 /** 自动处理不了时（目录写在系统 PATH 里），帮用户打开设置页面，不用自己找 */
@@ -566,6 +584,8 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
           { results },
           {
             usable: report && usableVersions(report),
+            working: report && workingNames(results, report),
+            spaced: screen !== undefined,
             notice: reportNotice(report),
             confirmed: report?.ok,
             backupDir: backupPath?.replace(/[\\/][^\\/]+$/, ""),
@@ -710,7 +730,8 @@ async function handleCheck(args: string[], sys: Sys, io: CliIO): Promise<number>
   await rememberTarget(target, sys);
 
   const report = await withBusy(io, "正在检查本机环境…", () => checkMachine(resolved, sys));
-  io.out(formatCheckReport(report));
+  if (io.screen) io.screen.print(checkLines(checkDetails(report), io.screen.columns()));
+  else io.out(formatCheckReport(report));
   return report.ok ? 0 : 1;
 }
 

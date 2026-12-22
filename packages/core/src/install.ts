@@ -230,19 +230,23 @@ export function installedRecords(plan: ApplyPlan, result: InstallResult): Instal
 }
 
 export interface SummaryOptions {
-  /** 实际运行过、确认能用的项目 */
+  /** 实际运行过、确认能用的项目；只在这次没有安装内容（只改了 PATH）时列出 */
   usable?: string[];
+  /** 有的项目没有生效时，这次装的里面真正能用的；全部能用时不传 */
+  working?: string[];
   /** 装完后检查出的问题 */
   notice?: string;
   /** 全部确认过，不需要再让用户运行 kp check */
   confirmed?: boolean;
   /** 这次改动前的备份所在的文件夹；没有备份时不写 */
   backupDir?: string;
+  /** 终端画面：「下一步」前空一行 */
+  spaced?: boolean;
 }
 
 /** 安装完成页：结论 → 要用户留意的 → 下一步。装了什么在前面的清单和进度里已经有，不重复 */
 export function formatInstallSummary(result: Pick<InstallResult, "results">, options: SummaryOptions = {}): string {
-  const usable = options.usable?.length ? `可以使用：${options.usable.join("、")}` : undefined;
+  const usable = result.results.length === 0 && options.usable?.length ? `可以使用：${options.usable.join("、")}` : undefined;
   const failed = result.results.filter((r) => r.status === "failed");
   const blocks: string[] = [];
   if (failed.length === 0) {
@@ -255,15 +259,17 @@ export function formatInstallSummary(result: Pick<InstallResult, "results">, opt
         "处理好后重新运行 kp apply，已经装好的会自动跳过。",
       ].join("\n"),
     );
-    if (usable) blocks.push(`✓ ${usable}`);
   }
   if (options.notice) blocks.push(options.notice);
 
   const next: string[] = [];
   if (failed.length < result.results.length || result.results.length === 0) {
-    next.push(`打开新终端就能用${options.confirmed ? "。" : "，再运行 kp check 确认。"}`);
+    const { working } = options;
+    // 有的没有生效时只写真正能用的，不笼统地说「就能用」
+    const open = working === undefined ? "打开新终端就能用" : working.length > 0 ? `打开新终端，就能用 ${working.join("、")}` : undefined;
+    if (open) next.push(`${open}${options.confirmed ? "。" : "，再运行 kp check 确认。"}`);
   }
   if (options.backupDir) next.push(`改动前的设置备份在 ${options.backupDir}`);
-  if (next.length > 0) blocks.push(next.join("\n"));
+  if (next.length > 0) blocks.push(`${options.spaced ? "\n" : ""}${next.join("\n")}`);
   return blocks.join("\n");
 }

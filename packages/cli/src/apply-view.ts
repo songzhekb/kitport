@@ -18,7 +18,7 @@ export async function pickInstall({ source, rows, notes }: PickInstallOptions, s
   const isDev = (r: ReviewRow) => r.step.kind !== "package";
   const list = createPickList(screen, {
     title: "选择要安装的内容",
-    subtitle: source,
+    subtitle: source.replace("：", "  "),
     rows,
     picked,
     enter: "安装",
