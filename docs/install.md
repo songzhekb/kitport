@@ -56,6 +56,16 @@ Bun 运行时从 Bun 官方发布下载（`https://github.com/oven-sh/bun/releas
 
 **所有下载都校验 SHA256**，对不上就停止，不会写入任何文件。
 
+### 发版操作步骤（第 9 项）
+
+1. 在 `packages/core/src/index.ts` 更新 `VERSION`（如需升级 Bun，同时更新 `scripts/build-release.ts` 中的 `TARGET_BUN_VERSION` 和 `.github/workflows/*.yml` 的 `bun-version`），提交并合并到 `main`。
+2. 打标签并推送：`git tag v0.1.0 && git push origin v0.1.0`。
+   - `.github/workflows/release.yml` 自动跑测试、校验标签与 `VERSION` 一致、打包并发布 GitHub Release（上传 `kp.js`、`release.json`、`SHASUMS256.txt`）。
+   - `.github/workflows/pages.yml` 自动将 `install.ps1`（纯 ASCII）、`install.sh`、`CNAME`（`kitport.kelvoid.com`）与 `index.html` 部署到 GitHub Pages。
+3. 首次启用自定义域名（一次性）：
+   - 在 `kelvoid.com` 的 DNS 添加 CNAME：`kitport` → `songzhekb.github.io`；
+   - 在 GitHub 仓库 Settings → Pages 将 Source 设为 **GitHub Actions**，并勾选 **Enforce HTTPS**。
+
 ## 安装脚本做什么
 
 1. 读 `release.json`，确定 kp 和 Bun 的版本。

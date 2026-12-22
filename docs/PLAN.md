@@ -315,7 +315,7 @@
 | 6 | ✅ 准备依赖：按需安装 mise / gh / macOS Homebrew，备份并把 mise shims 加入用户 PATH（2026-12-21 完成） | 是 | 体验要求 2、3 |
 | 7 | 🔄 `kp apply` 执行。**已完成**：依赖和安装合成一份计划只确认一次；软件逐个安装，运行环境 / 工具交给 mise；一项失败不影响其他项，完成页汇总原因；重新运行时已装好的自动跳过（中断续装）；装完 mise 后刷新当前进程 PATH；改 mise 全局配置前先备份。**待做（要先在真机上实测 winget 行为）**：并行下载、Windows 只授权一次、问题 19、20 | 是 | 体验要求 1、4，问题 19、20 |
 | 8 | 🔄 安装脚本 `install.ps1` / `install.sh`（Bun 运行时 + kp.js + 启动脚本）和 `kp self-update`。**已完成**（2026-12-22，见 [install.md](install.md)）：两个脚本和 `kp self-update`；所有下载校验 SHA256；用户 PATH 保留类型和 `%变量%` 并备份；启动脚本带 `--use-system-ca`；发布的 `install.ps1` 只含 ASCII。用本地模拟的发布文件实测通过（`irm \| iex` 安装、重复运行、校验失败、自升级、退出码透传；`install.sh` 模拟 macOS）。执行策略：`irm \| iex` 运行的是字符串，不受执行策略限制。**待验证**：`.cmd` 按 Ctrl+C 的提示、公司证书下的 `--use-system-ca`、真机 macOS | 是 | M0 结果 1、6 |
-| 9 | 发布流程：GitHub Actions 打包 kp.js 并生成 SHA256；GitHub Pages + `kitport.kelvoid.com`（DNS 由用户添加） | 否 | — |
+| 9 | ✅ 发布流程：GitHub Actions 打包 kp.js、生成 release.json 与 SHASUMS256.txt 并发布 Release；GitHub Pages 部署 install.ps1 / install.sh + `kitport.kelvoid.com` CNAME（2026-12-22 完成；DNS CNAME 记录与 GitHub Pages 开关由用户在域名商 / 仓库设置里启用） | 否 | — |
 | 10 | 真机验收：在另一台 Windows 上从零装一次，记录耗时作为基线 | 是 | M1 完成标准 |
 | （插入） | 待决定 B：实测 `Microsoft.WinGet.Client` 模块，定下 Store 软件的扫描方式 | 是（装模块） | M2 前要定 |
 
