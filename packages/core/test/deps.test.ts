@@ -136,7 +136,7 @@ describe("review 修复", () => {
       commands: () => ({ exitCode: 0, stdout: "", stderr: "" }),
     });
     const plan = planDeps(
-      { platform: "macos", wingetInstalled: false, brewInstalled: false, miseInstalled: true, ghInstalled: false, miseShimsDir: "/Users/a/.local/share/mise/shims", miseShimsEnabled: true, conflictingManagers: [] },
+      { platform: "macos", wingetInstalled: false, brewInstalled: false, miseInstalled: true, ghInstalled: false, miseShimsDir: "/Users/a/.local/share/mise/shims", miseShimsEnabled: true, pythonBlocked: false, conflictingManagers: [] },
       { needMise: false, needGh: true, needBrew: true },
       "/Users/a",
     );
@@ -158,7 +158,7 @@ describe("review 修复", () => {
           : { exitCode: 0, stdout: "", stderr: "" },
     });
     const plan = planDeps(
-      { platform: "windows", wingetInstalled: true, brewInstalled: false, miseInstalled: true, ghInstalled: false, miseShimsDir: "C:\\x", miseShimsEnabled: true, conflictingManagers: [] },
+      { platform: "windows", wingetInstalled: true, brewInstalled: false, miseInstalled: true, ghInstalled: false, miseShimsDir: "C:\\x", miseShimsEnabled: true, pythonBlocked: false, conflictingManagers: [] },
       { needMise: false, needGh: true },
       "C:\\Users\\a",
     );

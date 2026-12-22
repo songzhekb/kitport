@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import {
   addInstalled,
+  blockedNames,
   checkGitHub,
   checkMachine,
   createManifestReader,
@@ -42,6 +43,8 @@ import {
   saveLastManifest,
   scanMachine,
   suggestGitHubRef,
+  unconfirmedNames,
+  usableVersions,
   withoutSteps,
   selfUpdate,
   type ResetItem,
@@ -246,6 +249,31 @@ async function checkActualVersions(
   return checkMachine(resolved, sys, state);
 }
 
+/** 装完后的结论：哪些能用、哪些没能确认、哪些要用户处理 */
+function describeReport(report: CheckReport | undefined): string | undefined {
+  if (!report) return undefined;
+  const usable = usableVersions(report);
+  const unconfirmed = unconfirmedNames(report);
+  return (
+    [
+      usable.length > 0 ? `✓ 已确认可以使用：${usable.join("、")}` : undefined,
+      unconfirmed.length > 0 ? `⚠ 没能确认能不能使用：${unconfirmed.join("、")}。请打开新终端后运行 kp check` : undefined,
+      formatShadowedVersions(report),
+    ]
+      .filter((t) => t !== undefined)
+      .join("\n\n") || undefined
+  );
+}
+
+/** 自动处理不了时（目录写在系统 PATH 里），帮用户打开设置页面，不用自己找 */
+async function offerAliasSettings(report: CheckReport | undefined, yes: boolean, sys: Sys, io: CliIO): Promise<void> {
+  const names = report ? blockedNames(report) : [];
+  if (names.length === 0 || yes || sys.platform !== "windows" || (io.isInteractive && !io.isInteractive())) return;
+  if (!(await confirm(`\n还差一步，${names.join("、")} 才能使用。现在打开设置页面？[Y/n] `, io))) return;
+  const res = await sys.exec("cmd", ["/d", "/c", "start", "", "ms-settings:advanced-apps"], { timeoutMs: 10000 });
+  io.out(res.exitCode === 0 ? "请在打开的页面里点「应用执行别名」，按上面的说明关闭，再打开新终端。" : "没能打开设置页面，请按上面的说明手动打开。");
+}
+
 /**
  * 清单可能在私有仓库里：没有 gh 就先装（事先说明并确认），再在当前终端登录，之后接着读清单。
  * 不能继续时说明原因或手动步骤，返回退出码；可以继续时返回 undefined。
@@ -391,9 +419,10 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
   const [deps, machine] = await Promise.all([detectDepsState(sys), scanMachine(sys)]);
   const makePlans = (resolved: ResolvedManifest) => {
     const plan = planApply(resolved, machine);
+    const needPython = "python" in resolved.runtimes;
     const needMise = Object.keys(resolved.runtimes).length + Object.keys(resolved.tools).length > 0;
     // 有软件要用 brew 装时才需要 Homebrew；要用它装 mise 的情况由 planDeps 判断。gh 只在读私有清单时才装，这里不需要
-    return { plan, depsPlan: planDeps(deps, { needMise, needGh: false, needBrew: plan.needBrew }, sys.homeDir) };
+    return { plan, depsPlan: planDeps(deps, { needMise, needGh: false, needBrew: plan.needBrew, needPython }, sys.homeDir) };
   };
   let { plan, depsPlan } = makePlans(manifest);
 
@@ -414,6 +443,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
     if (shadowed) io.out(`\n✓ 清单里的内容都已经装好，不需要再安装。\n\n${shadowed}`);
     else if (!report || report.ok) io.out("\n✓ 本机已经和清单一致，不需要安装任何东西。");
     else io.out(`\n✓ 清单里的内容都已经装好，不需要再安装。可以运行 kp check ${ref} 确认实际用到的版本。`);
+    await offerAliasSettings(report, yes, sys, io);
     return 0;
   }
 
@@ -476,6 +506,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
     await addInstalled(sys, [
       ...(fresh("install-mise") ? [{ kind: "mise" as const }] : []),
       ...(fresh("enable-mise-shims") ? [{ kind: "shims" as const }] : []),
+      ...depsResult.results.flatMap((r) => (r.movedFromBefore ? [{ kind: "path-order" as const, name: r.movedFromBefore }] : [])),
     ]);
     if (depsResult.results.some((r) => r.action.kind === "install-mise" && r.status === "failed")) {
       miseUnavailable = "mise 没装成功（见上方），这一项没有安装";
@@ -484,7 +515,13 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
     if (depsResult.needNewTerminal) await sys.refreshPath();
   }
 
-  if (steps.length === 0) return depsOk ? 0 : 1;
+  if (steps.length === 0) {
+    const report = await checkActualVersions(manifest, machine, deps.miseShimsDir, sys, io);
+    const text = describeReport(report);
+    if (text) io.out(`\n${text}`);
+    await offerAliasSettings(report, yes, sys, io);
+    return depsOk ? 0 : 1;
+  }
 
   const installResult = await executeInstallPlan(plan, sys, { proxyUrl, miseUnavailable, progress });
   // 扫描出错时分不清是不是本来就有的，不记软件，避免 kp reset 误删
@@ -493,8 +530,8 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
   const report = miseUnavailable
     ? undefined
     : await checkActualVersions(manifest, await rescanMise(sys, machine), deps.miseShimsDir, sys, io);
-  const shadowed = report && formatShadowedVersions(report);
-  io.out("\n" + formatInstallSummary(installResult, plan, { manifestRef: ref, notice: shadowed }));
+  io.out("\n" + formatInstallSummary(installResult, plan, { manifestRef: ref, notice: describeReport(report), confirmed: report?.ok }));
+  await offerAliasSettings(report, yes, sys, io);
   return depsOk && installResult.ok ? 0 : 1;
 }
 

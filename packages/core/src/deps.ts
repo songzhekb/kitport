@@ -6,6 +6,7 @@ import { createProgressParser, InstallProgress } from "./progress.ts";
 import type { ExecResult, Platform, Sys, UserEnvKind } from "./sys.ts";
 
 export const WINDOWS_USER_ENV_KEY = "HKCU\\Environment";
+export const SYSTEM_ENV_KEY = "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment";
 
 export interface DepsState {
   platform: Platform;
@@ -20,6 +21,8 @@ export interface DepsState {
   userPathKind?: UserEnvKind;
   /** mise shims 目录是否已在持久化的用户 PATH / shell 配置中 */
   miseShimsEnabled: boolean;
+  /** 运行 python 时碰到的是 Windows 自带的占位程序，而且调整用户 PATH 的顺序就能解决 */
+  pythonBlocked: boolean;
   /** 本机检测到的已有版本管理器（只提示，不改动） */
   conflictingManagers: string[];
 }
@@ -28,9 +31,11 @@ export interface DepsRequirements {
   needMise: boolean;
   needGh: boolean;
   needBrew?: boolean;
+  /** 清单里有 python：被 Windows 自带的占位程序挡住时要处理 */
+  needPython?: boolean;
 }
 
-export type DepsActionKind = "install-brew" | "install-mise" | "install-gh" | "enable-mise-shims";
+export type DepsActionKind = "install-brew" | "install-mise" | "install-gh" | "enable-mise-shims" | "unblock-python";
 
 export interface DepsAction {
   kind: DepsActionKind;
@@ -60,6 +65,8 @@ export interface DepsStepResult {
   backupPath?: string;
   /** 这次真正装上的（不是本来就有的），记下来供 kp reset 使用 */
   fresh?: boolean;
+  /** unblock-python：WindowsApps 原来排在哪一项前面（kp reset 恢复顺序时用） */
+  movedFromBefore?: string;
 }
 
 export interface DepsExecutionResult {
@@ -132,16 +139,52 @@ export function resolveMiseShimsDir(sys: Sys): string {
   return joinFor(sys.platform, sys.homeDir, ".local", "share", "mise", "shims");
 }
 
+/** Windows 放应用执行别名的目录（winget 在这里，自带的假 python 也在这里） */
+function windowsAppsDir(sys: Sys): string {
+  return joinFor("windows", sys.env("LOCALAPPDATA") ?? joinFor("windows", sys.homeDir, "AppData", "Local"), "Microsoft", "WindowsApps");
+}
+
+/**
+ * python 被 Windows 自带的占位程序挡住时怎么解决：
+ * - apply：WindowsApps 在用户 PATH 里、排在 mise 前面，kp apply 可以把它移到后面
+ * - terminal：顺序已经调好，只是当前终端还没更新
+ * - manual：写在系统 PATH 里（改它要管理员权限），只能由用户关闭「应用执行别名」
+ */
+export type PlaceholderFix = "apply" | "terminal" | "manual";
+
+export function placeholderFix(sys: Sys, userPath: string, systemPath: string): PlaceholderFix {
+  const env = (n: string) => sys.env(n);
+  const appsDir = windowsAppsDir(sys);
+  const entries = userPath.split(";");
+  const apps = entries.findIndex((e) => pathContainsDir(e, appsDir, env));
+  if (apps < 0 || pathContainsDir(systemPath, appsDir, env)) return "manual";
+  const shims = entries.findIndex((e) => pathContainsDir(e, resolveMiseShimsDir(sys), env));
+  return shims >= 0 && shims < apps ? "terminal" : "apply";
+}
+
+/** 只认假的：真从微软商店装的 python 能正常显示版本，不动它 */
+async function isPythonBlocked(sys: Sys): Promise<boolean> {
+  if (sys.platform !== "windows") return false;
+  const where = await sys.exec("where", ["python"], { cwd: sys.homeDir, timeoutMs: 5000 });
+  const first = where.exitCode === 0 ? where.stdout.split(/\r?\n/)[0]!.trim() : "";
+  if (!/[\\/]microsoft[\\/]windowsapps[\\/]/i.test(first)) return false;
+  const version = await sys.exec("python", ["--version"], { cwd: sys.homeDir, timeoutMs: 10000 });
+  if (version.exitCode === 0 || version.notFound || version.timedOut) return false;
+  const [user, system] = await Promise.all([sys.readUserEnv("Path"), sys.readRegistryValue(SYSTEM_ENV_KEY, "Path")]);
+  return placeholderFix(sys, user.value, String(system ?? "")) === "apply";
+}
+
 /** 检测本机依赖状态（只读，不改动电脑） */
 export async function detectDepsState(sys: Sys): Promise<DepsState> {
   const miseShimsDir = resolveMiseShimsDir(sys);
-  const [wingetRes, brewRes, miseRes, ghRes, userPathEnv] = await Promise.all([
+  const [wingetRes, brewRes, miseRes, ghRes, userPathEnv, pythonBlocked] = await Promise.all([
     // 第一次运行或杀毒软件扫描时可能很慢：留 15 秒；超时也算已安装（命令是存在的），避免重复安装
     sys.platform === "windows" ? sys.exec("winget", ["--version"], { timeoutMs: 15000 }) : Promise.resolve(undefined),
     sys.platform === "macos" ? sys.exec("brew", ["--version"], { timeoutMs: 15000 }) : Promise.resolve(undefined),
     sys.exec("mise", ["--version"], { cwd: sys.homeDir, timeoutMs: 15000 }),
     sys.exec("gh", ["--version"], { timeoutMs: 15000 }),
     sys.platform === "windows" ? sys.readUserEnv("Path") : Promise.resolve(undefined),
+    isPythonBlocked(sys),
   ]);
 
   const userPath = userPathEnv?.kind ? userPathEnv.value : undefined;
@@ -170,6 +213,7 @@ export async function detectDepsState(sys: Sys): Promise<DepsState> {
     userPath,
     userPathKind: userPathEnv?.kind,
     miseShimsEnabled,
+    pythonBlocked,
     conflictingManagers: detectConflictingManagers(sys.env("PATH")),
   };
 }
@@ -241,6 +285,14 @@ export function planDeps(state: DepsState, req: DepsRequirements, homeDir: strin
         shimsDir: state.miseShimsDir,
       });
     }
+
+    if (req.needPython && state.pythonBlocked) {
+      actions.push({
+        kind: "unblock-python",
+        label: "让 python 命令使用 kitport 安装的版本",
+        detail: "Windows 自带的占位程序会挡住它，需要调整 PATH 的顺序（只调整顺序，改动前先备份，可以恢复）",
+      });
+    }
   }
 
   return {
@@ -265,7 +317,7 @@ export interface ExecuteDepsOptions {
 
 /** 准备工作里要安装的项数（改 PATH 不算） */
 export function countInstallActions(plan: DepsPlan): number {
-  return plan.actions.filter((a) => a.kind !== "enable-mise-shims").length;
+  return plan.actions.filter((a) => a.kind.startsWith("install-")).length;
 }
 
 /** 按计划顺序执行依赖准备 */
@@ -342,43 +394,10 @@ export async function executeDepsPlan(
       }
       const shimsDir = action.shimsDir ?? resolveMiseShimsDir(sys);
       if (plan.platform === "windows") {
-        // 写入前重新读一次（不展开 %变量%，并读出注册表类型），其他条目原样保留
-        let current: string;
-        let kind: UserEnvKind;
-        try {
-          const env = await sys.readUserEnv("Path");
-          current = env.value;
-          // 用户 PATH 不存在时新建为 ExpandString（Windows 默认的类型）
-          kind = env.kind ?? "ExpandString";
-        } catch (e) {
-          results.push({ action, status: "failed", error: `读取用户 PATH 失败：${errorText(e)}` });
-          continue;
-        }
-        const { next, changed } = appendWindowsPath(current, shimsDir, (n) => sys.env(n));
-        if (!changed) {
-          results.push({ action, status: "skipped" });
-          continue;
-        }
-        const backupPath = joinFor("windows", plan.backupDir, `user-path-${stamp}.txt`);
-        try {
-          await backupUserPath(sys, backupPath, current, kind);
-        } catch (e) {
-          // 备份不了就不改
-          results.push({ action, status: "failed", error: `备份用户 PATH 失败，没有修改：${errorText(e)}` });
-          continue;
-        }
-
-        try {
-          await sys.writeUserEnv("Path", next, kind);
-          results.push({ action, status: "done", backupPath, fresh: true });
-        } catch (e) {
-          results.push({
-            action,
-            status: "failed",
-            backupPath,
-            error: `写入用户 PATH 失败：${errorText(e)}`,
-          });
-        }
+        const { status, error, backupPath } = await updateUserPath(sys, plan.backupDir, stamp, (current) =>
+          appendWindowsPath(current, shimsDir, (n) => sys.env(n)).next,
+        );
+        results.push({ action, status, error, backupPath, fresh: status === "done" });
       } else {
         const zshrc = joinFor(plan.platform, sys.homeDir, ".zshrc");
         let backupPath: string | undefined;
@@ -402,6 +421,25 @@ export async function executeDepsPlan(
           results.push({ action, status: "failed", backupPath, error: `修改 ~/.zshrc 失败：${errorText(e)}` });
         }
       }
+      continue;
+    }
+
+    if (action.kind === "unblock-python") {
+      if (miseInstallFailed) {
+        results.push({ action, status: "skipped", error: "mise 没装成功，没有修改 PATH" });
+        continue;
+      }
+      let movedFromBefore: string | undefined;
+      const { status, error, backupPath } = await updateUserPath(sys, plan.backupDir, stamp, (current) => {
+        // 移动 WindowsApps，而不是把 mise 提前：其他目录（如 nvm）之间的先后不变
+        const entries = current.split(";").filter((e) => e.trim() !== "");
+        const isApps = (e: string) => pathContainsDir(e, windowsAppsDir(sys), (n) => sys.env(n));
+        const at = entries.findIndex(isApps);
+        if (at < 0 || at === entries.length - 1) return current;
+        movedFromBefore = entries.slice(at + 1).find((e) => !isApps(e));
+        return [...entries.filter((e) => !isApps(e)), entries[at]!].join(";");
+      });
+      results.push({ action, status, error, backupPath, fresh: status === "done", movedFromBefore });
     }
   }
 
@@ -425,6 +463,61 @@ async function backupUserPath(sys: Sys, backupPath: string, value: string, kind:
   );
 }
 
+/**
+ * 修改用户 PATH：写入前重新读一次（不展开 %变量%，保留注册表类型），先备份，备份不了就不改。
+ * 一次运行可能改几次，每次的备份用不同的文件名，不覆盖最早的那份。
+ */
+async function updateUserPath(
+  sys: Sys,
+  backupDir: string,
+  stamp: string,
+  change: (current: string) => string,
+): Promise<{ status: "done" | "skipped" | "failed"; error?: string; backupPath?: string }> {
+  let current: string;
+  let kind: UserEnvKind;
+  try {
+    const env = await sys.readUserEnv("Path");
+    current = env.value;
+    // 用户 PATH 不存在时新建为 ExpandString（Windows 默认的类型）
+    kind = env.kind ?? "ExpandString";
+  } catch (e) {
+    return { status: "failed", error: `读取用户 PATH 失败：${errorText(e)}` };
+  }
+  const next = change(current);
+  if (next === current) return { status: "skipped" };
+
+  let backupPath = joinFor("windows", backupDir, `user-path-${stamp}.txt`);
+  try {
+    for (let n = 2; await sys.exists(backupPath); n++) backupPath = joinFor("windows", backupDir, `user-path-${stamp}-${n}.txt`);
+    await backupUserPath(sys, backupPath, current, kind);
+  } catch (e) {
+    return { status: "failed", error: `备份用户 PATH 失败，没有修改：${errorText(e)}` };
+  }
+  try {
+    await sys.writeUserEnv("Path", next, kind);
+    return { status: "done", backupPath };
+  } catch (e) {
+    return { status: "failed", backupPath, error: `写入用户 PATH 失败：${errorText(e)}` };
+  }
+}
+
+/** 撤销 unblock-python：把 WindowsApps 放回原来那一项（before）的前面；那一项已经不在时不改 */
+export async function restoreWindowsAppsOrder(
+  sys: Sys,
+  backupDir: string,
+  stamp: string,
+  before: string,
+): Promise<{ error?: string; backupPath?: string }> {
+  return updateUserPath(sys, backupDir, stamp, (current) => {
+    const entries = current.split(";");
+    const at = entries.findIndex((e) => pathContainsDir(e, windowsAppsDir(sys), (n) => sys.env(n)));
+    if (at < 0 || !entries.includes(before)) return current;
+    const [apps] = entries.splice(at, 1);
+    entries.splice(entries.indexOf(before), 0, apps!);
+    return entries.join(";");
+  });
+}
+
 /** 从用户 PATH（macOS：~/.zshrc 里 kitport 加的那一行）去掉 mise shims 目录，改动前先备份；其他内容原样保留 */
 export async function removeShimsFromPath(
   sys: Sys,
@@ -435,13 +528,9 @@ export async function removeShimsFromPath(
   let backupPath: string | undefined;
   try {
     if (sys.platform === "windows") {
-      const { value, kind } = await sys.readUserEnv("Path");
-      const next = value.split(";").filter((entry) => !pathContainsDir(entry, shimsDir, (n) => sys.env(n))).join(";");
-      if (!kind || next === value) return {};
-      const target = joinFor("windows", backupDir, `user-path-${stamp}.txt`);
-      await backupUserPath(sys, target, value, kind);
-      backupPath = target;
-      await sys.writeUserEnv("Path", next, kind);
+      return await updateUserPath(sys, backupDir, stamp, (current) =>
+        current.split(";").filter((entry) => !pathContainsDir(entry, shimsDir, (n) => sys.env(n))).join(";"),
+      );
     } else {
       const zshrc = joinFor(sys.platform, sys.homeDir, ".zshrc");
       if (!(await sys.exists(zshrc))) return {};
@@ -469,7 +558,7 @@ export function formatDepsExecutionResult(
     if (r.status === "failed") lines.push(`  ✗ ${r.action.label}：${r.error ?? "失败"}`);
     // 有 error 表示是因为前一步失败才跳过的，不是「已经设好了」
     else if (r.status === "skipped" && r.error) lines.push(`  — ${r.action.label}：没有执行（${r.error}）`);
-    else if (r.status === "done" && r.action.kind === "enable-mise-shims") lines.push(`  ✓ 已${r.action.label}`);
+    else if (r.status === "done" && !r.action.kind.startsWith("install-")) lines.push(`  ✓ 已${r.action.label}`);
     if (r.backupPath) lines.push(`      原设置已备份到：${r.backupPath}`);
   }
   if (execResult.needNewTerminal && options.newTerminalHint !== false) {

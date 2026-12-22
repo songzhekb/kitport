@@ -117,8 +117,13 @@ describe("createManifestReader", () => {
     const res2 = await loadManifest("github:acme/team-env", createManifestReader(notLogged));
     expect(res2.errors[0]?.message).toContain("没有登录 GitHub");
 
+    const noRepo = createFakeSys({ commands: () => ({ exitCode: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" }) });
+    const res0 = await loadManifest("github:acme/typo", createManifestReader(noRepo));
+    expect(res0.errors[0]?.message).toContain("找不到仓库 acme/typo，请检查用户名和仓库名");
+
     const notFound = createFakeSys({
-      commands: () => ({ exitCode: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" }),
+      commands: (_, args) =>
+        args.some((a) => a.includes("/contents/")) ? { exitCode: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" } : { exitCode: 0, stdout: "", stderr: "" },
     });
     const res3 = await loadManifest("github:acme/team-env", createManifestReader(notFound));
     expect(res3.errors[0]?.message).toContain("找不到 kit.yaml");

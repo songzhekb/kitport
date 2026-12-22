@@ -299,7 +299,7 @@ describe("checkMachine + formatCheckReport", () => {
     expect(report.ok).toBe(false);
     const text = formatCheckReport(report);
     expect(text).toContain("  sf   检查超时（运行 sf --version 超过 15 秒没有结果）");
-    expect(text).toContain("  1. 检查 sf 时超时（第一次运行有些工具比较慢），请稍后重新运行 kp check <清单>。");
+    expect(text).toContain("     · sf --version（实际运行的是 ");
     expect(text).not.toContain("未找到命令");
     expect(sys.execCalls.find((c) => c.command === "sf")?.options.timeoutMs).toBe(15000);
   });
@@ -557,6 +557,58 @@ describe("判定不误报", () => {
   });
 });
 
+// 真机反馈（2026-12-22）
+describe("运行不到真正的程序", () => {
+  const STUB = "C:\\Users\\a\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe";
+  const python = (installed: boolean) =>
+    checkMachine(
+      { sources: ["t.yaml"], packages: {}, runtimes: { python: { versions: ["3.12"], from: "t.yaml" } }, tools: {} },
+      createFakeSys({
+        platform: "windows",
+        // 实测 Windows 11 占位程序的输出和退出码
+        commands: { "python --version": { exitCode: 49, stderr: "Python " }, "where python": { stdout: `${STUB}\r\n` } },
+      }),
+      { ...EMPTY_STATE, miseInstalled: true, miseTools: installed ? { python: [{ version: "3.12.16", installed: true, active: true }] } : {} },
+    );
+
+  test("被 Windows 自带的假 python 挡住：说明怎么关掉，不说「打开新终端再试」；装完时也提醒", async () => {
+    const report = await python(true);
+    const text = formatCheckReport(report);
+    expect(text).toContain("被 Windows 自带的占位程序挡住了");
+    expect(text).toContain("关闭 python.exe、python3.exe");
+    expect(text).not.toContain("当前终端找不到");
+    expect(formatShadowedVersions(report)).toContain("应用执行别名");
+  });
+
+  test("python 还没装：先安装，再关掉占位程序", async () => {
+    const text = formatCheckReport(await python(false), { manifestRef: "t" });
+    expect(text).toContain("  1. 运行 kp apply t 补装 python 3.12。\n  2. Windows 自带一个假的 python");
+  });
+
+  test("超时后再试一次；仍超时时写出实际运行的文件", async () => {
+    const check = async (alwaysSlow: boolean) => {
+      let calls = 0;
+      const report = await checkMachine(
+        { sources: ["t.yaml"], packages: {}, runtimes: {}, tools: { "npm:pnpm": { version: "9", from: "t.yaml" } } },
+        createFakeSys({
+          platform: "windows",
+          commands: (cmd) => {
+            if (cmd === "where") return { exitCode: 0, stdout: "C:\\x\\pnpm.cmd\r\n", stderr: "" };
+            calls++;
+            return alwaysSlow || calls === 1 ? { exitCode: -1, stdout: "", stderr: "", timedOut: true } : { exitCode: 0, stdout: "9.15.9\n", stderr: "" };
+          },
+        }),
+        { ...EMPTY_STATE, miseInstalled: true, miseTools: { "npm:pnpm": [{ version: "9.15.9", installed: true, active: true }] } },
+      );
+      return { report, calls };
+    };
+    expect((await check(false)).report.ok).toBe(true);
+    const slow = await check(true);
+    expect(slow.calls).toBe(2);
+    expect(formatCheckReport(slow.report)).toContain("pnpm --version（实际运行的是 C:\\x\\pnpm.cmd）");
+  });
+});
+
 describe("PATH 修复建议", () => {
   const SYSTEM = "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment\\Path";
   const USER = "HKCU\\Environment\\Path";
@@ -589,7 +641,7 @@ describe("PATH 修复建议", () => {
 
   test("formatShadowedVersions：只报 kp apply 解决不了的；还没设为默认时不报", async () => {
     const text = formatShadowedVersions(await run({ [SYSTEM]: DIR }))!;
-    expect(text).toContain("⚠ 1 项已装好，但实际用的还是电脑上原来的版本：");
+    expect(text).toContain("⚠ 1 项已装好，但系统会优先用电脑上原来的：");
     expect(text).toContain("  node   要求 22.11.0，现在用的是 24.22.1（电脑上原来装的）");
     expect(text).toContain("  1. 这台电脑原来就装了另一份 node");
     expect(text).not.toContain("kp apply");

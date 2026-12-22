@@ -1,7 +1,7 @@
 // kp check 核心逻辑：检查软件是否已安装，以及运行环境/命令行工具「实际执行到的版本」是否与清单一致。
 // 固定在用户主目录（sys.homeDir）下运行版本命令，避免项目目录的 .mise.toml 干扰全局检查。
 import { defaultFixFor, planApply, versionMatches, type PackagePlanItem } from "./apply.ts";
-import { pathContainsDir, WINDOWS_USER_ENV_KEY } from "./deps.ts";
+import { pathContainsDir, placeholderFix, SYSTEM_ENV_KEY, WINDOWS_USER_ENV_KEY, type PlaceholderFix } from "./deps.ts";
 import { lookupMiseEntries, platformLabel, shortSource, VERSION_MANAGER_PATTERNS, type ManagerPattern } from "./common.ts";
 import type { ResolvedManifest } from "./manifest.ts";
 import { scanMachine, type MachineState } from "./scan.ts";
@@ -17,7 +17,6 @@ export interface ExecutableOrigin {
   pathScope?: "system" | "user" | "both";
 }
 
-const SYSTEM_ENV_KEY = "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment";
 
 /**
  * 标出每个来源的目录在系统 PATH 还是用户 PATH 里：Windows 总是把系统 PATH 排在用户 PATH 前面，
@@ -81,6 +80,7 @@ export interface RuntimeCheckItem {
   warning?: string;
   /** 由用户自己的版本管理器（nvm 等）管理、版本和清单不同：只提醒，ok 为 true */
   managedMismatch?: boolean;
+  storeAlias?: PlaceholderFix;
   from: string;
 }
 
@@ -99,6 +99,7 @@ export interface ToolCheckItem {
   /** ok 为 true 但需要注意（如不是 mise 管理的）；不影响退出码 */
   warning?: string;
   managedMismatch?: boolean;
+  storeAlias?: PlaceholderFix;
   from: string;
 }
 
@@ -266,10 +267,10 @@ interface ProbeResult {
 }
 
 async function probeCommand(sys: Sys, spec: CommandProbeSpec, timeoutMs: number): Promise<ProbeResult> {
-  const [verRes, origin] = await Promise.all([
-    sys.exec(spec.command, spec.args, { cwd: sys.homeDir, timeoutMs }),
-    locateExecutable(sys, spec.command),
-  ]);
+  const run = () => sys.exec(spec.command, spec.args, { cwd: sys.homeDir, timeoutMs });
+  const [firstRes, origin] = await Promise.all([run(), locateExecutable(sys, spec.command)]);
+  // 刚装好的工具第一次运行可能很慢（例如杀毒软件在扫描），超时后再试一次
+  const verRes = firstRes.timedOut ? await run() : firstRes;
   if (verRes.timedOut) return { found: true, timedOut: true, altVersions: [], origin };
   if (verRes.notFound) return { found: false, altVersions: [], origin };
   // 失败时不能从输出里找版本号：mise 没设默认版本时会报「Run `mise use -g node@22.11.0`…」，里面的版本并没有在运行
@@ -317,11 +318,18 @@ interface InspectResult {
   reason?: string;
   warning?: string;
   managedMismatch?: boolean;
+  /** 运行到的是 Windows 自带的占位程序（只会引导去微软商店），真正的程序排在它后面 */
+  storeAlias?: PlaceholderFix;
   actualVersion?: string;
   origin?: ExecutableOrigin;
   hasDefault: boolean;
   miseDefaultUnset: boolean;
   missingExtraVersions: string[];
+}
+
+async function readPlaceholderFix(sys: Sys): Promise<PlaceholderFix> {
+  const [user, system] = await Promise.all([sys.readUserEnv("Path"), sys.readRegistryValue(SYSTEM_ENV_KEY, "Path")]);
+  return placeholderFix(sys, user.value, String(system ?? ""));
 }
 
 /** 检查一个运行环境或命令行工具（两者规则相同，只是工具没有并存版本） */
@@ -353,7 +361,9 @@ async function inspect(sys: Sys, state: MachineState, target: InspectTarget): Pr
   if (probe.timedOut) return fail("timeout", timeoutReason(spec, timeoutMs), { origin });
   if (!probe.found || !probe.version) {
     const failure = !hasDefault ? "missing" : miseDefaultUnset ? "not-default" : "not-found";
-    return fail(failure, `未找到命令 ${spec.command}`, { origin });
+    // 真正从微软商店安装的能正常显示版本，走不到这里
+    const storeAlias = !probe.found && origin?.kind === "windows-store" ? await readPlaceholderFix(sys) : undefined;
+    return fail(failure, `未找到命令 ${spec.command}`, { origin, storeAlias });
   }
 
   const actualVersion = probe.version;
@@ -463,6 +473,20 @@ function pathFix(names: string, origin: ExecutableOrigin): string {
   ].join("\n");
 }
 
+/** Windows 自带的占位程序挡在前面：开新终端、重新运行 kp apply 都没有用，只能关掉它 */
+function storeAliasFix(items: AnyItem[]): string[] {
+  const names = items.filter((i) => i.storeAlias).map((i) => i.displayName);
+  if (names.length === 0) return [];
+  const files = names.flatMap((n) => (n === "python" ? ["python.exe", "python3.exe"] : [`${n}.exe`])).join("、");
+  return [
+    [
+      `Windows 自带一个假的 ${names.join("、")}（只会引导你去微软商店），系统会优先用它。关掉它，不需要管理员权限：`,
+      "     · 按 Win 键搜索「应用执行别名」并打开（或：设置 → 应用 → 高级应用设置 → 应用执行别名）",
+      `     · 关闭 ${files}，然后打开新终端`,
+    ].join("\n"),
+  ];
+}
+
 /** 其他来源的版本抢在 kitport 前面时的修复步骤：同一来源（如 Homebrew）的项目合成一步 */
 function pathFixSteps(failed: AnyItem[], warned: AnyItem[], offset = 0): { steps: string[]; managerStep: Map<string, number> } {
   const steps: string[] = [];
@@ -542,7 +566,7 @@ function mismatchText(item: AnyItem): string {
 export function formatShadowedVersions(report: CheckReport): string | undefined {
   const shadowed = allItems(report).filter(
     (i) =>
-      i.failure === "mismatch" &&
+      (i.failure === "mismatch" || (i.failure === "not-found" && i.storeAlias)) &&
       !i.miseDefaultUnset &&
       i.origin !== undefined &&
       i.origin.kind !== "mise" &&
@@ -550,16 +574,33 @@ export function formatShadowedVersions(report: CheckReport): string | undefined 
   );
   const notice = managedNotice(allItems(report), report.platform);
   if (shadowed.length === 0) return notice.length > 0 ? notice.join("\n") : undefined;
-  const { steps } = pathFixSteps(shadowed, []);
+  const steps = [...pathFixSteps(shadowed, []).steps, ...storeAliasFix(shadowed)];
   return [
-    `⚠ ${shadowed.length} 项已装好，但实际用的还是电脑上原来的版本：`,
+    `⚠ ${shadowed.length} 项已装好，但系统会优先用电脑上原来的：`,
     "",
-    ...padRows(shadowed.map((i): [string, string] => [i.displayName, mismatchText(i)])),
+    ...padRows(shadowed.map((i): [string, string] => [i.displayName, i.storeAlias ? "被 Windows 自带的占位程序挡住了" : mismatchText(i)])),
     "",
     "  kitport 不会改动原来的软件，需要你手动调整：",
     ...steps.map((step, n) => `  ${n + 1}. ${step}`),
     ...(notice.length > 0 ? ["", ...notice] : []),
   ].join("\n");
+}
+
+/** 装完后确认过、能用到清单版本的项目（用户自己用 nvm 等管理的不算） */
+export function usableVersions(report: CheckReport): string[] {
+  return allItems(report).filter((i) => i.ok && i.actualVersion && !i.managedMismatch).map((i) => `${i.displayName} ${i.actualVersion}`);
+}
+
+/** 已装好但没能确认的项目：运行超时，或还找不到命令 */
+export function unconfirmedNames(report: CheckReport): string[] {
+  return allItems(report)
+    .filter((i) => i.failure === "timeout" || (i.failure === "not-found" && !i.storeAlias))
+    .map((i) => i.displayName);
+}
+
+/** 仍被 Windows 自带的占位程序挡住、需要用户手动关闭的项目 */
+export function blockedNames(report: CheckReport): string[] {
+  return allItems(report).filter((i) => i.failure === "not-found" && i.storeAlias).map((i) => i.displayName);
 }
 
 function padRows(rows: [string, string][]): string[] {
@@ -635,6 +676,8 @@ export function formatCheckReport(report: CheckReport, options: FormatCheckOptio
       return [];
     }),
   ];
+  const blocked = failed.filter((i) => i.failure === "not-found" && i.storeAlias === "apply").map((i) => i.displayName);
+  if (blocked.length > 0) applyTasks.push(`让 ${blocked.join("、")} 命令使用 kitport 安装的版本`);
   if (toInstall.length > 0) applyTasks.push(`补装 ${toInstall.join("、")}`);
   if (applyTasks.length === 1) steps.push(`运行 kp apply ${ref} ${applyTasks[0]}。`);
   else if (applyTasks.length > 1) {
@@ -643,18 +686,20 @@ export function formatCheckReport(report: CheckReport, options: FormatCheckOptio
 
   // 先安装再调整 PATH；managerStep：来源（如 Homebrew）对应的步骤序号，⚠ 里同一来源的项目会注明「上面第 N 步会一起解决」
   const { steps: pathSteps, managerStep } = pathFixSteps(failed, warned, steps.length);
-  steps.push(...pathSteps);
+  steps.push(...pathSteps, ...storeAliasFix(failed.filter((i) => i.storeAlias === "manual")));
 
-  const notFound = failed.filter((i) => i.failure === "not-found").map((i) => i.displayName);
+  const notFound = failed.filter((i) => i.failure === "not-found" && (!i.storeAlias || i.storeAlias === "terminal")).map((i) => i.displayName);
   if (notFound.length > 0) {
     steps.push(`kitport 已装好 ${notFound.join("、")}，但当前终端找不到。请打开新终端再试；还不行就运行 kp apply ${ref}。`);
   }
 
   const timedOut = failed.filter((i) => i.failure === "timeout");
   if (timedOut.length > 0) {
-    steps.push(
-      `检查 ${timedOut.map((i) => i.displayName).join("、")} 时超时（第一次运行有些工具比较慢），请稍后重新运行 kp check ${ref}。`,
-    );
+    const commands = timedOut.map((i) => {
+      const spec = (i.kind === "runtime" ? RUNTIME_PROBES : TOOL_PROBES)[i.name.toLowerCase()]!;
+      return `     · ${spec.command} ${spec.args.join(" ")}${i.origin ? `（实际运行的是 ${i.origin.path}）` : ""}`;
+    });
+    steps.push(["下面的命令试了两次都没有结果，请在终端里直接运行，看看卡在哪里：", ...commands].join("\n"));
   }
 
   // ---- ✗ 要处理 ----
@@ -675,7 +720,7 @@ export function formatCheckReport(report: CheckReport, options: FormatCheckOptio
             return [i.displayName, `缺少 ${r.missingExtraVersions.join("、")}（${wanted} 正常）`];
           }
           case "not-found":
-            return [i.displayName, "当前终端找不到"];
+            return [i.displayName, i.storeAlias && i.storeAlias !== "terminal" ? "已装好，但被 Windows 自带的占位程序挡住了" : "当前终端找不到"];
           case "not-default":
             return [i.displayName, `已装好 ${wanted}，但没设为默认版本`];
           case "timeout":
