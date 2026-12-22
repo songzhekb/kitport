@@ -261,6 +261,8 @@ export interface SummaryOptions {
   confirmed?: boolean;
   /** 这次改动前的备份所在的文件夹；没有备份时不写 */
   backupDir?: string;
+  /** 有失败时让用户重新运行哪个命令，默认 kp apply */
+  retryCommand?: string;
 }
 
 /** 安装完成页：结论 → 要用户留意的 → 下一步。装了什么在前面的清单和进度里已经有，不重复 */
@@ -275,7 +277,7 @@ export function formatInstallSummary(result: Pick<InstallResult, "results">, opt
       [
         `✗ ${failed.length} 项没装好${failed.length < result.results.length ? `，其余 ${result.results.length - failed.length} 项成功` : ""}`,
         ...failed.map((f) => `· ${f.step.name}：${f.error ?? "失败"}`),
-        "处理好后重新运行 kp apply，已经装好的会自动跳过。",
+        `处理好后重新运行 ${options.retryCommand ?? "kp apply"}，已经装好的会自动跳过。`,
       ].join("\n"),
     );
   }

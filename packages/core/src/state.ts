@@ -94,3 +94,15 @@ export async function removeInstalled(sys: Sys, records: InstalledRecord[]): Pro
   const state = await readState(sys);
   await writeState(sys, { ...state, installed: state.installed.filter((r) => !records.some((x) => sameRecord(x, r))) });
 }
+
+/** kp init 选好但还没保存到 GitHub 的清单：中断后重新运行时接着保存 */
+const draftPath = (sys: Sys) => joinFor(sys.platform, sys.homeDir, ".kitport", "init-draft.yaml");
+
+export async function readInitDraft(sys: Sys): Promise<string | undefined> {
+  return sys.readFile(draftPath(sys)).catch(() => undefined);
+}
+
+/** text 为 undefined 时删除。写不进去时只是中断后要重新选 */
+export async function saveInitDraft(sys: Sys, text: string | undefined): Promise<void> {
+  await (text === undefined ? sys.removeFile(draftPath(sys)) : sys.writeFile(draftPath(sys), text)).catch(() => {});
+}

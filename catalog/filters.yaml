@@ -4,6 +4,7 @@
 #       归入「已隐藏」（用户可按 h 查看）。
 # 规则按顺序判断，命中任意一条即处理。
 # - hide:    隐藏（系统组件、运行库、驱动、管理工具）
+# - optional: 默认不列出，按 h 显示后可以勾选（公司统一安装的、随系统带来的，但也可能是用户自己装的）
 # - runtime: 不在软件列表出现，移到「运行环境」一步，由 mise 接管（new-user.md 问题 9）
 
 schema_version: 1
@@ -24,6 +25,16 @@ windows:
       - "Microsoft.DotNet.*"
       - "Microsoft.AppInstaller"
       - "Microsoft.EdgeWebView2Runtime"
+      - "Microsoft.Edge"   # Windows 自带
+      - "jdx.mise"         # kitport 需要时自动安装，不写进清单
+    # 通常由公司统一安装，或随 Windows / Microsoft 365 带来（2026-12-22 决定默认不列）
+    optional:
+      - "KeeperSecurity.*"
+      - "Google.GoogleDrive"
+      - "Microsoft.Teams"
+      - "XP8BT8DW290MPQ"   # 商店里的 Teams
+      - "Microsoft.365Copilot"
+      - "Microsoft.Outlook"
     runtime:
       - "Azul.Zulu.*"
       - "EclipseAdoptium.*"
@@ -37,7 +48,6 @@ windows:
       - "Schniz.fnm"
       - "Volta.Volta"
       - "GoLang.Go*"
-      - "Rustlang.Rust*"
 
   # 注册表 DisplayName（不区分大小写的正则）
   display_name:
@@ -62,10 +72,58 @@ windows:
       - "^NVM for Windows"
       - "^Node\\.js"
 
+  # 从微软商店装的软件：按 Get-AppxPackage 的包名。不在开始菜单里的（编解码器、输入法组件等）代码里直接隐藏
+  store_package:
+    hide:
+      # Windows 自带的应用：每台电脑都有
+      - "Clipchamp.Clipchamp"
+      - "Microsoft.Bing*"
+      - "Microsoft.GamingApp"
+      - "Microsoft.GetHelp"
+      - "Microsoft.MicrosoftSolitaireCollection"
+      - "Microsoft.MicrosoftStickyNotes"
+      - "Microsoft.Paint"
+      - "Microsoft.ScreenSketch"
+      - "Microsoft.SecHealthUI"
+      - "Microsoft.WindowsAlarms"
+      - "Microsoft.WindowsCalculator"
+      - "Microsoft.WindowsCamera"
+      - "Microsoft.WindowsFeedbackHub"
+      - "Microsoft.WindowsNotepad"
+      - "Microsoft.WindowsSoundRecorder"
+      - "Microsoft.WindowsStore"
+      - "Microsoft.Windows.Photos"
+      - "Microsoft.XboxGamingOverlay"
+      - "Microsoft.YourPhone"
+      - "Microsoft.ZuneMusic"
+      - "MicrosoftCorporationII.MicrosoftFamily"
+      # 公司用 Intune 管理电脑时装的，由公司负责
+      - "Microsoft.CompanyPortal"
+      # 电脑厂商的工具：换一台电脑用不上
+      - "AppUp.Intel*"
+      - "DolbyLaboratories.*"
+      - "ELANMicroelectronics*"
+      - "E046963F.*"   # Lenovo
+      - "E0469640.*"   # Lenovo TrackPoint
+      - "RealtekSemiconductorCorp.*"
+      - "SynapticsIncorporated.*"
+    optional:
+      - "KeeperSecurityInc.*"
+      - "MSTeams"
+      - "Microsoft.MicrosoftJournal"
+      - "Microsoft.MicrosoftOfficeHub"   # Microsoft 365 Copilot
+      - "Microsoft.OutlookForWindows"
+      - "Microsoft.PowerAutomateDesktop"
+      - "Microsoft.Todos"
+
 macos:
   # macOS 规则在 M1 用真机数据整理
   cask:
-    hide: []
+    optional:
+      - "keeper-password-manager"
+      - "google-drive"
+      - "microsoft-teams"
+      - "microsoft-outlook"
     runtime:
       - "temurin*"
       - "zulu*"

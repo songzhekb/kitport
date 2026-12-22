@@ -3,8 +3,9 @@
 import { defaultFixFor, planApply, versionMatches, type PackagePlanItem } from "./apply.ts";
 import { pathContainsDir, placeholderFix, SYSTEM_ENV_KEY, WINDOWS_USER_ENV_KEY, type PlaceholderFix } from "./deps.ts";
 import { lookupMiseEntries, platformLabel, shortSource, VERSION_MANAGER_PATTERNS, type ManagerPattern } from "./common.ts";
+import { scanNpmGlobals } from "./npm-globals.ts";
 import type { ResolvedManifest } from "./manifest.ts";
-import { scanMachine, type MachineState } from "./scan.ts";
+import { scanFor, type MachineState } from "./scan.ts";
 import type { Platform, Sys } from "./sys.ts";
 
 export type OriginKind = "mise" | ManagerPattern["kind"] | "homebrew" | "windows-store" | "other";
@@ -42,7 +43,7 @@ export interface CommandProbeSpec {
   altVersions?: (output: string) => string[];
 }
 
-const RUNTIME_PROBE_TIMEOUT_MS = 10000;
+export const RUNTIME_PROBE_TIMEOUT_MS = 10000;
 /** sf 这类 Node 写的工具冷启动较慢 */
 const TOOL_PROBE_TIMEOUT_MS = 15000;
 
@@ -154,7 +155,7 @@ function parseCorrettoBuildVersion(output: string): string | undefined {
 /** 工具没有同名命令时，最多查几个 */
 const MAX_LOCATED_COMMANDS = 5;
 
-const RUNTIME_PROBES: Record<string, CommandProbeSpec> = {
+export const RUNTIME_PROBES: Record<string, CommandProbeSpec> = {
   node: {
     command: "node",
     args: ["-v"],
@@ -222,7 +223,7 @@ export function classifyExecutableOrigin(execPath: string): ExecutableOrigin {
 }
 
 /** 去掉发行版前缀：graalvm-community-21.0.2 → 21.0.2 */
-function stripVendor(version: string): string {
+export function stripVendor(version: string): string {
   return version.replace(/^[a-z][a-z-]*-(?=\d)/i, "");
 }
 
@@ -248,7 +249,7 @@ export function actualVersionMatches(wanted: string, actual: string): boolean {
   return false;
 }
 
-async function locateExecutable(sys: Sys, command: string): Promise<ExecutableOrigin | undefined> {
+export async function locateExecutable(sys: Sys, command: string): Promise<ExecutableOrigin | undefined> {
   const locator = sys.platform === "windows" ? "where" : "which";
   const res = await sys.exec(locator, [command], { cwd: sys.homeDir, timeoutMs: 5000 });
   if (res.exitCode !== 0) return undefined;
@@ -260,7 +261,7 @@ async function locateExecutable(sys: Sys, command: string): Promise<ExecutableOr
   return classifyExecutableOrigin(first);
 }
 
-interface ProbeResult {
+export interface ProbeResult {
   found: boolean;
   timedOut?: boolean;
   version?: string;
@@ -269,7 +270,7 @@ interface ProbeResult {
   origin?: ExecutableOrigin;
 }
 
-async function probeCommand(sys: Sys, spec: CommandProbeSpec, timeoutMs: number): Promise<ProbeResult> {
+export async function probeCommand(sys: Sys, spec: CommandProbeSpec, timeoutMs: number): Promise<ProbeResult> {
   const run = () => sys.exec(spec.command, spec.args, { cwd: sys.homeDir, timeoutMs });
   const [firstRes, origin] = await Promise.all([run(), locateExecutable(sys, spec.command)]);
   // 刚装好的工具第一次运行可能很慢（例如杀毒软件在扫描），超时后再试一次
@@ -436,16 +437,27 @@ async function inspect(sys: Sys, state: MachineState, target: InspectTarget): Pr
   return { ...common, ok: true, origin, actualVersion, warning: notMiseWarning(origin) };
 }
 
+/** kitport 没装、但已经用 npm 全局装好同样版本的工具，算正常 */
+async function acceptNpmGlobals(sys: Sys, tools: ToolCheckItem[]): Promise<ToolCheckItem[]> {
+  const candidate = (t: ToolCheckItem) => t.failure === "missing" && t.name.startsWith("npm:");
+  if (!tools.some(candidate)) return tools;
+  const { tools: globals } = await scanNpmGlobals(sys).catch(() => ({ tools: [] }));
+  return tools.map((t) => {
+    const found = candidate(t) && globals.find((g) => g.name === t.name && versionMatches(t.wanted, { version: g.version, installed: true, active: true }));
+    return found ? { ...t, ok: true, probed: true, actualVersion: found.version, failure: undefined, reason: undefined } : t;
+  });
+}
+
 /** 检查本机实际环境是否与清单一致（只读，不改动电脑） */
 export async function checkMachine(
   manifest: ResolvedManifest,
   sys: Sys,
   existingState?: MachineState,
 ): Promise<CheckReport> {
-  const state = existingState ?? (await scanMachine(sys));
+  const state = existingState ?? (await scanFor(sys, manifest));
   const packages = planApply(manifest, state).packages;
 
-  const [runtimes, tools] = await Promise.all([
+  const [runtimes, inspected] = await Promise.all([
     Promise.all(
       Object.entries(manifest.runtimes).map(async ([name, entry]): Promise<RuntimeCheckItem> => {
         const spec = RUNTIME_PROBES[name.toLowerCase()];
@@ -471,6 +483,8 @@ export async function checkMachine(
       }),
     ),
   ]);
+
+  const tools = await acceptNpmGlobals(sys, inspected);
 
   const foreignOrigins = [...runtimes, ...tools].flatMap((i) => (i.origin && i.origin.kind !== "mise" ? [i.origin] : []));
   await markPathScopes(sys, foreignOrigins);

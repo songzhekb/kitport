@@ -2,7 +2,7 @@
 // 规则数据在 catalog/filters.yaml，打包时由 Bun 内联进可执行文件。
 import rawFilters from "../../../catalog/filters.yaml";
 
-export type Verdict = "show" | "hide" | "runtime";
+export type Verdict = "show" | "hide" | "optional" | "runtime";
 
 /** Windows 上的一条扫描结果（winget export 或注册表） */
 export interface WindowsItem {
@@ -19,9 +19,11 @@ interface FilterFile {
   windows: {
     registry_system_component: "hide";
     local_only_ids: "hide";
-    winget_id: { hide: string[]; runtime: string[] };
+    winget_id: { hide: string[]; optional: string[]; runtime: string[] };
     display_name: { hide: string[]; runtime: string[] };
+    store_package: { hide: string[]; optional: string[] };
   };
+  macos: Record<"cask" | "formula", { optional?: string[]; runtime?: string[] }>;
 }
 
 const filters = rawFilters as FilterFile;
@@ -33,9 +35,13 @@ function globToRegExp(glob: string): RegExp {
 }
 
 const idHide = filters.windows.winget_id.hide.map(globToRegExp);
+const idOptional = filters.windows.winget_id.optional.map(globToRegExp);
 const idRuntime = filters.windows.winget_id.runtime.map(globToRegExp);
 const nameHide = filters.windows.display_name.hide.map((p) => new RegExp(p, "i"));
 const nameRuntime = filters.windows.display_name.runtime.map((p) => new RegExp(p, "i"));
+
+const storeHide = filters.windows.store_package.hide.map(globToRegExp);
+const storeOptional = filters.windows.store_package.optional.map(globToRegExp);
 
 const LOCAL_ONLY_ID = /^(MSIX|ARP)\\/i;
 
@@ -46,9 +52,23 @@ export function classifyWindows(item: WindowsItem): Verdict {
   if (id && idHide.some((r) => r.test(id))) return "hide";
   const name = item.name ?? "";
   if (name && nameHide.some((r) => r.test(name))) return "hide";
+  if (id && idOptional.some((r) => r.test(id))) return "optional";
   if (id && idRuntime.some((r) => r.test(id))) return "runtime";
   if (name && nameRuntime.some((r) => r.test(name))) return "runtime";
   return "show";
+}
+
+/** 从微软商店装的软件：按包名（如 Microsoft.WindowsCalculator）和显示名称判断 */
+export function classifyStore(packageName: string, title: string): Verdict {
+  if (storeHide.some((r) => r.test(packageName))) return "hide";
+  if (storeOptional.some((r) => r.test(packageName))) return "optional";
+  return classifyWindows({ name: title });
+}
+
+export function classifyBrew(source: "brew" | "cask", id: string): Verdict {
+  const rules = filters.macos[source === "brew" ? "formula" : "cask"];
+  const matches = (globs: string[] = []) => globs.some((g) => globToRegExp(g).test(id));
+  return matches(rules.optional) ? "optional" : matches(rules.runtime) ? "runtime" : "show";
 }
 
 export const filtersSchemaVersion = filters.schema_version;

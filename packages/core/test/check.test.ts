@@ -666,3 +666,14 @@ describe("PATH 修复建议", () => {
     }
   });
 });
+
+test("已经用 npm 全局装好同样版本的工具算正常，版本不对仍算没装", async () => {
+  const sys = createFakeSys({
+    commands: { "npm config get prefix": { stdout: "C:\\n\r\n" }, "mise ls --json": { stdout: "{}" } },
+    files: { "C:\\n\\node_modules\\foo\\package.json": JSON.stringify({ name: "foo", version: "2.1.0" }) },
+  });
+  const check = async (version: string) =>
+    (await checkMachine({ sources: ["a"], packages: {}, runtimes: {}, tools: { "npm:foo": { version, from: "a" } } }, sys)).ok;
+  expect(await check("2")).toBe(true);
+  expect(await check("3")).toBe(false);
+});

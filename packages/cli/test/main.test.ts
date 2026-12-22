@@ -14,17 +14,7 @@ describe("CLI 命令入口", () => {
     const { out, io } = capture();
     expect(await runCli(["help"], createFakeSys(), io)).toBe(0);
     const text = out.join("\n");
-    for (const cmd of ["apply", "check", "update", "reset"]) expect(text).toContain(`kp ${cmd}`);
-    expect(text).not.toMatch(/kp (init|sync)/);
-  });
-
-  test("kp init / kp sync 说明还在开发中，指向能用的命令，退出码 1", async () => {
-    for (const cmd of ["init", "sync"]) {
-      const { err, io } = capture();
-      expect(await runCli([cmd], createFakeSys(), io)).toBe(1);
-      expect(err.join("\n")).toContain(`kp ${cmd} 还在开发中`);
-      expect(err.join("\n")).not.toContain("未知命令");
-    }
+    for (const cmd of ["init", "sync", "apply", "check", "update", "reset"]) expect(text).toContain(`kp ${cmd}`);
   });
 
   test("未知命令退出码 1", async () => {

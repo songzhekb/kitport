@@ -168,8 +168,8 @@
     Say ''
     if ($modifyPath) { Done '安装完成，现在就能用 kp。' }
     else { Done ('安装完成。没有修改 PATH，请用完整路径运行：{0}' -f (Join-Path $binDir 'kp.cmd')) }
-    Say ('按清单安装：{0}' -f (Accent 'kp apply owner/repo'))
-    Say ('清单怎么写：{0}' -f 'https://github.com/songzhekb/kitport/blob/main/docs/manifest.md')
+    Say ('第一次使用：{0}' -f (Accent 'kp init'))
+    Say ('已经在其他电脑上用过：{0}' -f (Accent 'kp sync'))
     if ($backup) { Say (Gray ('备份  {0}' -f $backupDir)) }
   } catch {
     if ($_.Exception.Message -ne 'kitport-install-failed') {

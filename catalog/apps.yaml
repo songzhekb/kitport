@@ -1,0 +1,179 @@
+# 常见软件的分类和跨系统对照（2026-12-22 核对过 winget、微软商店、Homebrew 上都有这些 ID）
+#
+# 作用：决定软件归入哪一组，并补上另一个系统的安装方式。没收录的软件归入「其他软件」。
+#       运行环境和版本管理器不放这里，见 filters.yaml 的 runtime。
+# - 键：写进清单的软件 ID
+# - winget：winget ID 或微软商店 ID，用来识别本机的软件，末尾可以写 *；安装用第一个不带 * 的
+# - brew / cask：macOS 的安装方式，只写一个；没写表示没有，或 Homebrew 已停用
+# 键和 ID 都不能重复。
+
+schema_version: 1
+
+# 开发工具
+dev:
+  git: { name: Git, winget: [Git.Git], brew: git }
+  git-lfs: { name: Git LFS, winget: [GitHub.GitLFS], brew: git-lfs }
+  git-credential-manager: { name: Git Credential Manager, winget: [Git.GCM], cask: git-credential-manager }
+  gh: { name: GitHub CLI, winget: [GitHub.cli], brew: gh }
+  github-desktop: { name: GitHub Desktop, winget: [GitHub.GitHubDesktop], cask: github }
+  gitkraken: { name: GitKraken, winget: [Axosoft.GitKraken], cask: gitkraken }
+  sourcetree: { name: Sourcetree, winget: [Atlassian.Sourcetree], cask: sourcetree }
+  fork: { name: Fork, winget: [Fork.Fork], cask: fork }
+  tortoisegit: { name: TortoiseGit, winget: [TortoiseGit.TortoiseGit] }
+  lazygit: { name: lazygit, winget: [JesseDuffield.lazygit], brew: lazygit }
+  delta: { name: delta, winget: [dandavison.delta], brew: git-delta }
+  vscode: { name: Visual Studio Code, winget: [Microsoft.VisualStudioCode, XP9KHM4BK9FZ7Q], cask: visual-studio-code }
+  vscode-insiders: { name: VS Code Insiders, winget: [Microsoft.VisualStudioCode.Insiders], cask: visual-studio-code@insiders }
+  vscodium: { name: VSCodium, winget: [VSCodium.VSCodium], cask: vscodium }
+  visual-studio: { name: Visual Studio, winget: [Microsoft.VisualStudio.Community, Microsoft.VisualStudio.Professional, Microsoft.VisualStudio.Enterprise, Microsoft.VisualStudio.2022.Community, Microsoft.VisualStudio.2022.Professional, Microsoft.VisualStudio.2022.Enterprise, XPDCFJDKLZJLP8] }
+  visual-studio-build-tools: { name: Visual Studio Build Tools, winget: [Microsoft.VisualStudio.BuildTools, Microsoft.VisualStudio.2022.BuildTools] }
+  cursor: { name: Cursor, winget: [Anysphere.Cursor], cask: grok-build-app }   # Homebrew 上已改名，旧名是 cursor
+  devin: { name: Devin（原 Windsurf）, winget: [CognitionAI.DevinDesktop], cask: devin-desktop }
+  zed: { name: Zed, winget: [ZedIndustries.Zed], cask: zed }
+  sublime-text: { name: Sublime Text, winget: [SublimeHQ.SublimeText.4], cask: sublime-text }
+  notepad-plus-plus: { name: Notepad++, winget: [Notepad++.Notepad++] }
+  vim: { name: Vim, winget: [vim.vim], brew: vim }
+  neovim: { name: Neovim, winget: [Neovim.Neovim], brew: neovim }
+  intellij-idea: { name: IntelliJ IDEA, winget: [JetBrains.IntelliJIDEA, JetBrains.IntelliJIDEA.Ultimate, JetBrains.IntelliJIDEA.Community], cask: intellij-idea }
+  pycharm: { name: PyCharm, winget: [JetBrains.PyCharm, JetBrains.PyCharm.Professional, JetBrains.PyCharm.Community], cask: pycharm }
+  webstorm: { name: WebStorm, winget: [JetBrains.WebStorm], cask: webstorm }
+  goland: { name: GoLand, winget: [JetBrains.GoLand], cask: goland }
+  clion: { name: CLion, winget: [JetBrains.CLion], cask: clion }
+  rider: { name: Rider, winget: [JetBrains.Rider], cask: rider }
+  phpstorm: { name: PhpStorm, winget: [JetBrains.PhpStorm], cask: phpstorm }
+  datagrip: { name: DataGrip, winget: [JetBrains.DataGrip], cask: datagrip }
+  jetbrains-toolbox: { name: JetBrains Toolbox, winget: [JetBrains.Toolbox], cask: jetbrains-toolbox }
+  android-studio: { name: Android Studio, winget: [Google.AndroidStudio], cask: android-studio }
+  claude-code: { name: Claude Code, winget: [Anthropic.ClaudeCode], cask: claude-code }
+  codex: { name: Codex CLI, winget: [OpenAI.Codex], cask: codex }
+  ollama: { name: Ollama, winget: [Ollama.Ollama], cask: ollama-app }
+  windows-terminal: { name: Windows Terminal, winget: [Microsoft.WindowsTerminal, "9N0DX20HK701"] }
+  powershell: { name: PowerShell 7, winget: [Microsoft.PowerShell, "9MZ1SNWT0N5D"], brew: powershell }
+  iterm2: { name: iTerm2, cask: iterm2 }
+  ghostty: { name: Ghostty, cask: ghostty }
+  warp: { name: Warp, winget: [Warp.Warp], cask: warp }
+  wezterm: { name: WezTerm, winget: [wez.wezterm], cask: wezterm }
+  starship: { name: Starship, winget: [Starship.Starship], brew: starship }
+  oh-my-posh: { name: Oh My Posh, winget: [JanDeDobbeleer.OhMyPosh], brew: oh-my-posh }
+  fzf: { name: fzf, winget: [junegunn.fzf], brew: fzf }
+  ripgrep: { name: ripgrep, winget: [BurntSushi.ripgrep.MSVC, BurntSushi.ripgrep.GNU], brew: ripgrep }
+  fd: { name: fd, winget: [sharkdp.fd], brew: fd }
+  bat: { name: bat, winget: [sharkdp.bat], brew: bat }
+  eza: { name: eza, winget: [eza-community.eza], brew: eza }
+  zoxide: { name: zoxide, winget: [ajeetdsouza.zoxide], brew: zoxide }
+  jq: { name: jq, winget: [jqlang.jq], brew: jq }
+  yq: { name: yq, winget: [MikeFarah.yq], brew: yq }
+  tmux: { name: tmux, brew: tmux }
+  fish: { name: fish, brew: fish }
+  cmake: { name: CMake, winget: [Kitware.CMake], brew: cmake }
+  ffmpeg: { name: FFmpeg, winget: [Gyan.FFmpeg, BtbN.FFmpeg.GPL], brew: ffmpeg }
+  pnpm: { name: pnpm, winget: [pnpm.pnpm], brew: pnpm }
+  bun: { name: Bun, winget: [Oven-sh.Bun], brew: bun }
+  rustup: { name: Rustup, winget: [Rustlang.Rustup], brew: rustup }
+  yarn: { name: Yarn, winget: [Yarn.Yarn], brew: yarn }
+  docker-desktop: { name: Docker Desktop, winget: [Docker.DockerDesktop, XP8CBJ40XLBWKX], cask: docker-desktop }
+  orbstack: { name: OrbStack, cask: orbstack }
+  kubectl: { name: kubectl, winget: [Kubernetes.kubectl], brew: kubernetes-cli }
+  helm: { name: Helm, winget: [Helm.Helm], brew: helm }
+  k9s: { name: K9s, winget: [Derailed.k9s], brew: k9s }
+  terraform: { name: Terraform, winget: [Hashicorp.Terraform] }
+  awscli: { name: AWS CLI, winget: [Amazon.AWSCLI], brew: awscli }
+  azure-cli: { name: Azure CLI, winget: [Microsoft.AzureCLI], cask: azure-cli }
+  gcloud-cli: { name: Google Cloud CLI, winget: [Google.CloudSDK], cask: gcloud-cli }
+  cloudflared: { name: cloudflared, winget: [Cloudflare.cloudflared], brew: cloudflared }
+  ngrok: { name: ngrok, winget: [Ngrok.Ngrok], cask: ngrok }
+  dbeaver: { name: DBeaver Community, winget: [DBeaver.DBeaver.Community, "9PNKDR50694P"], cask: dbeaver-community }
+  tableplus: { name: TablePlus, winget: [TablePlus.TablePlus], cask: tableplus }
+  heidisql: { name: HeidiSQL, winget: [HeidiSQL.HeidiSQL] }
+  navicat-premium: { name: Navicat Premium, winget: [PremiumSoft.NavicatPremium], cask: navicat-premium }
+  pgadmin: { name: pgAdmin 4, winget: [PostgreSQL.pgAdmin], cask: pgadmin4 }
+  mysql-workbench: { name: MySQL Workbench, winget: [Oracle.MySQLWorkbench], cask: mysqlworkbench }
+  ssms: { name: SQL Server Management Studio, winget: [Microsoft.SQLServerManagementStudio, "Microsoft.SQLServerManagementStudio.*"] }
+  mongodb-compass: { name: MongoDB Compass, winget: [MongoDB.Compass.Full], cask: mongodb-compass }
+  redis-insight: { name: Redis Insight, winget: [RedisInsight.RedisInsight, XP8K1GHCB0F1R2], cask: redis-insight }
+  another-redis-desktop-manager: { name: Another Redis Desktop Manager, winget: [qishibo.AnotherRedisDesktopManager], cask: another-redis-desktop-manager }
+  postgresql: { name: PostgreSQL, winget: ["PostgreSQL.PostgreSQL.*"] }
+  postman: { name: Postman, winget: [Postman.Postman], cask: postman }
+  insomnia: { name: Insomnia, winget: [Insomnia.Insomnia], cask: insomnia }
+  bruno: { name: Bruno, winget: [Bruno.Bruno], cask: bruno }
+  apifox: { name: Apifox, winget: [Ruihu.Apifox], cask: apifox }
+  charles: { name: Charles, winget: [XK72.Charles], cask: charles }
+  wireshark: { name: Wireshark, winget: [WiresharkFoundation.Wireshark], cask: wireshark-app }
+  winscp: { name: WinSCP, winget: [WinSCP.WinSCP] }
+  putty: { name: PuTTY, winget: [PuTTY.PuTTY, XPFNZKSKLBP7RJ], brew: putty }
+  mobaxterm: { name: MobaXterm, winget: [Mobatek.MobaXterm] }
+  termius: { name: Termius, winget: [Termius.Termius], cask: termius }
+  winmerge: { name: WinMerge, winget: [WinMerge.WinMerge] }
+  beyond-compare: { name: Beyond Compare, winget: [ScooterSoftware.BeyondCompare.5, ScooterSoftware.BeyondCompare.4], cask: beyond-compare }
+  devtoys: { name: DevToys, winget: [DevToys-app.DevToys, "9PGCV4V3BK4W"], cask: devtoys }
+  figma: { name: Figma, winget: [Figma.Figma], cask: figma }
+  sysinternals: { name: Sysinternals Suite, winget: [Microsoft.Sysinternals.Suite, "9P7KNL5RWT25"] }
+
+# 工具软件
+utility:
+  chrome: { name: Google Chrome, winget: [Google.Chrome, Google.Chrome.EXE], cask: google-chrome }
+  firefox: { name: Firefox, winget: [Mozilla.Firefox, Mozilla.Firefox.ja, Mozilla.Firefox.zh-CN, Mozilla.Firefox.zh-TW, "9NZVDKPMR9RD"], cask: firefox }
+  brave: { name: Brave, winget: [Brave.Brave, XP8C9QZMS2PC1T], cask: brave-browser }
+  zen-browser: { name: Zen Browser, winget: [Zen-Team.Zen-Browser], cask: zen }
+  obsidian: { name: Obsidian, winget: [Obsidian.Obsidian], cask: obsidian }
+  notion: { name: Notion, winget: [Notion.Notion, XPDBVSS44R0L9H], cask: notion }
+  logseq: { name: Logseq, winget: [Logseq.Logseq], cask: logseq }
+  typora: { name: Typora, winget: [appmakes.Typora, XPFPH15B9DLNZH], cask: typora }
+  todoist: { name: Todoist, winget: [Doist.Todoist, "9MWF2DWS5Z9N"], cask: todoist-app }
+  snipaste: { name: Snipaste, winget: [liule.Snipaste, "9P1WXPKB68KX"], cask: snipaste }
+  sharex: { name: ShareX, winget: [ShareX.ShareX, "9NBLGGH4Z1SP"] }
+  pixpin: { name: PixPin, winget: [PixPin.PixPin, XP89F3CGSRZHC7], cask: pixpin }
+  screentogif: { name: ScreenToGif, winget: [NickeManarin.ScreenToGif] }
+  powertoys: { name: PowerToys, winget: [Microsoft.PowerToys, XP89DCGQ3K6VLD] }
+  raycast: { name: Raycast, winget: ["9PFXXSHC64H3"], cask: raycast }
+  alfred: { name: Alfred, cask: alfred }
+  flow-launcher: { name: Flow Launcher, winget: [Flow-Launcher.Flow-Launcher] }
+  utools: { name: uTools, winget: [Yuanli.uTools], cask: utools }
+  everything: { name: Everything, winget: [voidtools.Everything, voidtools.Everything.Lite, voidtools.Everything.Alpha] }
+  autohotkey: { name: AutoHotkey, winget: [AutoHotkey.AutoHotkey] }
+  karabiner-elements: { name: Karabiner-Elements, cask: karabiner-elements }
+  rectangle: { name: Rectangle, cask: rectangle }
+  7zip: { name: "7-Zip", winget: ["7zip.7zip"] }
+  nanazip: { name: NanaZip, winget: [M2Team.NanaZip, "9N8G7TSCL18R"] }
+  bandizip: { name: Bandizip, winget: [Bandisoft.Bandizip, "9P2W3W81SPPB"] }
+  winrar: { name: WinRAR, winget: [RARLab.WinRAR] }
+  keka: { name: Keka, cask: keka }
+  ditto: { name: Ditto, winget: [Ditto.Ditto, "9NBLGGH3ZBJQ"] }
+  maccy: { name: Maccy, cask: maccy }
+  1password: { name: "1Password", winget: [AgileBits.1Password, XP99C9G0KRDZ27], cask: 1password }
+  1password-cli: { name: "1Password CLI", winget: [AgileBits.1Password.CLI], cask: 1password-cli }
+  bitwarden: { name: Bitwarden, winget: [Bitwarden.Bitwarden, "9PJSDV0VPK04"], cask: bitwarden }
+  keepassxc: { name: KeePassXC, winget: [KeePassXCTeam.KeePassXC], cask: keepassxc }
+  keeper: { name: Keeper, winget: [KeeperSecurity.KeeperDesktop, "9N040SRQ0S8C"], cask: keeper-password-manager }
+  quicklook: { name: QuickLook, winget: [QL-Win.QuickLook, "9NV4BS3L1H4S"] }
+  eartrumpet: { name: EarTrumpet, winget: [File-New-Project.EarTrumpet, "9NBLGGH516XP"] }
+  deepl: { name: DeepL, winget: [DeepL.DeepL, XPDNX7G06BLH2G], cask: deepl }
+  chatgpt: { name: ChatGPT, winget: ["9PLM9XGG6VKS"], cask: chatgpt }
+  claude: { name: Claude, winget: [Anthropic.Claude, "9P6K58THS811"], cask: claude }
+  antigravity: { name: Antigravity, winget: [Google.Antigravity], cask: antigravity }
+  wetype: { name: 微信输入法, winget: [Tencent.WeType], cask: wetype }
+
+# 其他软件
+other:
+  slack: { name: Slack, winget: [SlackTechnologies.Slack, "9WZDNCRDK3WP"], cask: slack }
+  discord: { name: Discord, winget: [Discord.Discord, XPDC2RH70K22MN], cask: discord }
+  telegram: { name: Telegram Desktop, winget: [Telegram.TelegramDesktop, "9NZTWSQNTD0S"], cask: telegram-desktop }
+  whatsapp: { name: WhatsApp, winget: ["9NKSQGP7F2NH"], cask: whatsapp }
+  line: { name: LINE, winget: [XPFCC4CD725961] }
+  wechat: { name: 微信, winget: [Tencent.WeChat.Universal, Tencent.WeChat, XPFCKBRNFZQ62G], cask: wechat }
+  qq: { name: QQ, winget: [Tencent.QQ.NT, Tencent.QQ] }
+  wecom: { name: 企业微信, winget: [Tencent.WeCom] }
+  dingtalk: { name: 钉钉, winget: [Alibaba.DingTalk.Mainland, Alibaba.DingTalk.Overseas], cask: dingtalk }
+  feishu: { name: 飞书, winget: [ByteDance.Feishu], cask: feishu }
+  teams: { name: Microsoft Teams, winget: [Microsoft.Teams, XP8BT8DW290MPQ], cask: microsoft-teams }
+  zoom: { name: Zoom, winget: [Zoom.Zoom, XP99J3KP4XZ4VV], cask: zoom }
+  tencent-meeting: { name: 腾讯会议, winget: [Tencent.TencentMeeting], cask: tencent-meeting }
+  microsoft-365: { name: Microsoft 365, winget: [Microsoft.Office], cask: microsoft-office }
+  adobe-acrobat-reader: { name: Adobe Acrobat Reader, winget: [Adobe.Acrobat.Reader.64-bit, Adobe.Acrobat.Reader.32-bit, XPDP273C0XHQH2], cask: adobe-acrobat-reader }
+  google-drive: { name: Google Drive, winget: [Google.GoogleDrive], cask: google-drive }
+  dropbox: { name: Dropbox, winget: [Dropbox.Dropbox, "9NK4T08DHQ80"], cask: dropbox }
+  spotify: { name: Spotify, winget: [Spotify.Spotify, "9NCBCSZSJRSB"], cask: spotify }
+  netease-cloud-music: { name: 网易云音乐, winget: [NetEase.CloudMusic], cask: neteasemusic }
+  vlc: { name: VLC, winget: [VideoLAN.VLC, XPDM1ZW6815MQM], cask: vlc }
+  obs-studio: { name: OBS Studio, winget: [OBSProject.OBSStudio, XPFFH613W8V6LV], cask: obs }
+  uu-remote: { name: UU 远程, winget: [NetEase.UURemote], cask: uuremote }

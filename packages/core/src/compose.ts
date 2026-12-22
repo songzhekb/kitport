@@ -1,0 +1,55 @@
+// 把扫描后选好的软件和版本整理成清单内容，并补上另一个系统的安装方式。
+import { versionMatches } from "./apply.ts";
+import { findApp, packageKeyFor, type AppCategory } from "./apps.ts";
+import type { ManifestContent } from "./manifest-writer.ts";
+import type { PackageSpec, ResolvedManifest } from "./manifest.ts";
+import type { ScannedApp } from "./scan-apps.ts";
+import type { RuntimeScan, ScannedRuntime, ScannedTool } from "./scan-runtimes.ts";
+
+/** 给用户看的名称和分类；分类数据里没有的算「其他软件」 */
+export function describeApp(app: ScannedApp): { name: string; category: AppCategory } {
+  const known = findApp(app.source, app.id);
+  return { name: known?.name ?? app.name ?? app.id, category: known?.category ?? "other" };
+}
+
+export function composeManifest(apps: ScannedApp[], runtimes: ScannedRuntime[], tools: ScannedTool[]): ManifestContent {
+  const packages: Record<string, PackageSpec> = {};
+  for (const app of apps) {
+    const known = findApp(app.source, app.id);
+    // 本机的 ID 原样写：数据里的可能是另一个版本（如 Visual Studio 2022 / 2026）
+    const spec: PackageSpec = {};
+    if (app.source === "winget" || app.source === "msstore") {
+      spec.winget = app.id;
+      if (known?.brew) spec.brew = known.brew;
+      else if (known?.cask) spec.cask = known.cask;
+    } else {
+      spec[app.source] = app.id;
+      if (known?.winget) spec.winget = known.winget;
+    }
+    const base = packageKeyFor(app.source, app.id, app.name);
+    let key = base;
+    for (let n = 2; key in packages; n++) key = `${base}-${n}`;
+    packages[key] = spec;
+  }
+  return {
+    packages,
+    runtimes: Object.fromEntries(runtimes.map((r) => [r.name, [r.version]])),
+    tools: Object.fromEntries(tools.map((t) => [t.name, t.version])),
+  };
+}
+
+/**
+ * 去掉本机已经在用的版本（不管是 nvm 还是单独安装的）：kp sync 不重装，也不接管现有的安装。
+ * 清单要几个版本并存时保留，由 kitport 装齐。
+ */
+export function withoutCurrent(manifest: ResolvedManifest, env: RuntimeScan): ResolvedManifest {
+  const inUse = (list: { name: string; version: string; actual?: string }[], name: string, wanted: string) =>
+    list.some((e) => e.name === name && [e.version, e.actual].some((v) => v !== undefined && versionMatches(wanted, { version: v, installed: true, active: true })));
+  const keep = <T>(record: Record<string, T>, current: (name: string, entry: T) => boolean) =>
+    Object.fromEntries(Object.entries(record).filter(([name, entry]) => !current(name, entry)));
+  return {
+    ...manifest,
+    runtimes: keep(manifest.runtimes, (name, e) => e.versions.length === 1 && inUse(env.runtimes, name, e.versions[0]!)),
+    tools: keep(manifest.tools, (name, e) => inUse(env.tools, name, e.version)),
+  };
+}

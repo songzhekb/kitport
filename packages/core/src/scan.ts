@@ -1,6 +1,8 @@
 // 扫描本机已安装的软件、运行环境和命令行工具（只读，不改动电脑）。
 // 所有系统访问均通过 Sys 接口完成，方便测试与后续换 Go。
 import { join } from "node:path";
+import { idsFromOtherSource } from "./apps.ts";
+import { findInstalledStoreIds } from "./store.ts";
 import type { Platform, Sys } from "./sys.ts";
 
 export interface InstalledMiseEntry {
@@ -43,30 +45,35 @@ function firstLine(res: { stderr: string; stdout: string; exitCode: number; time
   return line ? `退出码 ${res.exitCode}：${line.slice(0, 120)}` : `退出码 ${res.exitCode}`;
 }
 
-/** 解析 `winget export` 生成的 JSON，提取所有 PackageIdentifier（统一小写） */
-export function parseWingetExport(jsonText: string): Set<string> {
-  const ids = new Set<string>();
-  const trimmed = jsonText.trim();
-  if (!trimmed) return ids;
+export interface WingetPackage {
+  id: string;
+  /** 软件源的名称：winget 或 msstore */
+  source: string;
+}
+
+/** 解析 `winget export` 生成的 JSON，保留原来的大小写；同一个 ID 只留一条 */
+export function parseWingetExport(jsonText: string): WingetPackage[] {
+  const packages = new Map<string, WingetPackage>();
   let data: unknown;
   try {
-    data = JSON.parse(trimmed);
+    data = JSON.parse(jsonText);
   } catch {
-    return ids;
+    return [];
   }
   const sources = (data as { Sources?: unknown })?.Sources;
-  if (!Array.isArray(sources)) return ids;
+  if (!Array.isArray(sources)) return [];
   for (const src of sources) {
     const pkgs = (src as { Packages?: unknown })?.Packages;
+    const sourceName = (src as { SourceDetails?: { Name?: unknown } })?.SourceDetails?.Name;
     if (!Array.isArray(pkgs)) continue;
     for (const pkg of pkgs) {
       const id = (pkg as { PackageIdentifier?: unknown })?.PackageIdentifier;
-      if (typeof id === "string" && id.trim() !== "") {
-        ids.add(id.trim().toLowerCase());
-      }
+      if (typeof id !== "string" || id.trim() === "") continue;
+      const key = id.trim().toLowerCase();
+      if (!packages.has(key)) packages.set(key, { id: id.trim(), source: typeof sourceName === "string" ? sourceName : "winget" });
     }
   }
-  return ids;
+  return [...packages.values()];
 }
 
 function addNames(target: Set<string>, values: unknown[]): void {
@@ -75,23 +82,35 @@ function addNames(target: Set<string>, values: unknown[]): void {
   }
 }
 
+export interface BrewInstalled {
+  /** 清单里可能写到的所有名称（含别名、旧名），用来判断装没装 */
+  formulas: Set<string>;
+  casks: Set<string>;
+  /** 用户自己装的，每个软件一条；不含作为依赖装上的 */
+  packages: { source: "brew" | "cask"; id: string }[];
+}
+
 /** 解析 `brew info --json=v2 --installed` 的 JSON 输出 */
-export function parseBrewInstalled(jsonText: string): { formulas: Set<string>; casks: Set<string> } {
+export function parseBrewInstalled(jsonText: string): BrewInstalled {
+  const packages: BrewInstalled["packages"] = [];
   const formulas = new Set<string>();
   const casks = new Set<string>();
   const trimmed = jsonText.trim();
-  if (!trimmed) return { formulas, casks };
+  if (!trimmed) return { formulas, casks, packages };
   let data: unknown;
   try {
     data = JSON.parse(trimmed);
   } catch {
-    return { formulas, casks };
+    return { formulas, casks, packages };
   }
   const rawFormulas = (data as { formulae?: unknown })?.formulae;
   if (Array.isArray(rawFormulas)) {
     for (const f of rawFormulas) {
       // 清单可以写别名（python3 → python@3.13）或改名前的旧名，brew install 都认
-      const { name, full_name, aliases, oldnames } = (f ?? {}) as Record<string, unknown>;
+      const { name, full_name, aliases, oldnames, installed } = (f ?? {}) as Record<string, unknown>;
+      const id = full_name ?? name;
+      const requested = Array.isArray(installed) && installed.some((i) => i?.installed_on_request === true);
+      if (typeof id === "string" && requested) packages.push({ source: "brew", id });
       addNames(formulas, [name, full_name, aliases, oldnames]);
     }
   }
@@ -100,10 +119,12 @@ export function parseBrewInstalled(jsonText: string): { formulas: Set<string>; c
     for (const c of rawCasks) {
       // 第三方 tap 的 cask 在清单里写全名（user/tap/name），对应 full_token
       const { token, full_token, old_tokens } = (c ?? {}) as Record<string, unknown>;
+      const id = full_token ?? token;
+      if (typeof id === "string") packages.push({ source: "cask", id });
       addNames(casks, [token, full_token, old_tokens]);
     }
   }
-  return { formulas, casks };
+  return { formulas, casks, packages };
 }
 
 /** 解析 `mise ls --json` 的输出 */
@@ -138,36 +159,38 @@ export function parseMiseList(jsonText: string): Record<string, InstalledMiseEnt
   return result;
 }
 
-async function scanWinget(sys: Sys): Promise<{ available: boolean; ids: Set<string>; warning?: string }> {
+export async function scanWinget(sys: Sys): Promise<{ available: boolean; packages: WingetPackage[]; warning?: string }> {
   const tempFile = join(sys.tempDir, `kitport-winget-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`);
   try {
     const res = await sys.exec("winget", ["export", "-o", tempFile, "--accept-source-agreements"], {
       timeoutMs: 30000,
     });
-    if (res.notFound) return { available: false, ids: new Set() };
+    if (res.notFound) return { available: false, packages: [] };
     // 有软件无法导出时 winget 也可能返回非 0，所以以导出文件为准
     if (!(await sys.exists(tempFile))) {
-      return { available: true, ids: new Set(), warning: `无法读取已安装的软件（winget export 失败，${firstLine(res)}）` };
+      return { available: true, packages: [], warning: `无法读取已安装的软件（winget export 失败，${firstLine(res)}）` };
     }
     const text = await sys.readFile(tempFile);
     if (!isJson(text)) {
-      return { available: true, ids: new Set(), warning: "无法读取已安装的软件（winget export 的结果不是有效的 JSON）" };
+      return { available: true, packages: [], warning: "无法读取已安装的软件（winget export 的结果不是有效的 JSON）" };
     }
-    return { available: true, ids: parseWingetExport(text) };
+    const packages = parseWingetExport(text);
+    // 软件源连不上时 winget 也会导出成功，只是列表是空的
+    const warning = packages.length === 0 && res.exitCode !== 0 ? `已安装的软件可能没有读全（winget export，${firstLine(res)}）` : undefined;
+    return { available: true, packages, warning };
   } finally {
     // 超时后文件可能还被占用：删不掉临时文件不影响扫描结果
     await sys.removeFile(tempFile).catch(() => {});
   }
 }
 
-async function scanBrew(
-  sys: Sys,
-): Promise<{ available: boolean; formulas: Set<string>; casks: Set<string>; warning?: string }> {
+export async function scanBrew(sys: Sys): Promise<BrewInstalled & { available: boolean; warning?: string }> {
+  const nothing = { formulas: new Set<string>(), casks: new Set<string>(), packages: [] };
   const res = await sys.exec("brew", ["info", "--json=v2", "--installed"], { timeoutMs: 30000 });
-  if (res.notFound) return { available: false, formulas: new Set(), casks: new Set() };
+  if (res.notFound) return { available: false, ...nothing };
   if (res.exitCode !== 0 || !isJson(res.stdout)) {
     const why = res.exitCode !== 0 ? firstLine(res) : "结果不是有效的 JSON";
-    return { available: true, formulas: new Set(), casks: new Set(), warning: `无法读取已安装的软件（brew info 失败，${why}）` };
+    return { available: true, ...nothing, warning: `无法读取已安装的软件（brew info 失败，${why}）` };
   }
   const parsed = parseBrewInstalled(res.stdout);
   return { available: true, ...parsed };
@@ -193,14 +216,34 @@ export async function rescanMise(sys: Sys, state: MachineState): Promise<Machine
   return { ...state, miseInstalled: mise.installed, miseTools: mise.tools };
 }
 
-/** 并行扫描本机已安装的软件、运行环境和命令行工具 */
+/** 把清单里写的、本机已装的商店软件加进扫描结果；清单里没有商店软件时不联网 */
+export async function addStoreApps(sys: Sys, state: MachineState, ids: (string | undefined)[]): Promise<MachineState> {
+  const missing = ids.filter((id): id is string => id !== undefined && !state.wingetIds.has(id.toLowerCase()));
+  if (state.platform !== "windows") return state;
+  // 本机可能装的是另一个来源的同一个软件；已经有了就不用查
+  const others = missing.map(idsFromOtherSource);
+  const wanted = missing.filter((_, i) => !others[i]!.some((o) => state.wingetIds.has(o)));
+  const { installed, warning } = await findInstalledStoreIds(sys, [...wanted, ...wanted.flatMap(idsFromOtherSource)], wanted);
+  return {
+    ...state,
+    wingetIds: new Set([...state.wingetIds, ...installed]),
+    warnings: warning ? [...state.warnings, warning] : state.warnings,
+  };
+}
+
+/** 扫描本机，并认出清单里写的商店软件 */
+export async function scanFor(sys: Sys, manifest: { packages: Record<string, { winget?: string }> }): Promise<MachineState> {
+  return addStoreApps(sys, await scanMachine(sys), Object.values(manifest.packages).map((p) => p.winget));
+}
+
+/** 并行扫描本机已安装的软件、运行环境和命令行工具；不认从微软商店装的软件，要认时用 scanFor */
 export async function scanMachine(sys: Sys): Promise<MachineState> {
   const [pkgState, miseState] = await Promise.all([
     sys.platform === "windows"
       ? scanWinget(sys).then((w) => ({
           warning: w.warning,
           wingetAvailable: w.available,
-          wingetIds: w.ids,
+          wingetIds: new Set(w.packages.map((p) => p.id.toLowerCase())),
           brewAvailable: false,
           brewFormulas: new Set<string>(),
           brewCasks: new Set<string>(),

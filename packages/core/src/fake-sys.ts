@@ -21,6 +21,8 @@ export interface FakeSysOptions {
   tempDir?: string;
   env?: Record<string, string>;
   files?: Record<string, string>;
+  /** 哪些路径是链接 */
+  links?: string[];
   /** 键格式：`${keyPath}\\${valueName}`，大小写不敏感 */
   registry?: Record<string, RegistryValue>;
   /** HKCU\Environment 下各变量的注册表类型（值放在 registry 里），未指定时为 ExpandString */
@@ -226,6 +228,7 @@ export function createFakeSys(options: FakeSysOptions = {}): FakeSys {
     renameFile,
     exists,
     readDir,
+    isLink: async (path) => (options.links ?? []).some((l) => normalizePath(l) === normalizePath(path)),
     readRegistryValue,
     readUserEnv,
     writeUserEnv,

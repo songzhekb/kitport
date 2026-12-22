@@ -1,8 +1,19 @@
 # kitport
 面向开发者的环境同步工具，Windows 和 macOS 通用：软件、运行环境版本、软件设置一起管。
 
-- 个人：`kp init` 建好自己的清单，`kp sync` 在多台电脑之间保持一致，换电脑一条命令恢复。
+- 个人：`kp init` 把这台电脑的软件和版本记成清单，换电脑后用 `kp sync` 一条命令装好。
 - 团队：新员工按团队清单一条命令装好规定版本，`kp check` 检查是否一致。
+
+## 开始使用
+
+```powershell
+# Windows
+irm https://kitport.kelvoid.com/install.ps1 | iex
+```
+
+第一台电脑运行 `kp init`，其他电脑运行 `kp sync`。macOS 的安装脚本已写好，还没有在真机上验证；软件设置的同步和日常双向同步还在开发。
+
+`kp init` 会把从微软商店装的软件名称发给微软，用来查询安装用的 ID。
 
 ## 使用前提：依赖 GitHub
 

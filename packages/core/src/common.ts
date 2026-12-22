@@ -87,9 +87,12 @@ export interface WingetInstallOptions {
   timeoutMs: number;
 }
 
-/** 用 winget 安装一个软件。winget 只在终端里显示下载进度，所以在伪终端里运行 */
+/** 微软商店的 ID：9 开头 12 位，或 XP 开头 14 位 */
+export const isStoreId = (id: string) => /^(9[A-Z0-9]{11}|XP[A-Z0-9]{12})$/i.test(id);
+
+/** 用 winget 安装一个软件。指定软件源：不指定时，任何一个源连不上（如公司网络挡了微软商店）都会装不上。winget 只在终端里显示下载进度，所以在伪终端里运行 */
 export async function wingetInstall(sys: Sys, id: string, options: WingetInstallOptions): Promise<ExecResult> {
-  const args = ["install", "--id", id, "-e", "--silent", "--accept-package-agreements", "--accept-source-agreements"];
+  const args = ["install", "--id", id, "-e", "--source", isStoreId(id) ? "msstore" : "winget", "--silent", "--accept-package-agreements", "--accept-source-agreements"];
   const execOptions = { env: options.env, timeoutMs: options.timeoutMs, pty: true, onOutput: options.onOutput };
   if (options.userScope) {
     const res = await sys.exec("winget", [...args, "--scope", "user"], execOptions);

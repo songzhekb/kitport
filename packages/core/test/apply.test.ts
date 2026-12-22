@@ -131,7 +131,7 @@ describe("createManifestReader", () => {
 });
 
 describe("扫描解析器", () => {
-  test("parseWingetExport 提取 PackageIdentifier 并转小写", () => {
+  test("parseWingetExport 提取 PackageIdentifier，保留大小写", () => {
     const json = JSON.stringify({
       Sources: [
         {
@@ -142,7 +142,7 @@ describe("扫描解析器", () => {
         },
       ],
     });
-    expect([...parseWingetExport(json)]).toEqual(["git.git", "zedindustries.zed"]);
+    expect(parseWingetExport(json).map((p) => p.id)).toEqual(["Git.Git", "ZedIndustries.Zed"]);
   });
 
   test("parseBrewInstalled 提取 formula 和 cask", () => {
