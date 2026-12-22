@@ -102,4 +102,22 @@ describe("第一次 kp sync", () => {
     const sys = await loggedIn("new", new Map([["alice_corp/my-kit", { description: DESCRIPTION, file: KIT }]]));
     expect((await sync(sys, ["--dry-run"])).code).toBe(0);
   });
+
+  test("电脑上原来登录的是别的账号：可以换账号再找；用过的不再问", async () => {
+    const both = new Map([...kits("my-kit"), ["bob/my-kit", { description: DESCRIPTION, file: KIT }]]);
+    const sys = await loggedIn("new", both);
+    const first = await sync(sys, [], ["s", "", ""]);
+    expect(first.text).toContain("用 alice/my-kit 这份清单？");
+    expect(first.text).toContain("✓ 找到你的清单 bob/my-kit");
+    expect(first.code).toBe(0);
+    expect((await sync(sys, [], [])).text).not.toContain("这份清单？");
+  });
+
+  test("当前账号下没有清单：可以换账号；直接回车就停下", async () => {
+    const repos: FakeRepos = new Map([["bob/my-kit", { description: DESCRIPTION, file: KIT }]]);
+    expect((await sync(await loggedIn("new", repos), [], [""])).code).toBe(1);
+    const { code, text } = await sync(await loggedIn("new", repos), [], ["y", "", ""]);
+    expect(code).toBe(0);
+    expect(text).toContain("✓ 找到你的清单 bob/my-kit");
+  });
 });

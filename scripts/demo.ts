@@ -57,7 +57,7 @@ const installerSha = (id: string) => createHash("sha256").update(id.toLowerCase(
 export type FakeRepos = Map<string, { description: string; file?: string }>;
 
 /** delay：下载进度每前进 20% 等多少毫秒。清单已经放好并记住，apply / check 可以不写地址 */
-export function simulatedMachine(name: string, delay = 120, repos: FakeRepos = new Map()): FakeSys {
+export function simulatedMachine(name: string, delay = 120, repos: FakeRepos = new Map(), logins = ["alice", "bob"]): FakeSys {
   const s = SCENARIOS[name]!;
   const manifest = resolve("demo.kit.yaml");
   const packages = new Set<string>();
@@ -154,27 +154,42 @@ export function simulatedMachine(name: string, delay = 120, repos: FakeRepos = n
     return ok("2026.12.0 windows-x64");
   };
 
-  /** 假的 GitHub，账号是 alice。没有装 gh 时找不到命令，和真的一样 */
-  let loggedIn = false;
+  /** 假的 GitHub：每次登录依次登录 logins 里的下一个账号（默认先 alice 后 bob）。没有装 gh 时找不到命令，和真的一样 */
+  const accounts: string[] = [];
+  let next = 0;
+  let active: string | undefined;
   const gh = (args: string[], options: ExecOptions): ExecResult => {
     if (!has("github.cli")) return notFound;
     if (args[0] === "auth") {
-      if (args[1] === "login") loggedIn = true;
-      if (args[1] === "logout") loggedIn = false;
-      return loggedIn || args[1] === "logout" ? ok() : failed("not logged in");
+      if (args[1] === "login") {
+        active = logins[Math.min(next++, logins.length - 1)]!;
+        if (!accounts.includes(active)) accounts.push(active);
+      }
+      if (args[1] === "logout") {
+        accounts.splice(accounts.indexOf(active!), 1);
+        active = accounts[0];
+        return ok();
+      }
+      if (args[1] === "switch") {
+        const user = args[args.indexOf("--user") + 1]!;
+        if (!accounts.includes(user)) return failed(`not logged in to github.com account ${user}`);
+        active = user;
+      }
+      if (!active) return failed("not logged in");
+      return ok(["github.com", ...accounts.map((a) => `  ✓ Logged in to github.com account ${a} (keyring)\n  - Active account: ${a === active}`)].join("\n"));
     }
     if (args[0] !== "api") return ok("gh version 2.80.0");
-    if (!loggedIn) return { exitCode: 4, stdout: "", stderr: "gh auth login" };
+    if (!active) return { exitCode: 4, stdout: "", stderr: "gh auth login" };
     const missing: ExecResult = { exitCode: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" };
     const path = args.find((a) => /^(user|repos)\b/.test(a)) ?? "";
     const body = options.stdin ? JSON.parse(options.stdin) : undefined;
     const raw = (name: string) => JSON.stringify({ full_name: name, private: true, description: repos.get(name)!.description, pushed_at: null, updated_at: "2026-12-22T00:00:00Z" });
-    if (path === "user") return ok('HTTP/2.0 200 OK\r\nX-Oauth-Scopes: repo\r\n\r\n{"login":"alice"}');
+    if (path === "user") return ok('HTTP/2.0 200 OK\r\nX-Oauth-Scopes: repo\r\n\r\n' + JSON.stringify({ login: active }));
     if (path === "user/repos") {
-      repos.set(`alice/${body.name}`, { description: body.description });
-      return ok(raw(`alice/${body.name}`));
+      repos.set(`${active}/${body.name}`, { description: body.description });
+      return ok(raw(`${active}/${body.name}`));
     }
-    if (path.startsWith("user/repos?")) return ok([...repos.keys()].map(raw).join("\n"));
+    if (path.startsWith("user/repos?")) return ok([...repos.keys()].filter((r) => !logins.some((l) => l !== active && r.startsWith(`${l}/`))).map(raw).join("\n"));
     const [, name, contents] = path.match(/^repos\/([^/]+\/[^/]+)(\/contents\/kit\.yaml.*)?$/) ?? [];
     const repo = repos.get(name ?? "");
     if (!repo) return missing;
