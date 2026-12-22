@@ -516,7 +516,7 @@ function dirOf(path: string): string {
 const versionInUse = (item: AnyItem) => (item.actualVersion ? ` ${item.actualVersion}` : "版本");
 
 /** 现在用的是什么、来自哪里 */
-const inUseText = (item: AnyItem) => `${item.actualVersion ? ` ${item.actualVersion}` : "电脑上原来的版本"}${originText(item.origin)}`;
+const inUseText = (item: AnyItem) => `${item.actualVersion ? ` ${item.actualVersion}` : "本机原来的版本"}${originText(item.origin)}`;
 
 type AnyItem = (RuntimeCheckItem | ToolCheckItem) & { kind: "runtime" | "tool" };
 
@@ -596,7 +596,7 @@ export function formatShadowedVersions(report: CheckReport): string | undefined 
   const blocked = ready.filter(isBlocked);
   const steps = aliasSteps(blocked);
   const lines = [
-    ...shadowed.map((i) => `⚠ ${i.displayName} 正在用电脑上原来的${versionInUse(i)}，清单的 ${wantedOf(i)} 没有生效`),
+    ...shadowed.map((i) => `⚠ ${i.displayName} 正在用本机原来的${versionInUse(i)}，清单的 ${wantedOf(i)} 没有生效`),
     ...blocked.map((i) => `⚠ ${i.displayName} ${blockedText(i)}`),
     ...steps,
     ...managedNotice(items),

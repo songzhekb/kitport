@@ -16,10 +16,10 @@ async function run(args: string[], screen?: ReturnType<typeof fakeScreen>, scena
 }
 
 describe("kp init --dry-run", () => {
-  test("查询前先说明会把名称发给微软，再列出结果", async () => {
+  test("先说明是预览，再列出结果", async () => {
     const { code, text } = await run(["--dry-run"]);
     expect(code).toBe(0);
-    expect(text.indexOf("会把名称发给微软")).toBeLessThan(text.indexOf("正在扫描"));
+    expect(text).toStartWith("预览，不保存，也不改动本机。");
     expect(text).toContain("工具软件（1）\nSnipaste   微软商店  9P1WXPKB68KX\n\n已隐藏 1 项系统组件、自带应用和厂商工具，加 --all 查看");
   });
 

@@ -3,7 +3,7 @@ import { createFakeSys } from "@kitport/core";
 import { resolve } from "node:path";
 import { runCli } from "../src/main.ts";
 
-const SCANNING = "正在扫描本机已安装的软件和运行环境…";
+const SCANNING = "正在扫描本机…";
 
 /** answer：每次提问的回答，按顺序取，用完后重复最后一个；true / false 相当于回车 / n */
 function captureIO(answer: boolean | string[] = true) {
@@ -49,7 +49,7 @@ describe("CLI kp apply", () => {
     expect(code).toBe(0);
     expect(prompts).toHaveLength(1);
     expect(out.join("\n")).toContain("先安装需要用到的：");
-    expect(out.join("\n")).toContain("已取消，本机没有做任何改动");
+    expect(out.join("\n")).toContain("已取消，本机没有改动");
     expect(sys.execCalls.some((c) => c.args[0] === "install")).toBe(false);
   });
 
@@ -191,7 +191,7 @@ describe("CLI kp apply", () => {
     const code = await runCli(["apply", "./team.kit.yaml"], sys, io);
     expect(code).toBe(0);
     expect(prompts).toHaveLength(0);
-    expect(out.join("\n")).toContain("✓ 本机已经和清单一致");
+    expect(out.join("\n")).toContain("✓ 本机和清单一致");
     // 不需要下载任何东西：不检查网络，也不执行任何安装
     expect(sys.httpCalls).toEqual([]);
     expect(sys.execCalls.some((c) => c.args[0] === "install" || c.args[0] === "use")).toBe(false);
@@ -655,9 +655,9 @@ describe("CLI kp apply：计划与提示", () => {
     const { out, io } = captureIO();
     expect(await runCli(["apply", "github:acme/team-env"], sys, io)).toBe(0);
     const text = out.join("\n");
-    expect(text).toContain("kitport 不会读取或保存你的密码和令牌");
+    expect(text).toContain("kitport 不读取密码和令牌");
     expect(text).toContain("✓ 已登录 GitHub");
-    expect(text).toContain("✓ 本机已经和清单一致");
+    expect(text).toContain("✓ 本机和清单一致");
     expect(text).not.toContain("新终端");
     expect(JSON.parse(await sys.readFile("C:\\Users\\alice\\.kitport\\state.json"))).toEqual({
       lastManifest: "github:acme/team-env",

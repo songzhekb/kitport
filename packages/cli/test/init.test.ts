@@ -50,11 +50,11 @@ describe("kp init", () => {
     const sys = simulatedMachine("new", 0);
     const first = await init(sys, ["", "", "n"]);
     expect(first.code).toBe(0);
-    expect(first.text).toContain("没有保存。选好的内容已经留在本机");
+    expect(first.text).toContain("没有保存。选好的内容留在本机");
     expect(wroteToGitHub(sys)).toBe(false);
 
     const second = await init(sys, ["", ""], "");
-    expect(second.text).toContain("上次选好的清单还没有保存到 GitHub：\n软件：1 项");
+    expect(second.text).toContain("上次的清单还没保存（软件 1 项）。");
     expect(second.code).toBe(0);
     expect(await savedKit(sys)).toContain("snipaste");
   });
@@ -65,7 +65,7 @@ describe("kp init", () => {
     const old = "schema_version: 1\n";
     await sys.exec("gh", ["api", "repos/alice/my-kit/contents/kit.yaml"], { stdin: JSON.stringify({ content: Buffer.from(old).toString("base64") }) });
     const kept = await init(sys, ["", ""]);
-    expect(kept.text).toContain("会整份换成这次选的");
+    expect(kept.text).toContain("会替换仓库里的旧清单");
     expect(await savedKit(sys)).toBe(old);
     expect((await init(sys, ["", "y"], "")).code).toBe(0);
     expect(await savedKit(sys)).toContain("snipaste");
@@ -129,8 +129,8 @@ describe("kp init", () => {
     const sys = simulatedMachine("new", 0, repos);
     const { code, text } = await init(sys, ["", "", "s", ""]);
     expect(code).toBe(0);
-    expect(text).toContain("将保存到 GitHub：alice/my-kit（私有仓库，已经有了）");
-    expect(text).toContain("如果是 alice，先在浏览器里换账号");
+    expect(text).toContain("将保存到 GitHub：alice/my-kit（私有仓库，已有）");
+    expect(text).toContain("浏览器里登录着 alice 时，用无痕窗口打开：\nhttps://github.com/login/device\n");
     expect(text).toContain("✓ 已换成 bob");
     expect(text).toContain("✓ 清单已保存：https://github.com/bob/my-kit");
     expect(repos.get("alice/my-kit")!.file).toBe("schema_version: 1\n");

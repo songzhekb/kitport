@@ -310,7 +310,7 @@ export async function saveKitFile(
 
   const { file, repo } = info;
   if (file?.text === text) return { ok: true, written: false, sha: file.sha };
-  const conflict = `${repo.fullName} 里的清单已经被改动过（可能来自另一台电脑），没有覆盖。请重新运行，读取最新内容后再保存`;
+  const conflict = `${repo.fullName} 里的清单已经被改动过（可能来自其他电脑），没有覆盖。请重新运行，读取最新内容后再保存`;
   if (file?.sha !== options.expectedSha) return fail("conflict", conflict);
 
   const body = {

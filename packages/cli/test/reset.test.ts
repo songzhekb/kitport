@@ -93,7 +93,7 @@ describe("kp reset", () => {
       expect(code).toBe(0);
       expect(removed).toEqual([]);
       expect(sys.userEnvWrites).toEqual([]);
-      expect(out).toContain("已取消，本机没有做任何改动");
+      expect(out).toContain("已取消，本机没有改动");
     }
   });
 
@@ -239,7 +239,7 @@ describe("kp reset 的勾选画面", () => {
       expect(code).toBe(0);
       expect(removed).toEqual([]);
       expect(sys.userEnvWrites).toEqual([]);
-      expect(out).toContain("已取消，本机没有做任何改动");
+      expect(out).toContain("已取消，本机没有改动");
     }
   });
 

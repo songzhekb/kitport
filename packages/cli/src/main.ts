@@ -112,9 +112,9 @@ import { startSpinner } from "./views.ts";
 const MANIFEST_GUIDE = "https://github.com/songzhekb/kitport/blob/main/docs/manifest.md";
 
 const HELP = `kitport ${VERSION}
-  kp init          把这台电脑的软件和版本记成清单，存到你的 GitHub 私有仓库
+  kp init          把本机的软件和开发环境存到你的 GitHub 私有仓库
     --dry-run      只看会记录什么，不保存
-  kp sync          在另一台电脑上找到这份清单并安装（先列出来，确认后才安装）
+  kp sync          在其他电脑上按清单安装（先列出，确认后才装）
   kp apply [清单]  安装清单里的内容（先列出来，确认后才安装）
     --dev-only     只装开发工具，不装软件
     --dry-run      只看会装什么，不安装
@@ -207,8 +207,8 @@ async function askUntilValid<T>(prompt: string, parse: (answer: string) => T | u
   return undefined;
 }
 
-const SCANNING = "正在扫描本机已安装的软件和运行环境…";
-const CANCELLED = "已取消，本机没有做任何改动。";
+const SCANNING = "正在扫描本机…";
+const CANCELLED = "已取消，本机没有改动。";
 
 /** fallback：直接回车时的回答 */
 async function confirm(prompt: string, io: CliIO, fallback = true): Promise<boolean> {
@@ -339,14 +339,14 @@ async function checkActualVersions(
   if (Object.keys(resolved.runtimes).length + Object.keys(resolved.tools).length === 0) return undefined;
   if (sys.platform === "windows") await sys.refreshPath();
   else if (!(sys.env("PATH") ?? "").split(":").includes(shimsDir)) return undefined;
-  return withBusy(io, "正在确认能不能使用…", () => checkMachine(resolved, sys, state));
+  return withBusy(io, "正在确认能否使用…", () => checkMachine(resolved, sys, state));
 }
 
 /** 装完后要用户留意的：没能确认的，以及实际用的不是清单版本的 */
 function reportNotice(report: CheckReport | undefined): string | undefined {
   if (!report) return undefined;
   const unconfirmed = unconfirmedNames(report);
-  const parts = [unconfirmed.length > 0 ? `⚠ 没能确认能不能使用：${unconfirmed.join("、")}` : undefined, formatShadowedVersions(report)];
+  const parts = [unconfirmed.length > 0 ? `⚠ 没能确认能否使用：${unconfirmed.join("、")}` : undefined, formatShadowedVersions(report)];
   return parts.filter((t) => t !== undefined).join("\n") || undefined;
 }
 
@@ -430,7 +430,7 @@ async function ensureGitHubLogin(
     io.err(`还没有登录 GitHub。${manual}`);
     return false;
   }
-  io.out("登录 GitHub：按下面的提示在浏览器里输入验证码。登录由 gh 完成，kitport 不会读取或保存你的密码和令牌。");
+  io.out("登录 GitHub：在浏览器里输入验证码。kitport 不读取密码和令牌。");
   await runGhLogin(sys, proxyUrl);
   if (await isGhLoggedIn(sys, proxyUrl)) {
     await addInstalled(sys, [{ kind: "login" }]);
@@ -465,12 +465,12 @@ async function switchAccount(current: string, proxyUrl: string | undefined, sys:
     const error = await switchGhAccount(sys, picked);
     if (error) io.err(`✗ 没有换成 ${picked}：${error}`);
   } else {
-    io.out(`浏览器里登录的是哪个账号，就会登录哪个。如果是 ${current}，先在浏览器里换账号，或用无痕窗口打开 https://github.com/login/device`);
+    io.out(`浏览器里登录着 ${current} 时，用无痕窗口打开：\nhttps://github.com/login/device`);
     await runGhLogin(sys, proxyUrl);
   }
   const now = await currentAccount(sys, { proxyUrl });
   if (!now.ok) io.err(`✗ ${now.message}`);
-  else if (now.login !== current) io.out(`✓ 已换成 ${now.login}，这台电脑上其他用 gh 的操作也会用这个账号`);
+  else if (now.login !== current) io.out(`✓ 已换成 ${now.login}（gh 也一起换）`);
   else if (!picked) io.out(`现在还是 ${current}，没有换。`);
 }
 
@@ -582,7 +582,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
     const report = await checkActualVersions(manifest, machine, deps.miseShimsDir, sys, io);
     const shadowed = report && formatShadowedVersions(report);
     if (shadowed) io.out(`✓ 清单里的内容都已经装好。\n${shadowed}`);
-    else if (!report || report.ok) io.out("✓ 本机已经和清单一致。");
+    else if (!report || report.ok) io.out("✓ 本机和清单一致。");
     else io.out("✓ 清单里的内容都已经装好。可以运行 kp check 确认实际用到的版本。");
     await offerAliasSettings(report, yes, sys, io);
     return 0;
@@ -821,8 +821,6 @@ async function handleCheck(args: string[], sys: Sys, io: CliIO): Promise<number>
   return report.ok ? 0 : 1;
 }
 
-const STORE_QUERY_NOTE = "从微软商店装的软件，会把名称发给微软，查询安装用的 ID。";
-
 /** 选软件和版本，返回清单文字；取消时返回 undefined */
 async function chooseKit(scan: AppScan, env: RuntimeScan, screen: Screen): Promise<string | undefined> {
   const apps = await pickApps(scan, env, screen);
@@ -861,7 +859,8 @@ async function chooseRepo(login: string, proxyUrl: string | undefined, sys: Sys,
 
 /** 确定存到哪个账号的哪个仓库，并让用户确认；按 s 可以换账号。没有确认时返回退出码 */
 async function chooseTarget(text: string, kit: Manifest, later: string, proxyUrl: string | undefined, sys: Sys, io: CliIO) {
-  for (;;) {
+  // 换账号后只写新的仓库，不再重复清单内容
+  for (let first = true; ; first = false) {
     const account = await currentAccount(sys, { proxyUrl });
     if (!account.ok) {
       io.err(`✗ ${account.message}\n${later}`);
@@ -875,10 +874,10 @@ async function chooseTarget(text: string, kit: Manifest, later: string, proxyUrl
     const replaces = target.file !== undefined && target.file.text !== text;
     io.out(
       [
-        `将保存到 GitHub：${target.fullName}（私有仓库，${target.exists ? "已经有了" : "新建"}）`,
-        ...describeKit(kit),
-        "登录信息由 gh 保管，kitport 不另存。gh 的权限能访问你所有的私有仓库，kitport 只操作这一个。",
-        ...(replaces ? ["⚠ 仓库里已有一份清单，会整份换成这次选的。旧的可以在 GitHub 的历史记录里找回。"] : []),
+        `将保存到 GitHub：${target.fullName}（私有仓库，${target.exists ? "已有" : "新建"}）`,
+        ...(first ? describeKit(kit) : []),
+        ...(first ? ["gh 能访问你所有的私有仓库，kitport 只用这一个。"] : []),
+        ...(replaces ? ["⚠ 会替换仓库里的旧清单，可在 GitHub 历史记录里找回。"] : []),
       ].join("\n"),
     );
     const answer = await confirmOrSwitch(replaces ? "替换？[y/N，s 换账号] " : "保存？[Y/n，s 换账号] ", io, !replaces);
@@ -911,17 +910,11 @@ async function handleInit(args: string[], sys: Sys, io: CliIO): Promise<number> 
   let text = await readInitDraft(sys);
   let kit = text === undefined ? undefined : parseManifest(text, "清单").manifest;
   if (kit) {
-    io.out(["上次选好的清单还没有保存到 GitHub：", ...describeKit(kit)].join("\n"));
-    if (!(await confirm("接着保存？选 n 重新选择 [Y/n] ", io))) kit = undefined;
+    io.out(`上次的清单还没保存（软件 ${Object.keys(kit.packages).length} 项）。`);
+    if (!(await confirm("接着保存？[Y/n，n 重新选择] ", io))) kit = undefined;
   }
   if (!kit) {
-    io.out(
-      [
-        "把这台电脑的软件和版本记成一份清单，存到你自己的 GitHub 私有仓库，在其他电脑上一条命令就能装好。",
-        "不会读取你的密码、密钥和软件设置。",
-        ...(sys.platform === "windows" ? [STORE_QUERY_NOTE] : []),
-      ].join("\n"),
-    );
+    io.out("把本机软件和开发环境保存到你的 GitHub 私有仓库，不读取密码和密钥等信息。");
     if (!(await confirm("开始？[Y/n] ", io))) {
       io.out(CANCELLED);
       return 0;
@@ -947,7 +940,7 @@ async function handleInit(args: string[], sys: Sys, io: CliIO): Promise<number> 
     await saveInitDraft(sys, text);
   }
 
-  const later = "选好的内容已经留在本机，重新运行 kp init 可以接着保存。";
+  const later = "选好的内容留在本机，运行 kp init 接着保存。";
   const exitCode = await setUpGitHubAccess("kp init", "保存清单要登录 GitHub", false, memo, sys, io);
   if (exitCode !== undefined) {
     io.out(later);
@@ -967,7 +960,7 @@ async function handleInit(args: string[], sys: Sys, io: CliIO): Promise<number> 
   }
   await saveInitDraft(sys, undefined);
   await saveLastManifest(sys, `github:${target.fullName}`);
-  io.out(`✓ 清单已保存：https://github.com/${target.fullName}\n在另一台电脑上装好 kitport，运行 kp sync`);
+  io.out(`✓ 清单已保存：https://github.com/${target.fullName}\n在其他电脑上装好 kitport，运行 kp sync`);
   return 0;
 }
 
@@ -1037,7 +1030,7 @@ async function handleSync(args: string[], sys: Sys, io: CliIO): Promise<number> 
       io.err(
         [
           `账号 ${account.login} 下没有找到 kitport 清单${account.accessUnknown ? "，也可能是当前登录没有权限读取它" : ""}。`,
-          canSwitch ? "这是第一台电脑时，运行 kp init。" : "清单在别的账号下时，先运行 gh auth login 换成那个账号；这是第一台电脑时，运行 kp init。",
+          canSwitch ? "第一次使用：运行 kp init。" : "清单在别的账号下：运行 gh auth login 换账号。第一次使用：运行 kp init。",
         ].join("\n"),
       );
       if (!canSwitch || !(await confirm("清单在别的账号下？换账号 [y/N] ", io, false))) return 1;
@@ -1060,9 +1053,7 @@ async function handleInitPreview(args: string[], sys: Sys, io: CliIO): Promise<n
     io.err(`未知参数：${unknown.join(" ")}\n用法：kp init --dry-run [--all]`);
     return 1;
   }
-  io.out(
-    ["预览，不会保存，也不会改动本机。", ...(sys.platform === "windows" ? [STORE_QUERY_NOTE] : [])].join("\n"),
-  );
+  io.out("预览，不保存，也不改动本机。");
   const [scan, env] = await withBusy(io, SCANNING, () => Promise.all([scanApps(sys), scanRuntimes(sys)]));
   if (io.screen && !args.includes("--all") && io.isInteractive?.() !== false) {
     const text = await chooseKit(scan, env, io.screen);
