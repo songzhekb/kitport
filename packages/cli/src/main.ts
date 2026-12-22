@@ -12,6 +12,7 @@ import {
   detectProxy,
   executeDepsPlan,
   executeInstallPlan,
+  describeResetPick,
   executeReset,
   formatCheckReport,
   formatDepsProblems,
@@ -34,6 +35,7 @@ import {
   parseReviewAnswer,
   planDeps,
   planReset,
+  resetChoices,
   proxyEnvFor,
   readInstalled,
   readLastManifest,
@@ -53,6 +55,7 @@ import {
   readUpdateCheck,
   saveUpdateCheck,
   type InstallStepResult,
+  type ResetChoice,
   type ResetItem,
   type CheckReport,
   type GitHubCheckResult,
@@ -66,31 +69,15 @@ import {
 const MANIFEST_GUIDE = "https://github.com/songzhekb/kitport/blob/main/docs/manifest.md";
 
 const HELP = `kitport ${VERSION}
-
-用法：
-  kp apply [地址]                       列出要安装的内容，确认后安装
-           --dry-run                    只预览，不安装
-           --dev-only                   只装开发工具（运行环境和命令行工具），不装软件
-           --yes                        不提问，全部安装
-  kp check [地址]                       检查本机是否与清单一致
-  kp update                             升级 kp 程序本身（不影响清单和已装的软件）
-
-  [地址] 可以是：
-    本地文件         team.kit.yaml
-    GitHub 仓库      owner/repo（读仓库根目录的 kit.yaml）
-    仓库里的其他文件 github:owner/repo/路径
-    不写             使用上次的地址
-  还没有清单？参考示例写一份：${MANIFEST_GUIDE}
-
-测试用：
-  kp reset                              删除 kitport 装过的内容，方便从头再测一遍
-
-开发中（还不能用）：
-  kp init     在这台电脑上建立你的清单（第一次使用）
-  kp sync     按清单安装，或在多台电脑之间保持一致`;
-
-const NOT_YET = (cmd: string) =>
-  `kp ${cmd} 还在开发中，暂时不能用。\n现在可以用 kp apply [地址] 按清单安装，kp check [地址] 检查本机是否与清单一致。`;
+  kp apply [清单]  安装清单里的内容（先列出来，确认后才安装）
+    --dev-only     只装开发工具，不装软件
+    --dry-run      只看会装什么，不安装
+    --yes          不提问，直接安装
+  kp check [清单]  检查本机和清单是否一致
+  kp update        升级 kp 本身
+  kp reset         删除 kitport 装过的内容（测试用）
+清单可以写 owner/repo（读里面的 kit.yaml）、github:owner/repo/路径 或本地文件；不写时用上次的。
+清单怎么写：${MANIFEST_GUIDE}`;
 
 export interface CliIO {
   out: (text: string) => void;
@@ -122,7 +109,7 @@ const defaultIO: CliIO = {
 };
 
 /** 没写地址时用上次的清单；都没有时说明怎么写 */
-async function resolveTarget(target: string | undefined, usage: string, sys: Sys, io: CliIO): Promise<string | undefined> {
+async function resolveTarget(target: string | undefined, command: "apply" | "check", sys: Sys, io: CliIO): Promise<string | undefined> {
   if (target) {
     // owner/repo 或 GitHub 网址：本机没有同名文件时，当作 GitHub 仓库
     if (isGitHubRef(target) || (await sys.exists(resolve(target)))) return target;
@@ -130,7 +117,7 @@ async function resolveTarget(target: string | undefined, usage: string, sys: Sys
   }
   const last = await readLastManifest(sys);
   if (last) return last;
-  io.err(`请指定清单路径或 GitHub 地址。\n用法：${usage}\n还没有清单？参考示例写一份：${MANIFEST_GUIDE}`);
+  io.err(`请写上清单，例如 kp ${command} owner/repo 或 kp ${command} kit.yaml\n还没有清单？参考示例写一份：${MANIFEST_GUIDE}`);
   return undefined;
 }
 
@@ -147,7 +134,7 @@ function quoteArg(arg: string): string {
 /** 能不能向用户提问；不能时说明要加 --yes（不静默取消后返回 0，调用方会以为已经准备好了） */
 function canAsk(command: string, io: CliIO): boolean {
   if (!io.isInteractive || io.isInteractive()) return true;
-  io.err(`当前不是交互终端，无法确认上面的改动。确认无误后请加 --yes 重新运行：\n  ${command} --yes`);
+  io.err(`当前不是交互终端，无法确认上面的改动。确认无误后请加 --yes 重新运行：\n${command} --yes`);
   return false;
 }
 
@@ -268,14 +255,14 @@ function reportNotice(report: CheckReport | undefined): string | undefined {
   if (!report) return undefined;
   const unconfirmed = unconfirmedNames(report);
   const parts = [unconfirmed.length > 0 ? `⚠ 没能确认能不能使用：${unconfirmed.join("、")}` : undefined, formatShadowedVersions(report)];
-  return parts.filter((t) => t !== undefined).join("\n\n") || undefined;
+  return parts.filter((t) => t !== undefined).join("\n") || undefined;
 }
 
 /** 自动处理不了时（目录写在系统 PATH 里），帮用户打开设置页面，不用自己找 */
 async function offerAliasSettings(report: CheckReport | undefined, yes: boolean, sys: Sys, io: CliIO): Promise<void> {
   const names = report ? blockedNames(report) : [];
   if (names.length === 0 || yes || sys.platform !== "windows" || (io.isInteractive && !io.isInteractive())) return;
-  if (!(await confirm(`\n还差一步，${names.join("、")} 才能使用。现在打开设置页面？[Y/n] `, io))) return;
+  if (!(await confirm(`还差一步，${names.join("、")} 才能使用。现在打开设置页面？[Y/n] `, io))) return;
   const res = await sys.exec("cmd", ["/d", "/c", "start", "", "ms-settings:advanced-apps"], { timeoutMs: 10000 });
   io.out(res.exitCode === 0 ? "请在打开的页面里点「应用执行别名」，按上面的说明关闭，再打开新终端。" : "没能打开设置页面，请按上面的说明手动打开。");
 }
@@ -294,17 +281,13 @@ async function setUpGitHubAccess(ref: string, yes: boolean, memo: NetCheckMemo, 
     }
     io.out(
       [
-        "没有登录 GitHub，读取不到这份清单：地址可能写错了，或者是私有仓库。",
-        "",
-        "要登录 GitHub，需要先安装：",
-        ...plan.actions.flatMap((a) => [`   ·  ${a.label}`, `      ${a.detail}`]),
-        "",
-        "登录后会先列出清单里的全部内容，由你确认后再安装。",
+        "读取不到这份清单：地址可能写错了，或者是私有仓库。",
+        `私有仓库要先登录 GitHub，需要安装：${plan.actions.map((a) => `${a.label}（${a.detail}）`).join("、")}`,
       ].join("\n"),
     );
     if (!yes) {
       if (!canAsk(`kp apply ${ref}`, io)) return 1;
-      if (!(await confirm("\n安装 gh 并登录？[Y/n] ", io))) {
+      if (!(await confirm("安装 gh 并登录？[Y/n] ", io))) {
         io.out(CANCELLED);
         return 0;
       }
@@ -337,36 +320,27 @@ async function ensureGitHubLogin(
     io.out(
       [
         "",
-        "还差一步才能读取 GitHub 上的清单：",
-        "  1. 打开一个新终端（刚装的 gh 在新终端里才能用）",
-        "  2. 运行 gh auth login 登录 GitHub",
-        `  3. 重新运行 kp apply ${ref}`,
+        "请打开新终端（刚装的 gh 在新终端里才能用），然后运行：",
+        "gh auth login",
+        `kp apply ${ref}`,
       ].join("\n"),
     );
     return false;
   }
   if (await isGhLoggedIn(sys, proxyUrl)) return true;
 
-  const manual = `请先运行 gh auth login 登录 GitHub，再重新运行 kp apply ${ref}`;
+  const manual = `请先运行 gh auth login，再重新运行 kp apply ${ref}`;
   if (io.isInteractive && !io.isInteractive()) {
     io.err(`还没有登录 GitHub，无法读取清单。${manual}`);
     return false;
   }
-  io.out(
-    [
-      "",
-      "需要登录 GitHub 才能读取清单。",
-      "  登录由 GitHub 官方工具 gh 完成，kitport 不会读取或保存你的密码和令牌。",
-      "  接下来会显示一个验证码：按提示打开浏览器，输入验证码并确认授权。",
-      "",
-    ].join("\n"),
-  );
+  io.out("登录 GitHub：按下面的提示在浏览器里输入验证码。登录由 gh 完成，kitport 不会读取或保存你的密码和令牌。");
   await sys.execInteractive("gh", ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"], {
     env: proxyEnvFor(proxyUrl),
   });
   if (await isGhLoggedIn(sys, proxyUrl)) {
     await addInstalled(sys, [{ kind: "login" }]);
-    io.out("✓ 已登录 GitHub\n");
+    io.out("✓ 已登录 GitHub");
     return true;
   }
   io.err(`GitHub 登录没有完成。${manual}`);
@@ -400,7 +374,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
     }
   }
 
-  const target = await resolveTarget(input, "kp apply [地址] [--dry-run] [--dev-only] [--yes]", sys, io);
+  const target = await resolveTarget(input, "apply", sys, io);
   if (!target) return 1;
 
   const ref = quoteArg(target);
@@ -433,7 +407,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
 
   if (dryRun) {
     io.out(formatReview(plan, depsPlan, { dryRun: true }));
-    if (depsPlan.blocker) io.out(`\n⚠ ${depsPlan.blocker}`);
+    if (depsPlan.blocker) io.out(`⚠ ${depsPlan.blocker}`);
     return 0;
   }
   if (depsPlan.blocker) {
@@ -445,9 +419,9 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
   if (depsPlan.actions.length === 0 && listInstallSteps(plan).length === 0) {
     const report = await checkActualVersions(manifest, machine, deps.miseShimsDir, sys, io);
     const shadowed = report && formatShadowedVersions(report);
-    if (shadowed) io.out(`\n✓ 清单里的内容都已经装好。\n\n${shadowed}`);
-    else if (!report || report.ok) io.out("\n✓ 本机已经和清单一致。");
-    else io.out("\n✓ 清单里的内容都已经装好。可以运行 kp check 确认实际用到的版本。");
+    if (shadowed) io.out(`✓ 清单里的内容都已经装好。\n${shadowed}`);
+    else if (!report || report.ok) io.out("✓ 本机已经和清单一致。");
+    else io.out("✓ 清单里的内容都已经装好。可以运行 kp check 确认实际用到的版本。");
     await offerAliasSettings(report, yes, sys, io);
     return 0;
   }
@@ -456,7 +430,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
     if (!canAsk(retryCommand, io)) return 1;
     const steps = listInstallSteps(plan);
     if (steps.length === 0) {
-      if (!(await confirm("\n继续？[Y/n] ", io))) {
+      if (!(await confirm("继续？[Y/n] ", io))) {
         io.out(CANCELLED);
         return 0;
       }
@@ -476,7 +450,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
       if (answer.kind === "skip") {
         manifest = withoutSteps(manifest, answer.steps);
         ({ plan, depsPlan } = makePlans(manifest));
-        io.out(`\n跳过：${answer.steps.map((s) => s.name).join("、")}\n将安装：${reviewNames(plan, depsPlan).join("、")}`);
+        io.out(`跳过：${answer.steps.map((s) => s.name).join("、")}\n将安装：${reviewNames(plan, depsPlan).join("、")}`);
       }
     }
   }
@@ -489,7 +463,6 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
     return 1;
   }
 
-  io.out("");
   const progress = new InstallProgress(total, { line: io.err, status: io.status });
   let depsOk = true;
   let miseUnavailable: string | undefined;
@@ -515,8 +488,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
 
   const finish = async (results: InstallStepResult[], report: CheckReport | undefined) => {
     io.out(
-      "\n" +
-        formatInstallSummary(
+      formatInstallSummary(
           { results },
           {
             usable: report && usableVersions(report),
@@ -547,7 +519,31 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
   return depsOk && installResult.ok ? 0 : 1;
 }
 
-/** 清空测试环境：默认只删有记录的「kitport 装的」，其他的要用户按编号指定，删除前必须输入 yes */
+/** yes 删除 kitport 装的全部；输入编号就只删选中的，还要再输入 yes。取消或看不懂时返回 undefined */
+async function askWhatToReset(recorded: ResetItem[], choices: ResetChoice[], io: CliIO): Promise<ResetItem[] | undefined> {
+  let picked: ResetItem[] | undefined;
+  for (let misses = 0; misses < 3; ) {
+    const target = picked ?? recorded;
+    const question = picked
+      ? `${describeResetPick(picked)}\nyes 确认，编号重选，回车取消：`
+      : recorded.length > 0
+        ? "yes 删除 kitport 装的，编号只删选中的（如 1 3-5），回车取消："
+        : "输入编号选择要删除的（如 1 3-5），回车取消：";
+    const answer = await (io.ask ?? defaultAsk)(question);
+    const text = answer.trim().toLowerCase();
+    if (text === "" || text === "n" || text === "no") return undefined;
+    if (text === "yes" && target.length > 0) return target;
+    const numbers = parseNumbers(text, choices.length);
+    if (numbers) picked = numbers.flatMap((n) => choices[n - 1]!.items);
+    else {
+      misses++;
+      io.err(text === "y" ? "删除后不能撤销，请输入完整的 yes。" : `没看懂「${answer.trim()}」。`);
+    }
+  }
+  return undefined;
+}
+
+/** 清空测试环境：删有记录的「kitport 装的」全部，或只删按编号选中的；删除前必须输入 yes */
 async function handleReset(args: string[], sys: Sys, io: CliIO): Promise<number> {
   const yes = args.includes("--yes") || args.includes("-y");
   const unknown = args.filter((a) => a !== "--yes" && a !== "-y");
@@ -573,54 +569,33 @@ async function handleReset(args: string[], sys: Sys, io: CliIO): Promise<number>
     io.out("没有需要删除的内容，已经是干净的环境。");
     return 0;
   }
-  io.out(formatResetPlan(items));
-
+  const choices = resetChoices(items);
   const recorded = items.filter((i) => i.recorded);
-  let picked: ResetItem[] = recorded;
-  if (yes) {
-    if (recorded.length === 0) {
-      io.err("没有记录是 kitport 装的内容，--yes 不会删除其他内容。请不加 --yes 运行，按编号选择。");
-      return 1;
-    }
-  } else {
+  if (yes && recorded.length === 0) {
+    io.err("没有记录是 kitport 装的内容，--yes 不会删除其他内容。请不加 --yes 运行，按编号选择。");
+    return 1;
+  }
+  io.out(formatResetPlan(choices));
+  let picked: ResetItem[] | undefined = recorded;
+  if (!yes) {
     if (recorded.length === 0 && io.isInteractive && !io.isInteractive()) {
       io.err("没有记录是 kitport 装的内容。要删除其他内容，请在终端里运行 kp reset，按编号选择。");
       return 1;
     }
     if (!canAsk("kp reset", io)) return 1;
-    const prompt = [
-      "",
-      ...(recorded.length > 0 ? [`  a     删除 kitport 装的（1～${recorded.length}）`] : []),
-      "  编号  只删除这些项（如 1 3 或 2-4）",
-      "  回车  取消",
-      "请选择：",
-    ].join("\n");
-    const chosen = await askUntilValid(
-      prompt,
-      (text) => {
-        const t = text.trim().toLowerCase();
-        if (t === "" || t === "n") return [];
-        if (t === "a" && recorded.length > 0) return recorded;
-        return parseNumbers(t, items.length)?.map((n) => items[n - 1]!);
-      },
-      io,
-    );
-    if (!chosen || chosen.length === 0) {
-      io.out(CANCELLED);
-      return 0;
-    }
-    picked = chosen;
-    const answer = await (io.ask ?? defaultAsk)(`\n将删除 ${picked.length} 项：${picked.map((i) => i.label).join("、")}\n删除后不能撤销，确认请输入 yes：`);
-    if (answer.trim().toLowerCase() !== "yes") {
+    picked = await askWhatToReset(recorded, choices, io);
+    if (!picked) {
       io.out(CANCELLED);
       return 0;
     }
   }
 
-  const results = await executeReset(picked, sys, machine, { onProgress: io.err });
+  const results = await executeReset(picked, sys, machine, { onProgress: io.status ?? io.err });
+  io.status?.(undefined);
   await removeInstalled(sys, results.filter((r) => !r.error).map((r) => r.item.record));
-  await saveLastManifest(sys, undefined);
-  io.out("\n" + formatResetResult(results));
+  // 只删其中几个时还会接着用这份清单
+  if (recorded.length > 0 && recorded.every((r) => picked.includes(r))) await saveLastManifest(sys, undefined);
+  io.out(formatResetResult(results, last ? `kp apply ${quoteArg(last)}` : "kp apply <地址>"));
   return results.every((r) => !r.error) ? 0 : 1;
 }
 
@@ -642,7 +617,7 @@ async function handleCheck(args: string[], sys: Sys, io: CliIO): Promise<number>
     }
   }
 
-  const target = await resolveTarget(input, "kp check [地址]", sys, io);
+  const target = await resolveTarget(input, "check", sys, io);
   if (!target) return 1;
 
   const { resolved } = await loadManifestForCli(target, `kp check ${quoteArg(target)}`, sys, io);
@@ -650,7 +625,7 @@ async function handleCheck(args: string[], sys: Sys, io: CliIO): Promise<number>
   await rememberTarget(target, sys);
 
   const report = await withBusy(io, "正在检查本机环境…", () => checkMachine(resolved, sys));
-  io.out(formatCheckReport(report, { manifestRef: quoteArg(target) }));
+  io.out(formatCheckReport(report));
   return report.ok ? 0 : 1;
 }
 
@@ -706,7 +681,7 @@ export async function runCli(
     // 命令结束后再保存：命令自己也会写同一个文件，同时写会互相覆盖
     const update = await updateCheck;
     if (update?.checked) await saveUpdateCheck(sys, update.checked);
-    if (update?.newer) io.err(`\nkp 有新版本 ${update.newer}（当前 ${VERSION}），运行 kp update 升级`);
+    if (update?.newer) io.err(`kp 有新版本 ${update.newer}（当前 ${VERSION}），运行 kp update 升级`);
     return code;
   } catch (e) {
     // 没预料到的错误（如读不了注册表、磁盘写不进）：显示一行原因，不把程序堆栈丢给用户
@@ -739,7 +714,7 @@ async function dispatch(argv: string[], sys: Sys, io: CliIO): Promise<number> {
       return handleSelfUpdate(rest, sys, io);
     case "init":
     case "sync":
-      io.err(NOT_YET(cmd));
+      io.err(`kp ${cmd} 还在开发中。现在可以用 kp apply 安装，用 kp check 检查。`);
       return 1;
     default:
       io.err(`未知命令：${cmd}\n运行 kp help 查看用法。`);

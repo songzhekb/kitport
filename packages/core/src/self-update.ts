@@ -162,7 +162,7 @@ export function formatSelfUpdateResult(result: SelfUpdateResult, platform: Platf
       return [
         `这个 kp 不是用安装脚本装的（${result.scriptPath}），不能自动升级。`,
         "用安装命令安装后，就可以用 kp update 升级：",
-        `  ${INSTALL_COMMAND[platform]}`,
+        `${INSTALL_COMMAND[platform]}`,
       ].join("\n");
     case "up-to-date":
       return `✓ 已经是最新版本 ${result.version}`;
@@ -170,7 +170,7 @@ export function formatSelfUpdateResult(result: SelfUpdateResult, platform: Platf
       return [
         `有新版本 ${result.to}（当前 ${result.from}），它需要新的运行时 Bun ${result.bun}。`,
         "运行时不能在 kp 运行中替换，请重新运行安装命令完成升级（已有的设置不受影响）：",
-        `  ${INSTALL_COMMAND[platform]}`,
+        `${INSTALL_COMMAND[platform]}`,
       ].join("\n");
     case "updated":
       return `✓ 已升级：${result.from} → ${result.to}`;

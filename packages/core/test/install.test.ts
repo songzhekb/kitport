@@ -164,11 +164,9 @@ test("formatInstallSummary：有失败时先说哪些没装好，仍写明能用
   expect(formatInstallSummary({ results: [step("a"), step("b", "网络错误")] }, { usable: ["a 1.0.0"] })).toBe(
     [
       "✗ 1 项没装好，其余 1 项成功",
-      "  b：网络错误",
-      "  处理好后重新运行 kp apply，已经装好的会自动跳过。",
-      "",
+      "· b：网络错误",
+      "处理好后重新运行 kp apply，已经装好的会自动跳过。",
       "✓ 可以使用：a 1.0.0",
-      "",
       "打开新终端就能用，再运行 kp check 确认。",
     ].join("\n"),
   );

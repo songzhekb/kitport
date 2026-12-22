@@ -265,15 +265,12 @@ describe("scanMachine + planApply + formatReview", () => {
     expect(formatReview(plan, NO_DEPS, { dryRun: true })).toBe(
       [
         `预览，不会改动本机。清单：${plan.sources.map((x) => x.split(/[\\/]/).at(-1)).join(" → ")}`,
-        "",
         "开发工具：",
-        "   1  node 22.11.0（本机已有 20.10.0，会保留）（来自 team.kit.yaml）",
-        "   2  java zulu-17、zulu-21（默认用 zulu-17）（本机已有 zulu-21.0.13.1，会保留）（来自 team.kit.yaml）",
-        "   3  npm:@salesforce/cli 2（来自 team.kit.yaml）",
-        "",
+        "1. node 22.11.0（本机已有 20.10.0，会保留）（来自 team.kit.yaml）",
+        "2. java zulu-17、zulu-21（默认用 zulu-17）（本机已有 zulu-21.0.13.1，会保留）（来自 team.kit.yaml）",
+        "3. npm:@salesforce/cli 2（来自 team.kit.yaml）",
         "软件（较慢；可能会弹出管理员授权窗口，请选「是」）：",
-        "   4  zed（ZedIndustries.Zed）（来自 my.kit.yaml）",
-        "",
+        "4. zed（ZedIndustries.Zed）（来自 my.kit.yaml）",
         "不适用于 Windows，跳过：raycast",
       ].join("\n"),
     );
@@ -293,7 +290,7 @@ describe("scanMachine + planApply + formatReview", () => {
     };
     const manifest = { sources: ["a.yaml"], packages: { jq: { winget: "jqlang.jq", from: "a.yaml" } }, runtimes: {}, tools: {} };
     const text = formatReview(planApply(manifest, state), NO_DEPS);
-    expect(text).toContain("   1  jq（jqlang.jq）");
+    expect(text).toContain("1. jq（jqlang.jq）");
     expect(text).toContain("可能会弹出管理员授权窗口");
     const installed = planApply(manifest, { ...state, wingetIds: new Set(["jqlang.jq"]) });
     expect(formatReview(installed, NO_DEPS)).toBe("清单：a.yaml");

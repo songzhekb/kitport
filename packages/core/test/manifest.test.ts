@@ -76,7 +76,7 @@ describe("formatError", () => {
         path: "packages.zed.wingt",
         message: "不认识的字段「wingt」（是不是「winget」？）",
       }),
-    ).toBe("team.kit.yaml:5:10  packages.zed.wingt：不认识的字段「wingt」（是不是「winget」？）");
+    ).toBe("team.kit.yaml:5:10 packages.zed.wingt：不认识的字段「wingt」（是不是「winget」？）");
   });
 
   test("无字段路径时省略冒号", () => {
@@ -88,7 +88,7 @@ describe("formatError", () => {
         path: "",
         message: "字段重复出现",
       }),
-    ).toBe("input.yaml:4:1  字段重复出现");
+    ).toBe("input.yaml:4:1 字段重复出现");
   });
 
   test("无法定位行号时只显示来源名", () => {
@@ -100,7 +100,7 @@ describe("formatError", () => {
         path: "",
         message: "读取「input.yaml」失败：文件不存在",
       }),
-    ).toBe("input.yaml  读取「input.yaml」失败：文件不存在");
+    ).toBe("input.yaml 读取「input.yaml」失败：文件不存在");
   });
 });
 

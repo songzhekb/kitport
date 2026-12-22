@@ -244,10 +244,9 @@ describe("formatGitHubCheckResult", () => {
       "kp init",
     );
 
-    expect(text).toContain("✗ 无法访问 GitHub（api.github.com：5 秒内无响应）");
-    expect(text).toContain("本机没有做任何改动。");
+    expect(text).toContain("✗ 无法访问 GitHub：api.github.com 5 秒内无响应");
     expect(text).toContain("HTTPS_PROXY");
-    expect(text).toContain("重新运行  kp init");
+    expect(text).toContain("重新运行 kp init");
   });
 
   test("多地址失败且含 TLS 证书错误与 PAC 提示", () => {
@@ -275,7 +274,7 @@ describe("formatGitHubCheckResult", () => {
       ],
     });
 
-    expect(text).toContain("以下 2 个地址不通");
+    expect(text).toContain("；api.github.com 5 秒内无响应");
     expect(text).toContain("TLS 证书不受信任");
     expect(text).toContain("PAC：http://proxy.corp.local/proxy.pac");
     expect(text).toContain("NODE_EXTRA_CA_CERTS");
@@ -305,6 +304,12 @@ describe("formatGitHubCheckResult", () => {
     }
   });
 
+  test("几个地址是同一个原因时只写一次", () => {
+    const down = (host: string) => ({ host, url: `https://${host}`, ok: false, durationMs: 1, error: "refused", errorKind: "network" as const });
+    const text = formatGitHubCheckResult({ ok: false, proxy: { source: "none" }, timeoutMs: 5000, endpoints: [down("github.com"), down("api.github.com")] });
+    expect(text).toBe("✗ 无法访问 GitHub：无法连接（refused）\n使用代理时，请设置 HTTPS_PROXY。");
+  });
+
   test("HTTPS_PROXY 是 socks 时提示改成 HTTP 代理", () => {
     const text = formatGitHubCheckResult({
       ok: false,
@@ -315,11 +320,11 @@ describe("formatGitHubCheckResult", () => {
         { host: "api.github.com", url: "https://api.github.com", ok: false, durationMs: 1, error: "UnsupportedProxyProtocol fetching \"https://api.github.com/\"", errorKind: "network" },
       ],
     });
-    expect(text.split("\n")[0]).toBe("✗ 无法访问 GitHub（kitport 暂不支持环境变量 HTTPS_PROXY 中的 socks 代理）");
-    expect(text).toContain("环境变量 HTTPS_PROXY 设置的是 socks 代理（socks5://127.0.0.1:1080），kitport 暂不支持");
+    expect(text.split("\n")[0]).toBe("✗ 无法访问 GitHub：kitport 不支持 HTTPS_PROXY 里的 socks 代理（socks5://127.0.0.1:1080）");
+    expect(text).toContain("请改成 HTTP 代理地址");
     expect(text).not.toContain("UnsupportedProxyProtocol");
     expect(text).not.toContain("api.github.com");
-    expect(text).not.toContain("如使用代理，请设置 HTTPS_PROXY");
+    expect(text).not.toContain("使用代理时，请设置 HTTPS_PROXY");
   });
 
   test("HTTPS_PROXY 是 socks 但回退到了可用 HTTP 代理且该代理连不上时，按真实失败汇报", () => {
@@ -335,9 +340,9 @@ describe("formatGitHubCheckResult", () => {
         { host: "github.com", url: "https://github.com", ok: false, durationMs: 5000, error: "timed out", errorKind: "timeout" },
       ],
     });
-    expect(text).toContain("✗ 无法访问 GitHub（github.com：5 秒内无响应）");
+    expect(text).toContain("✗ 无法访问 GitHub：5 秒内无响应");
     expect(text).toContain("当前使用的代理：http://127.0.0.1:7890（来自 Windows 系统代理）");
-    expect(text).not.toContain("暂不支持环境变量 HTTPS_PROXY");
+    expect(text).not.toContain("kitport 不支持");
   });
 
   test("系统代理是 socks 且直连成功时提示已按直连检查", () => {
@@ -348,7 +353,7 @@ describe("formatGitHubCheckResult", () => {
       timeoutMs: 5000,
     });
     expect(text).toBe(
-      "✓ GitHub 连接正常\n  提示：检测到 socks 代理（socks5://127.0.0.1:1080，来自 Windows 系统代理），kitport 暂不支持，已按直连检查。",
+      "✓ GitHub 连接正常\n提示：检测到 socks 代理（socks5://127.0.0.1:1080，来自 Windows 系统代理），kitport 暂不支持，已按直连检查。",
     );
   });
 });

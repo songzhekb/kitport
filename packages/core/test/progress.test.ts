@@ -41,7 +41,7 @@ test("InstallProgress：在终端里每项只留一行结果，百分比在同�
   const q = new InstallProgress(2, { line: (t) => plain.push(t) });
   q.begin("mise");
   q.end();
-  expect(plain).toEqual(["[1/2] 正在安装 mise…", "[1/2] mise ✓  （总进度 50%）"]);
+  expect(plain).toEqual(["[1/2] 正在安装 mise…", "[1/2] mise ✓（总进度 50%）"]);
 });
 
 test("伪终端输出：去掉控制码和进度条后仍能取到失败原因", () => {

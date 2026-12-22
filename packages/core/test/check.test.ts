@@ -101,7 +101,7 @@ describe("checkMachine + formatCheckReport", () => {
 
     const text = formatCheckReport(report);
     expect(text).toBe(
-      "环境检查（清单：team.kit.yaml）\n\n✓ 4 项正常：git、node、rust（未检查实际版本）、pnpm",
+      "清单：team.kit.yaml\n✓ 和清单一致（4 项）",
     );
   });
 
@@ -147,8 +147,7 @@ describe("checkMachine + formatCheckReport", () => {
     const text = formatCheckReport(report);
     expect(text).toBe(
       [
-        "环境检查（清单：team.kit.yaml）",
-        "",
+        "清单：team.kit.yaml",
         "⚠ node 正在用 nvm 的 24.22.1；清单的 22.11.0 已装好，但没有生效",
       ].join("\n"),
     );
@@ -201,12 +200,11 @@ describe("checkMachine + formatCheckReport", () => {
     expect(report.ok).toBe(false);
     const text = formatCheckReport(report);
     expect(text).toContain("✗ 3 项和清单不一致");
-    expect(text).toContain("  java   缺少 zulu-17（zulu-21 正常）");
-    expect(text).toContain("  go     未安装（要求 1.23）");
-    expect(text).toContain("  sf     未安装（要求 2）");
+    expect(text).toContain("· java：缺少 zulu-17");
+    expect(text).toContain("· go：未安装（要求 1.23）");
+    expect(text).toContain("· sf：未安装（要求 2）");
     // 三项合成一步
-    expect(text).toContain("  1. 运行 kp apply <清单> 补装 java zulu-17、go 1.23、sf 2。");
-    expect(text).not.toContain("  2. ");
+    expect(text).toEndWith("怎么修：运行 kp apply");
   });
 
   test("版本一致但不是 mise 管理的：显示 ⚠，不影响 ok", async () => {
@@ -231,14 +229,8 @@ describe("checkMachine + formatCheckReport", () => {
     const text = formatCheckReport(report);
     expect(text).toBe(
       [
-        "环境检查（清单：t.yaml）",
-        "",
-        "⚠ 1 项版本正确，但不是 kitport 装的",
-        "",
-        "  python   3.12.10（电脑上原来装的）",
-        "",
-        "  现在可以正常使用。但团队以后升级版本时，它不会跟着更新。",
-        "  想交给 kitport 管理：卸载单独安装的那一份，再运行 kp apply <清单>。",
+        "清单：t.yaml",
+        "⚠ python 3.12.10 版本正确，但不是 kitport 装的",
       ].join("\n"),
     );
   });
@@ -291,8 +283,8 @@ describe("checkMachine + formatCheckReport", () => {
     );
     expect(report.ok).toBe(false);
     const text = formatCheckReport(report);
-    expect(text).toContain("  sf   检查超时（运行 sf --version 超过 15 秒没有结果）");
-    expect(text).toContain("     · sf --version（实际运行的是 ");
+    expect(text).toContain("· sf：运行没有反应（C:\\Users\\test");
+    expect(text).toContain("怎么修：在终端里运行 sf --version");
     expect(text).not.toContain("未找到命令");
     expect(sys.execCalls.find((c) => c.command === "sf")?.options.timeoutMs).toBe(15000);
   });
@@ -335,27 +327,20 @@ describe("formatCheckReport 分组与合并修复步骤", () => {
         },
       },
     );
-    const text = formatCheckReport(report, { manifestRef: "team.kit.yaml" });
+    const text = formatCheckReport(report);
     expect(text).toBe(
       [
-        "环境检查（清单：team.kit.yaml）",
-        "",
+        "清单：team.kit.yaml",
         "✗ 3 项和清单不一致",
-        "",
-        "  zed      未安装",
-        "  python   要求 3.12，现在用的是 3.11.9（电脑上原来装的）",
-        "  go       当前终端找不到",
-        "",
-        "  怎么修：",
-        "  1. 运行 kp apply team.kit.yaml 补装 zed。",
-        "  2. 这台电脑原来就装了另一份 python（C:\\Python311\\python.exe），系统会优先用它，清单里的版本不会生效。任选一种，然后打开新终端：",
-        "     · 不再需要原来那份：卸载它",
-        "     · 两份都要保留：把 C:\\Python311 移到 PATH 的最后",
-        "  3. kitport 已装好 go，但当前终端找不到。请打开新终端再试；还不行就运行 kp apply team.kit.yaml。",
-        "",
+        "· zed：未安装",
+        "· python：要求 3.12，现在用的是 3.11.9（C:\\Python311\\python.exe）",
+        "· go：已装好，但当前终端找不到",
+        "怎么修：",
+        "1. 运行 kp apply，处理 zed",
+        "2. python：卸载原来那份，或把 C:\\Python311 移到 PATH 的最后",
+        "3. 打开新终端再试 go；还不行就运行 kp apply",
         "⚠ node 正在用 nvm 的 24.22.1；清单的 22.11.0 已装好，但没有生效",
-        "",
-        "✓ 1 项正常：sf",
+        "✓ 其余 1 项正常",
       ].join("\n"),
     );
     expect(text.toLowerCase()).not.toContain("mise");
@@ -393,9 +378,9 @@ describe("formatCheckReport 分组与合并修复步骤", () => {
         },
       },
     );
-    const text = formatCheckReport(report, { manifestRef: "team.kit.yaml" });
-    expect(text).toContain("  1. 运行 kp apply team.kit.yaml 把 go 1.23 设为默认版本（kitport 已装好，但还没设为默认）。");
-    expect(text).not.toContain("当前终端找不到。请打开新终端");
+    const text = formatCheckReport(report);
+    expect(text).toContain("· go：已装好 1.23，但没设为默认版本\n怎么修：运行 kp apply\n");
+    expect(text).not.toContain("打开新终端");
   });
 
   test("kitport 已装清单版本但当前生效的是 kitport 的另一个版本时，提示运行 kp apply 切换", async () => {
@@ -424,9 +409,9 @@ describe("formatCheckReport 分组与合并修复步骤", () => {
       },
     );
     expect(report.ok).toBe(false);
-    const text = formatCheckReport(report, { manifestRef: "team.kit.yaml" });
-    expect(text).toContain("  node   要求 22.11.0，现在用的是 20.10.0（kitport 装的）");
-    expect(text).toContain("  1. 运行 kp apply team.kit.yaml 切换默认版本到 node 22.11.0。");
+    const text = formatCheckReport(report);
+    expect(text).toContain("· node：要求 22.11.0，现在用的是 20.10.0（kitport 装的）");
+    expect(text).toContain("怎么修：运行 kp apply");
   });
 });
 
@@ -498,8 +483,8 @@ describe("判定不误报", () => {
     );
     expect(report.ok).toBe(false);
     const text = formatCheckReport(report);
-    expect(text).toContain("  node   已装好 22.11.0，但没设为默认版本");
-    expect(text).toContain("  1. 运行 kp apply <清单> 把 node 22.11.0、sf 2 设为默认版本");
+    expect(text).toContain("· node：已装好 22.11.0，但没设为默认版本");
+    expect(text).toContain("怎么修：运行 kp apply");
     expect(text).not.toContain("打开新终端");
   });
 
@@ -518,7 +503,8 @@ describe("判定不误报", () => {
       ["ruby", "missing-extra"],
       ["npm:prettier", "not-default"],
     ]);
-    expect(formatCheckReport(report)).toContain("  1. 运行 kp apply <清单>，会一次完成：\n     · 把 rust 1.83、npm:prettier 3 设为默认版本（kitport 已装好，但还没设为默认）\n     · 补装 ruby 3.2");
+    expect(formatCheckReport(report)).toContain("· ruby：缺少 3.2\n");
+    expect(formatCheckReport(report)).toEndWith("怎么修：运行 kp apply");
   });
 
   test("Java：mise 支持的各发行版写法、Java 8、完整版本号都能匹配；发行版不同仍判为不一致", async () => {
@@ -560,15 +546,15 @@ describe("运行不到真正的程序", () => {
   test("被 Windows 自带的假 python 挡住：说明怎么关掉，不说「打开新终端再试」；装完时也提醒", async () => {
     const report = await python(true);
     const text = formatCheckReport(report);
-    expect(text).toContain("被 Windows 自带的占位程序挡住了");
+    expect(text).toContain("已装好，但被 Windows 自带的假 python 挡住了");
     expect(text).toContain("关闭 python.exe、python3.exe");
     expect(text).not.toContain("当前终端找不到");
     expect(formatShadowedVersions(report)).toContain("应用执行别名");
   });
 
   test("python 还没装：先安装，再关掉占位程序", async () => {
-    const text = formatCheckReport(await python(false), { manifestRef: "t" });
-    expect(text).toContain("  1. 运行 kp apply t 补装 python 3.12。\n  2. Windows 自带一个假的 python");
+    const text = formatCheckReport(await python(false));
+    expect(text).toContain("1. 运行 kp apply，处理 python\n2. 按 Win 键搜索「应用执行别名」，关闭 python.exe、python3.exe");
   });
 
   test("超时后再试一次；仍超时时写出实际运行的文件", async () => {
@@ -591,7 +577,7 @@ describe("运行不到真正的程序", () => {
     expect((await check(false)).report.ok).toBe(true);
     const slow = await check(true);
     expect(slow.calls).toBe(2);
-    expect(formatCheckReport(slow.report)).toContain("pnpm --version（实际运行的是 C:\\x\\pnpm.cmd）");
+    expect(formatCheckReport(slow.report)).toContain("· pnpm：运行没有反应（C:\\x\\pnpm.cmd）");
   });
 });
 
@@ -613,8 +599,8 @@ describe("PATH 修复建议", () => {
 
   test("在系统 PATH 里：说明要改系统 PATH；两边都有时两边都要改", async () => {
     const system = formatCheckReport(await run({ [SYSTEM]: `C:\\Windows;${DIR}\\` }));
-    expect(system).toContain("另一份 node（C:\\Program Files\\nodejs\\node.exe），系统会优先用它");
-    expect(system).toContain("从系统 PATH 里删掉 C:\\Program Files\\nodejs（需要管理员权限）。按 Win 键");
+    expect(system).toContain("现在用的是 24.22.1（C:\\Program Files\\nodejs\\node.exe）");
+    expect(system).toContain("怎么修：node：卸载原来那份，或从系统 PATH 里删掉 C:\\Program Files\\nodejs（需要管理员权限）");
     const both = formatCheckReport(await run({ [SYSTEM]: "%NODE_DIR%", [USER]: DIR }));
     expect(both).toContain("（需要管理员权限），再在用户 PATH 里把它移到最后");
   });
@@ -627,9 +613,7 @@ describe("PATH 修复建议", () => {
 
   test("formatShadowedVersions：只报 kp apply 解决不了的；还没设为默认时不报", async () => {
     const text = formatShadowedVersions(await run({ [SYSTEM]: DIR }))!;
-    expect(text).toContain("⚠ 1 项已装好，但系统会优先用电脑上原来的：");
-    expect(text).toContain("  node   要求 22.11.0，现在用的是 24.22.1（电脑上原来装的）");
-    expect(text).toContain("  1. 这台电脑原来就装了另一份 node");
+    expect(text).toContain("⚠ node 正在用电脑上原来的 24.22.1；清单的 22.11.0 已装好，但没有生效\n想用清单的版本：\n· node：卸载原来那份");
     expect(text).not.toContain("kp apply");
     expect(formatShadowedVersions(await run({ [SYSTEM]: DIR }, false))).toBeUndefined();
   });

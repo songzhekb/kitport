@@ -434,22 +434,15 @@ export async function checkMachine(
   };
 }
 
-/** 来源的简称，如「nvm 装的」「单独安装」；界面上不出现 mise，统一说 kitport */
-function originShort(origin: ExecutableOrigin | undefined): string {
+/** 来自哪里；界面上不出现 mise，统一说 kitport */
+function originText(origin: ExecutableOrigin | undefined): string {
   if (!origin) return "";
-  if (origin.kind === "mise") return "kitport 装的";
-  if (origin.kind === "other") return "电脑上原来装的";
-  return `${origin.label} 装的`;
+  if (origin.kind === "mise") return "（kitport 装的）";
+  return `（${origin.kind === "other" ? origin.path : `${origin.label} 装的`}）`;
 }
 
-/** 可执行文件所在目录（用于「把这个目录移到 PATH 后面」） */
 function dirOf(path: string): string {
   return path.replace(/[\\/][^\\/]+$/, "");
-}
-
-/** Homebrew、Microsoft Store 这类来源：多个项目可以合成一条修复步骤 */
-function isManager(origin: ExecutableOrigin | undefined): origin is ExecutableOrigin {
-  return !!origin && origin.kind !== "mise" && origin.kind !== "other";
 }
 
 type AnyItem = (RuntimeCheckItem | ToolCheckItem) & { kind: "runtime" | "tool" };
@@ -458,70 +451,51 @@ function wantedOf(item: AnyItem): string {
   return item.kind === "runtime" ? (item as RuntimeCheckItem).wanted[0]! : (item as ToolCheckItem).wanted;
 }
 
-/** 本机原来就装了另一份、系统优先用它时：说明原因和两种处理方法 */
-function pathFix(names: string, origin: ExecutableOrigin): string {
-  const dir = dirOf(origin.path);
-  const inSystem = origin.pathScope === "system" || origin.pathScope === "both";
-  const keep = inSystem
-    ? `从系统 PATH 里删掉 ${dir}（需要管理员权限）${origin.pathScope === "both" ? "，再在用户 PATH 里把它移到最后" : ""}`
-    : `把 ${dir} 移到${origin.pathScope === "user" ? "用户 " : " "}PATH 的最后`;
-  const windows = origin.pathScope ? "。按 Win 键搜索「环境变量」可以打开设置" : "";
-  return [
-    `这台电脑原来就装了另一份 ${names}（${origin.path}），系统会优先用它，清单里的版本不会生效。任选一种，然后打开新终端：`,
-    "     · 不再需要原来那份：卸载它",
-    `     · 两份都要保留：${keep}${windows}`,
-  ].join("\n");
+/** kitport 已经装好清单的版本（不一定生效） */
+function hasWanted(item: AnyItem): boolean {
+  return item.kind === "runtime" ? (item as RuntimeCheckItem).miseHasDefault : (item as ToolCheckItem).miseHasWanted;
 }
 
-/** Windows 自带的占位程序挡在前面：开新终端、重新运行 kp apply 都没有用，只能关掉它 */
-function storeAliasFix(items: AnyItem[]): string[] {
-  const names = items.filter((i) => i.storeAlias).map((i) => i.displayName);
-  if (names.length === 0) return [];
-  const files = names.flatMap((n) => (n === "python" ? ["python.exe", "python3.exe"] : [`${n}.exe`])).join("、");
-  return [
-    [
-      `Windows 自带一个假的 ${names.join("、")}（只会引导你去微软商店），系统会优先用它。关掉它，不需要管理员权限：`,
-      "     · 按 Win 键搜索「应用执行别名」并打开（或：设置 → 应用 → 高级应用设置 → 应用执行别名）",
-      `     · 关闭 ${files}，然后打开新终端`,
-    ].join("\n"),
-  ];
+/** 实际用的是电脑上原来那份：清单的版本装好了也不会生效，要用户自己处理 */
+function isShadowed(item: AnyItem): boolean {
+  return item.failure === "mismatch" && item.origin !== undefined && item.origin.kind !== "mise";
 }
 
-/** 其他来源的版本抢在 kitport 前面时的修复步骤：同一来源（如 Homebrew）的项目合成一步 */
-function pathFixSteps(failed: AnyItem[], warned: AnyItem[], offset = 0): { steps: string[]; managerStep: Map<string, number> } {
-  const steps: string[] = [];
-  const managerStep = new Map<string, number>();
-  const byManager = new Map<string, { origin: ExecutableOrigin; names: string[] }>();
-  for (const i of failed) {
-    if (i.failure === "mismatch" && isManager(i.origin)) {
-      const g = byManager.get(i.origin.kind) ?? { origin: i.origin, names: [] };
-      g.names.push(i.displayName);
-      byManager.set(i.origin.kind, g);
-    }
+/** 每个来源目录一步：卸载原来那份，或调整 PATH */
+function pathSteps(items: AnyItem[]): string[] {
+  const groups = new Map<string, { origin: ExecutableOrigin; names: string[] }>();
+  for (const i of items.filter(isShadowed)) {
+    const key = dirOf(i.origin!.path).toLowerCase();
+    const group = groups.get(key) ?? { origin: i.origin!, names: [] };
+    group.names.push(i.displayName);
+    groups.set(key, group);
   }
-  for (const i of warned) {
-    if (isManager(i.origin)) byManager.get(i.origin.kind)?.names.push(i.displayName);
-  }
-  for (const [kind, g] of byManager) {
-    steps.push(pathFix(g.names.join("、"), g.origin));
-    managerStep.set(kind, offset + steps.length);
-  }
-  for (const i of failed) {
-    if (i.failure === "mismatch" && i.origin?.kind === "other") {
-      steps.push(pathFix(i.displayName, i.origin));
-    }
-  }
-  return { steps, managerStep };
+  return [...groups.values()].map(({ origin, names }) => {
+    const dir = dirOf(origin.path);
+    const inSystem = origin.pathScope === "system" || origin.pathScope === "both";
+    const move = inSystem
+      ? `从系统 PATH 里删掉 ${dir}（需要管理员权限）${origin.pathScope === "both" ? "，再在用户 PATH 里把它移到最后" : ""}`
+      : `把 ${dir} 移到${origin.pathScope === "user" ? "用户 " : " "}PATH 的最后`;
+    return `${names.join("、")}：卸载原来那份，或${move}`;
+  });
 }
+
+/** Windows 自带的假程序挡在前面，而 kp apply 处理不了时：只能由用户关掉 */
+function aliasSteps(items: AnyItem[]): string[] {
+  const files = items.map((i) => (i.displayName === "python" ? "python.exe、python3.exe" : `${i.displayName}.exe`));
+  return files.length > 0 ? [`按 Win 键搜索「应用执行别名」，关闭 ${files.join("、")}`] : [];
+}
+
+const blockedText = (item: AnyItem) => `已装好，但被 Windows 自带的假 ${item.displayName} 挡住了`;
 
 /** 由 nvm 等管理、版本和清单不同的项目：不算不一致，只告知情况（用户自己知道怎么切换） */
 function managedNotice(items: AnyItem[]): string[] {
   return items
     .filter((i) => i.managedMismatch)
-    .map((i) => {
-      const installed = i.kind === "runtime" ? (i as RuntimeCheckItem).miseHasDefault : (i as ToolCheckItem).miseHasWanted;
-      return `⚠ ${i.displayName} 正在用 ${i.origin?.label} 的 ${i.actualVersion}；清单的 ${wantedOf(i)} ${installed ? "已装好，但没有生效" : "还没有装"}`;
-    });
+    .map(
+      (i) =>
+        `⚠ ${i.displayName} 正在用 ${i.origin?.label} 的 ${i.actualVersion}；清单的 ${wantedOf(i)} ${hasWanted(i) ? "已装好，但没有生效" : "还没有装"}`,
+    );
 }
 
 function allItems(report: CheckReport): AnyItem[] {
@@ -531,36 +505,23 @@ function allItems(report: CheckReport): AnyItem[] {
   ];
 }
 
-function mismatchText(item: AnyItem): string {
-  const from = originShort(item.origin);
-  return `要求 ${wantedOf(item)}，现在用的是 ${item.actualVersion}${from ? `（${from}）` : ""}`;
-}
-
 /**
- * kp apply 结束时用：清单版本已装好并设为默认，但实际运行的是别处装的版本，再运行 kp apply 也解决不了。
- * 单独安装的给出调整 PATH 的步骤；nvm 等版本管理器只提醒。没有这种情况时返回 undefined。
+ * kp apply 结束时用：清单版本已装好并设为默认，但实际运行的是别处装的，再运行 kp apply 也解决不了。
+ * 没有这种情况时返回 undefined。
  */
 export function formatShadowedVersions(report: CheckReport): string | undefined {
-  const shadowed = allItems(report).filter(
-    (i) =>
-      (i.failure === "mismatch" || (i.failure === "not-found" && i.storeAlias)) &&
-      !i.miseDefaultUnset &&
-      i.origin !== undefined &&
-      i.origin.kind !== "mise" &&
-      (i.kind === "runtime" ? (i as RuntimeCheckItem).miseHasDefault : (i as ToolCheckItem).miseHasWanted),
-  );
-  const notice = managedNotice(allItems(report));
-  if (shadowed.length === 0) return notice.length > 0 ? notice.join("\n") : undefined;
-  const steps = [...pathFixSteps(shadowed, []).steps, ...storeAliasFix(shadowed)];
-  return [
-    `⚠ ${shadowed.length} 项已装好，但系统会优先用电脑上原来的：`,
-    "",
-    ...padRows(shadowed.map((i): [string, string] => [i.displayName, i.storeAlias ? "被 Windows 自带的占位程序挡住了" : mismatchText(i)])),
-    "",
-    "  kitport 不会改动原来的软件，需要你手动调整：",
-    ...steps.map((step, n) => `  ${n + 1}. ${step}`),
-    ...(notice.length > 0 ? ["", ...notice] : []),
-  ].join("\n");
+  const items = allItems(report);
+  const ready = items.filter((i) => hasWanted(i) && !i.miseDefaultUnset);
+  const shadowed = ready.filter(isShadowed);
+  const blocked = ready.filter((i) => i.failure === "not-found" && i.storeAlias);
+  const steps = [...pathSteps(shadowed), ...aliasSteps(blocked)];
+  const lines = [
+    ...shadowed.map((i) => `⚠ ${i.displayName} 正在用电脑上原来的 ${i.actualVersion}；清单的 ${wantedOf(i)} 已装好，但没有生效`),
+    ...blocked.map((i) => `⚠ ${i.displayName} ${blockedText(i)}`),
+    ...(steps.length > 0 ? ["想用清单的版本：", ...steps.map((t) => `· ${t}`)] : []),
+    ...managedNotice(items),
+  ];
+  return lines.length > 0 ? lines.join("\n") : undefined;
 }
 
 /** 装完后确认过、能用到清单版本的项目（用户自己用 nvm 等管理的不算） */
@@ -580,174 +541,87 @@ export function blockedNames(report: CheckReport): string[] {
   return allItems(report).filter((i) => i.failure === "not-found" && i.storeAlias).map((i) => i.displayName);
 }
 
-function padRows(rows: [string, string][]): string[] {
-  const width = Math.max(...rows.map(([name]) => name.length));
-  return rows.map(([name, text]) => `  ${name.padEnd(width)}   ${text}`);
+function failureText(i: AnyItem): string {
+  switch (i.failure) {
+    case "mismatch":
+      return `要求 ${wantedOf(i)}，现在用的是 ${i.actualVersion}${originText(i.origin)}`;
+    case "missing-extra":
+      return `缺少 ${(i as RuntimeCheckItem).missingExtraVersions.join("、")}`;
+    case "not-found":
+      return i.storeAlias && i.storeAlias !== "terminal" ? blockedText(i) : "已装好，但当前终端找不到";
+    case "not-default":
+      return `已装好 ${wantedOf(i)}，但没设为默认版本`;
+    case "timeout":
+      return `运行没有反应${i.origin ? `（${i.origin.path}）` : ""}`;
+    default:
+      return `未安装（要求 ${wantedOf(i)}）`;
+  }
 }
 
-export interface FormatCheckOptions {
-  /** 修复步骤里 kp apply 用的清单地址（用户输入的原样），默认「<清单>」 */
-  manifestRef?: string;
+/** 重新运行 kp apply 能解决（或至少要先运行它）的项目 */
+function needsApply(i: AnyItem): boolean {
+  switch (i.failure) {
+    case "mismatch":
+      // 装好并设为默认了、却被别处的版本挡住时，运行 kp apply 没有用
+      return !isShadowed(i) || !hasWanted(i) || i.miseDefaultUnset === true;
+    case "not-found":
+      return i.storeAlias === "apply";
+    case "timeout":
+      return false;
+    default:
+      return true;
+  }
 }
 
 /**
- * 把检查报告整理成面向用户的中文输出：
- * 按「要处理 ✗ → 可留意 ⚠ → 正常 ✓ → 不适用 —」分组；原因相同的问题合成一步修复；界面上不出现 mise。
+ * 检查结果：✗ 不一致的和怎么修 → ⚠ 只需知道的 → ✓ 其余数量。
+ * 原因写在每一项后面，修法里不重复；正常的只写数量。
  */
-export function formatCheckReport(report: CheckReport, options: FormatCheckOptions = {}): string {
-  const ref = options.manifestRef ?? "<清单>";
-  const lines: string[] = [];
-  lines.push(`环境检查（清单：${report.sources.map(shortSource).join(" → ")}）`);
-
-  if (report.warnings.length > 0) {
-    lines.push("");
-    for (const w of report.warnings) lines.push(`⚠ ${w}`);
-    lines.push("  以下结果可能不准确。");
-  }
-
+export function formatCheckReport(report: CheckReport): string {
   const items = allItems(report);
   const missingPkgs = report.packages.filter((p) => p.status === "install");
   const failed = items.filter((i) => !i.ok);
-  const warned = items.filter((i) => i.ok && i.warning);
-  const okNames = [
-    ...report.packages.filter((p) => p.status === "installed").map((p) => p.id),
-    ...items.filter((i) => i.ok && !i.warning && !i.managedMismatch).map((i) => (i.probed ? i.displayName : `${i.displayName}（未检查实际版本）`)),
+  const okCount =
+    report.packages.filter((p) => p.status === "installed").length + items.filter((i) => i.ok && !i.warning && !i.managedMismatch).length;
+
+  const blocks: string[] = [`清单：${report.sources.map(shortSource).join(" → ")}`];
+  if (report.warnings.length > 0) blocks.push([...report.warnings.map((w) => `⚠ ${w}`), "以下结果可能不准确。"].join("\n"));
+
+  const rows: [string, string][] = [
+    ...missingPkgs.map((p): [string, string] => [p.id, "未安装"]),
+    ...failed.map((i): [string, string] => [i.displayName, failureText(i)]),
   ];
-  const unsupported = report.packages.filter((p) => p.status === "unsupported").map((p) => p.id);
+  if (rows.length > 0) {
+    blocks.push([`✗ ${rows.length} 项和清单不一致`, ...rows.map(([name, text]) => `· ${name}：${text}`)].join("\n"));
 
-  // ---- 修复步骤：相同原因合成一步 ----
-  const steps: string[] = [];
-  /** 运行一次 kp apply 就能解决的，合成一步 */
-  const applyTasks: string[] = [];
-
-  // kitport 里已有清单版本，但当前生效的是 kitport 装的其他版本（或无法确定来源）
-  const toSwitch = failed
-    .filter((i) => {
-      if (i.failure !== "mismatch") return false;
-      if (i.origin && i.origin.kind !== "mise") return false;
-      return i.kind === "runtime" ? (i as RuntimeCheckItem).miseHasDefault : (i as ToolCheckItem).miseHasWanted;
-    })
-    .map((i) => `${i.displayName} ${wantedOf(i)}`);
-  if (toSwitch.length > 0) {
-    applyTasks.push(`切换默认版本到 ${toSwitch.join("、")}`);
-  }
-
-  // kitport 已装好清单版本，但还没设为默认：就算调好 PATH，kitport 的版本也不会生效
-  const toSetDefault = [...failed, ...warned]
-    .filter((i) => i.miseDefaultUnset && !toSwitch.includes(`${i.displayName} ${wantedOf(i)}`))
-    .map((i) => `${i.displayName} ${wantedOf(i)}`);
-  if (toSetDefault.length > 0) {
-    applyTasks.push(`把 ${toSetDefault.join("、")} 设为默认版本（kitport 已装好，但还没设为默认）`);
-  }
-
-  // 需要 kp apply 补装的：没装的软件、没装的版本、缺少的并存版本，以及 kitport 里也没有对应版本的不一致项
-  const toInstall: string[] = [
-    ...missingPkgs.map((p) => p.id),
-    ...failed.flatMap((i) => {
-      if (i.failure === "missing") return [`${i.displayName} ${wantedOf(i)}`];
-      if (i.failure === "missing-extra") return [`${i.displayName} ${(i as RuntimeCheckItem).missingExtraVersions.join("、")}`];
-      if (i.failure === "mismatch") {
-        const has = i.kind === "runtime" ? (i as RuntimeCheckItem).miseHasDefault : (i as ToolCheckItem).miseHasWanted;
-        return has ? [] : [`${i.displayName} ${wantedOf(i)}`];
-      }
-      return [];
-    }),
-  ];
-  const blocked = failed.filter((i) => i.failure === "not-found" && i.storeAlias === "apply").map((i) => i.displayName);
-  if (blocked.length > 0) applyTasks.push(`让 ${blocked.join("、")} 命令使用 kitport 安装的版本`);
-  if (toInstall.length > 0) applyTasks.push(`补装 ${toInstall.join("、")}`);
-  if (applyTasks.length === 1) steps.push(`运行 kp apply ${ref} ${applyTasks[0]}。`);
-  else if (applyTasks.length > 1) {
-    steps.push([`运行 kp apply ${ref}，会一次完成：`, ...applyTasks.map((t) => `     · ${t}`)].join("\n"));
-  }
-
-  // 先安装再调整 PATH；managerStep：来源（如 Homebrew）对应的步骤序号，⚠ 里同一来源的项目会注明「上面第 N 步会一起解决」
-  const { steps: pathSteps, managerStep } = pathFixSteps(failed, warned, steps.length);
-  steps.push(...pathSteps, ...storeAliasFix(failed.filter((i) => i.storeAlias === "manual")));
-
-  const notFound = failed.filter((i) => i.failure === "not-found" && (!i.storeAlias || i.storeAlias === "terminal")).map((i) => i.displayName);
-  if (notFound.length > 0) {
-    steps.push(`kitport 已装好 ${notFound.join("、")}，但当前终端找不到。请打开新终端再试；还不行就运行 kp apply ${ref}。`);
-  }
-
-  const timedOut = failed.filter((i) => i.failure === "timeout");
-  if (timedOut.length > 0) {
-    const commands = timedOut.map((i) => {
-      const spec = (i.kind === "runtime" ? RUNTIME_PROBES : TOOL_PROBES)[i.name.toLowerCase()]!;
-      return `     · ${spec.command} ${spec.args.join(" ")}${i.origin ? `（实际运行的是 ${i.origin.path}）` : ""}`;
-    });
-    steps.push(["下面的命令试了两次都没有结果，请在终端里直接运行，看看卡在哪里：", ...commands].join("\n"));
-  }
-
-  // ---- ✗ 要处理 ----
-  const failCount = missingPkgs.length + failed.length;
-  if (failCount > 0) {
-    lines.push("");
-    lines.push(`✗ ${failCount} 项和清单不一致`);
-    lines.push("");
-    const rows: [string, string][] = [
-      ...missingPkgs.map((p): [string, string] => [p.id, "未安装"]),
-      ...failed.map((i): [string, string] => {
-        const wanted = wantedOf(i);
-        switch (i.failure) {
-          case "mismatch":
-            return [i.displayName, mismatchText(i)];
-          case "missing-extra": {
-            const r = i as RuntimeCheckItem;
-            return [i.displayName, `缺少 ${r.missingExtraVersions.join("、")}（${wanted} 正常）`];
-          }
-          case "not-found":
-            return [i.displayName, i.storeAlias && i.storeAlias !== "terminal" ? "已装好，但被 Windows 自带的占位程序挡住了" : "当前终端找不到"];
-          case "not-default":
-            return [i.displayName, `已装好 ${wanted}，但没设为默认版本`];
-          case "timeout":
-            return [i.displayName, `检查超时（${i.reason ?? ""}）`];
-          default:
-            return [i.displayName, `未安装（要求 ${wanted}）`];
-        }
-      }),
-    ];
-    lines.push(...padRows(rows));
-    if (steps.length > 0) {
-      lines.push("");
-      lines.push("  怎么修：");
-      steps.forEach((step, n) => lines.push(`  ${n + 1}. ${step}`));
-    }
-  }
-
-  // ---- ⚠ 可留意 ----
-  const managed = managedNotice(items);
-  if (managed.length > 0) lines.push("", ...managed);
-  if (warned.length > 0) {
-    lines.push("");
-    lines.push(`⚠ ${warned.length} 项版本正确，但不是 kitport 装的`);
-    lines.push("");
-    lines.push(
-      ...padRows(
-        warned.map((i): [string, string] => {
-          const step = i.origin ? managerStep.get(i.origin.kind) : undefined;
-          const note = step ? `，上面第 ${step} 步会一起解决` : "";
-          return [i.displayName, `${i.actualVersion}（${originShort(i.origin)}${note}）`];
+    const byApply = [...missingPkgs.map((p) => p.id), ...failed.filter(needsApply).map((i) => i.displayName)];
+    const others = [
+      ...pathSteps(failed),
+      ...aliasSteps(failed.filter((i) => i.storeAlias === "manual")),
+      ...failed
+        .filter((i) => i.failure === "not-found" && (!i.storeAlias || i.storeAlias === "terminal"))
+        .map((i) => `打开新终端再试 ${i.displayName}；还不行就运行 kp apply`),
+      ...failed
+        .filter((i) => i.failure === "timeout")
+        .map((i) => {
+          const spec = (i.kind === "runtime" ? RUNTIME_PROBES : TOOL_PROBES)[i.name.toLowerCase()]!;
+          return `在终端里运行 ${spec.command} ${spec.args.join(" ")}，看看卡在哪里`;
         }),
-      ),
-    );
-    lines.push("");
-    lines.push(`  现在可以正常使用。但团队以后升级版本时，${warned.length > 1 ? "这几项" : "它"}不会跟着更新。`);
-    lines.push(`  想交给 kitport 管理：卸载单独安装的那一份，再运行 kp apply ${ref}。`);
+    ];
+    // 先安装，再处理 PATH
+    const steps = [...(byApply.length > 0 ? [`运行 kp apply${others.length > 0 ? `，处理 ${byApply.join("、")}` : ""}`] : []), ...others];
+    blocks.push(steps.length === 1 ? `怎么修：${steps[0]}` : ["怎么修：", ...steps.map((t, n) => `${n + 1}. ${t}`)].join("\n"));
   }
 
-  // ---- ✓ 正常 / — 不适用 ----
-  if (okNames.length > 0) {
-    lines.push("");
-    lines.push(`✓ ${okNames.length} 项正常：${okNames.join("、")}`);
-  }
-  if (unsupported.length > 0) {
-    lines.push(`${okNames.length > 0 ? "" : "\n"}— ${unsupported.length} 项不适用于 ${platformLabel(report.platform)}：${unsupported.join("、")}`);
-  }
-  if (failCount === 0 && warned.length === 0 && managed.length === 0 && okNames.length === 0 && unsupported.length === 0) {
-    lines.push("");
-    lines.push("清单为空，没有需要检查的内容。");
-  }
+  const notices = [
+    ...managedNotice(items),
+    ...items.filter((i) => i.ok && i.warning).map((i) => `⚠ ${i.displayName} ${i.actualVersion} 版本正确，但不是 kitport 装的`),
+  ];
+  if (notices.length > 0) blocks.push(notices.join("\n"));
 
-  return lines.join("\n");
+  if (okCount > 0) blocks.push(rows.length + notices.length > 0 ? `✓ 其余 ${okCount} 项正常` : `✓ 和清单一致（${okCount} 项）`);
+  else if (rows.length + notices.length === 0) {
+    blocks.push(report.packages.length > 0 ? `清单里的内容都不适用于 ${platformLabel(report.platform)}。` : "清单是空的，没有需要检查的内容。");
+  }
+  return blocks.join("\n");
 }

@@ -15,7 +15,6 @@
   function D([string]$b64) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64)) }
   function Say([string]$text) { Write-Host $text }
   function Fail([string]$text) {
-    Write-Host ''
     Write-Host ('✗ {0}' -f $text) -ForegroundColor Red
     Write-Host '本机 PATH 没有被修改。处理好后重新运行安装命令即可。'
     throw 'kitport-install-failed'
@@ -85,11 +84,11 @@
       try { $haveBun = (& $bunExe --version 2>$null | Select-Object -First 1) } catch { $haveBun = $null }
     }
     if ($haveBun -eq $bunVersion) {
-      Say ('  ✓ 运行时 Bun {0}（已有，跳过）' -f $bunVersion)
+      Say ('✓ 运行时 Bun {0}（已有，跳过）' -f $bunVersion)
     } else {
       $zipName = 'bun-windows-x64-baseline.zip'
       $zipPath = Join-Path $tmp $zipName
-      Say ('  正在下载运行时 Bun {0}（约 40 MB）…' -f $bunVersion)
+      Say ('正在下载运行时 Bun {0}（约 40 MB）…' -f $bunVersion)
       $sums = Get-Text "$bunBase/bun-v$bunVersion/SHASUMS256.txt"
       Get-File "$bunBase/bun-v$bunVersion/$zipName" $zipPath
       Assert-Hash $zipPath (Find-Hash $sums $zipName) $zipName
@@ -102,7 +101,7 @@
       } catch {
         Fail ('无法替换 {0}：kp 可能正在运行，请关掉正在运行的 kp 后重试' -f $bunExe)
       }
-      Say ('  ✓ 运行时 Bun {0}' -f $bunVersion)
+      Say ('✓ 运行时 Bun {0}' -f $bunVersion)
     }
 
     # 3. kp.js：先写临时文件，校验通过后再替换
@@ -111,7 +110,7 @@
     Get-File "$downloadBase/kp.js" $kpTmp
     Assert-Hash $kpTmp (Find-Hash $kpSums 'kp.js') 'kp.js'
     Move-Item -Path $kpTmp -Destination (Join-Path $libDir 'kp.js') -Force
-    Say ('  ✓ kp {0}' -f $version)
+    Say ('✓ kp {0}' -f $version)
 
     # 4. 启动脚本：只是「运行时 kp.js 参数」，不是我们自己编译的 exe
     $cmd = "@`"%~dp0..\runtime\bun.exe`" --use-system-ca `"%~dp0..\lib\kp.js`" %*`r`n"
@@ -156,19 +155,13 @@
       if (-not $sessionHas) { $env:Path = $env:Path.TrimEnd(';') + ';' + $binDir }
     }
 
-    Say ''
     Say ('✓ kitport {0} 已安装到 {1}' -f $version, $kpHome)
-    if ($pathNote) { Say ('  {0}' -f $pathNote) }
-    if (-not $modifyPath) { Say ('  没有修改 PATH（KITPORT_NO_MODIFY_PATH=1），请用完整路径运行：{0}' -f (Join-Path $binDir 'kp.cmd')) }
-    Say ''
-    Say '按团队清单安装：  kp apply <清单地址>'
-    Say '检查是否一致：    kp check <清单地址>'
-    Say '升级 kp 本身：    kp update'
-    Say ''
+    if ($pathNote) { Say $pathNote }
+    if (-not $modifyPath) { Say ('没有修改 PATH（KITPORT_NO_MODIFY_PATH=1），请用完整路径运行：{0}' -f (Join-Path $binDir 'kp.cmd')) }
+    Say '下一步：运行 kp apply <清单>，例如 kp apply owner/repo'
     Say '还没有清单？参考示例写一份：https://github.com/songzhekb/kitport/blob/main/docs/manifest.md'
   } catch {
     if ($_.Exception.Message -ne 'kitport-install-failed') {
-      Write-Host ''
       Write-Host ('✗ 安装失败：{0}' -f $_.Exception.Message) -ForegroundColor Red
     }
   } finally {

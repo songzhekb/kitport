@@ -44,14 +44,14 @@ export class InstallProgress {
   /** 补充一行说明（不影响进度） */
   note(text: string): void {
     this.output.status?.(undefined);
-    this.output.line?.(`      ${text}`);
+    this.output.line?.(text);
   }
 
   end(error?: string): void {
     const tag = this.tag;
     this.finished++;
     this.output.status?.(undefined);
-    const total = this.output.status ? "" : `  （总进度 ${this.percent()}%）`;
+    const total = this.output.status ? "" : `（总进度 ${this.percent()}%）`;
     this.output.line?.(`${tag} ${this.label} ${error === undefined ? "✓" : `✗ ${error}`}${total}`);
   }
 }

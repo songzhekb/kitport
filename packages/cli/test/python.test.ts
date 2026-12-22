@@ -82,7 +82,7 @@ describe("Windows 自带的假 python", () => {
     expect(backups).toHaveLength(2);
     expect((await sys.readFile(backups[0]!)).trimEnd().split("\n").at(-1)).toBe(`${RAW_APPS};%NVM_HOME%;C:\\bin`);
 
-    expect((await run(sys, ["reset"], ["a", "yes"])).code).toBe(0);
+    expect((await run(sys, ["reset"], ["yes"])).code).toBe(0);
     expect(sys.userEnvWrites.at(-1)!.value).toBe(`${RAW_APPS};%NVM_HOME%;C:\\bin`);
   });
 
@@ -90,7 +90,7 @@ describe("Windows 自带的假 python", () => {
     const sys = pc({ user: `${RAW_APPS};${SHIMS}`, installed: true });
     const before = await run(sys, ["check", MANIFEST]);
     expect(before.code).toBe(1);
-    expect(before.out).toContain(`运行 kp apply ${MANIFEST} 让 python 命令使用 kitport 安装的版本`);
+    expect(before.out).toContain("已装好，但被 Windows 自带的假 python 挡住了\n怎么修：运行 kp apply");
     expect(before.out).not.toContain("应用执行别名");
     expect((await run(sys, ["apply"])).out).toContain("✓ 完成，可以使用：python 3.12.16");
     expect((await run(sys, ["check"])).code).toBe(0);
@@ -101,7 +101,7 @@ describe("Windows 自带的假 python", () => {
     await run(sys, ["check", MANIFEST]); // 当前终端记住了旧的 PATH
     await sys.writeUserEnv("Path", `${SHIMS};${RAW_APPS}`, "ExpandString");
     const { out } = await run(sys, ["check"]);
-    expect(out).toContain("请打开新终端再试");
+    expect(out).toContain("打开新终端再试 python");
     expect(out).not.toContain("Windows 自带");
   });
 
@@ -153,20 +153,13 @@ test("真机场景：nvm + 假 python，只装 python。整个输出逐字对照
   expect(lines.join("\n")).toBe(
     [
       "清单：team.kit.yaml",
-      "",
       "要安装：",
-      "   1  python 3.12",
-      "",
+      "1. python 3.12",
       "会修改用户 PATH",
-      "",
       "回车安装，n 取消：",
-      "",
       "[1/1] python 3.12 ✓",
-      "",
       "✓ 完成，可以使用：python 3.12.16",
-      "",
       "⚠ node 正在用 nvm 的 24.22.1；清单的 22.11.0 已装好，但没有生效",
-      "",
       "打开新终端就能用。",
       `改动前的设置备份在 ${HOME}\\.kitport\\backups`,
     ].join("\n"),
