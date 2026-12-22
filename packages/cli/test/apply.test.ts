@@ -606,14 +606,14 @@ describe("CLI kp apply：计划与提示", () => {
     });
   };
 
-  test("装好了但实际用的是 nvm 的版本：完成页只提醒，在「打开新终端」之前", async () => {
+  test("装好了但实际用的是 nvm 的版本：完成页只提醒，不说打开新终端就能用", async () => {
     const { out, io } = captureIO();
     expect(await runCli(["apply", "./team.kit.yaml"], nvmSys(false), io)).toBe(0);
     const text = out.join("\n");
     expect(text).toContain("✓ 完成");
-    expect(text).toContain("⚠ node 正在用 nvm 的 24.22.1；清单的 22.11.0 已装好，但没有生效");
+    expect(text).toContain("⚠ node 正在用 nvm 的 24.22.1，清单的 22.11.0 没有生效");
     expect(text).not.toContain("卸载");
-    expect(text.indexOf("正在用 nvm")).toBeLessThan(text.indexOf("打开新终端就能用"));
+    expect(text).not.toContain("打开新终端");
   });
 
   test("再次运行时不说「已经和清单一致」，与 kp check 的结论相同", async () => {

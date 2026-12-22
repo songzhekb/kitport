@@ -75,7 +75,7 @@ describe("Windows 自带的假 python", () => {
     expect(prompts).toHaveLength(1);
     expect(out).toContain("会修改用户 PATH");
     expect(sys.userEnvWrites.at(-1)!.value).toBe(`%NVM_HOME%;C:\\bin;${SHIMS};${RAW_APPS}`);
-    expect(out).toContain("✓ 完成，可以使用：python 3.12.16");
+    expect(out).toContain("✓ 完成\n打开新终端就能用。");
     expect(out).not.toContain("kp check");
     // 改了两次 PATH：两份备份都在，最早的那份是原始内容
     const backups = [...sys.files.keys()].filter((k) => k.includes("user-path-")).sort((a, b) => a.length - b.length);
@@ -158,8 +158,8 @@ test("真机场景：nvm + 假 python，只装 python。整个输出逐字对照
       "会修改用户 PATH",
       "回车安装，n 取消：",
       "[1/1] python 3.12 ✓",
-      "✓ 完成，可以使用：python 3.12.16",
-      "⚠ node 正在用 nvm 的 24.22.1；清单的 22.11.0 已装好，但没有生效",
+      "✓ 完成",
+      "⚠ node 正在用 nvm 的 24.22.1，清单的 22.11.0 没有生效",
       "打开新终端就能用。",
       `改动前的设置备份在 ${HOME}\\.kitport\\backups`,
     ].join("\n"),

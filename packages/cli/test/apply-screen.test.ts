@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { createFakeSys } from "@kitport/core";
 import { runCli } from "../src/main.ts";
-import { paint } from "../src/screen.ts";
+import { checkLines } from "../src/check-view.ts";
+import { accent, green, paint } from "../src/screen.ts";
 import { createProgressView, fitPage } from "../src/views.ts";
 import { fakeScreen } from "./fake-screen.ts";
 
@@ -63,7 +64,7 @@ describe("kp apply 的勾选画面", () => {
     expect(frames[0]!.split("\n").map((l) => l.trimEnd())).toEqual([
       "",
       "  选择要安装的内容",
-      `  清单：${MANIFEST.split(/[\\/]/).at(-1)}`,
+      `  清单  ${MANIFEST.split(/[\\/]/).at(-1)}`,
       "",
       "  开发工具",
       "❯ ● node   22.11.0",
@@ -180,8 +181,47 @@ describe("共用画面", () => {
     expect(fitPage(["h", "h"], ["1", "2", "3", "4"], 3, ["n", "k"], 6)).toEqual(["2", "3", "4", "n", "k"]);
   });
 
-  test("结果文字只给行首的标记上色", () => {
-    expect(paint("✓ 完成\n· a：✗")).toBe("\x1b[32m✓\x1b[39m 完成\n· a：✗");
-    expect(Bun.stripANSI(paint("清单：a\n✗ b\n⚠ c"))).toBe("清单：a\n✗ b\n⚠ c");
+  test("结果文字：统一缩进，行首标记和命令上色，⚠ 换成不会变成表情的 !，次要信息用灰色", () => {
+    const text = "清单：a.yaml\n✓ 完成\n⚠ node 没有生效\n· a：✗\n\n运行 kp apply owner/repo 就可以重新测试。\n改动前的设置备份在 C:\\b";
+    expect(Bun.stripANSI(paint(text)).split("\n")).toEqual([
+      "  清单  a.yaml",
+      "  ✓ 完成",
+      "  ! node 没有生效",
+      "  · a：✗",
+      "",
+      "  运行 kp apply owner/repo 就可以重新测试。",
+      "  备份  C:\\b",
+    ]);
+    expect(paint(text)).toContain(accent("kp apply owner/repo"));
+    expect(paint("运行 kp apply 安装")).toContain(`${accent("kp apply")} 安装`);
+    expect(paint("✓ 完成")).toBe(`  ${green("✓")} 完成`);
+  });
+
+  test("kp check 分列对齐；说明太长时在自己那一列换行", () => {
+    const details = {
+      source: "kit.yaml",
+      warnings: [],
+      rows: [
+        { name: "pnpm", wanted: "9", text: "未安装", failed: true },
+        { name: "node", wanted: "22.11.0", text: "没有生效，正在用 nvm 的 24.22.1", failed: false },
+      ],
+      okText: "其余 2 项正常",
+      fixes: ["运行 kp apply 安装"],
+    };
+    const plain = (columns: number) => checkLines(details, columns).map((l) => Bun.stripANSI(l));
+    expect(plain(80)).toEqual([
+      "",
+      "  清单  kit.yaml",
+      "",
+      "  ✗ pnpm   9         未安装",
+      "  ! node   22.11.0   没有生效，正在用 nvm 的 24.22.1",
+      "  ✓ 其余 2 项正常",
+      "",
+      "  运行 kp apply 安装",
+    ]);
+    const narrow = plain(42);
+    expect(narrow).toHaveLength(9);
+    for (const l of narrow) expect(Bun.stringWidth(l)).toBeLessThan(42);
+    expect(narrow[5]).toMatch(/^ {21}\S/);
   });
 });

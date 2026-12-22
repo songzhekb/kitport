@@ -9,6 +9,8 @@ export interface Screen {
   clear(): void;
   /** 保留画的内容，之后的输出接在下面 */
   done(): void;
+  /** 输出已经排好版的文字，之后不再重画 */
+  print(lines: string[]): void;
   /** 逐个读按键，直到 onKey 返回结果。名称见 parseKeys；输入被关闭时收到 "close" */
   readKeys<T>(onKey: (key: string) => T | undefined): Promise<T>;
 }
@@ -16,17 +18,23 @@ export interface Screen {
 const sgr = (open: number | string, close: number) => (text: string) => (text ? `\x1b[${open}m${text}\x1b[${close}m` : "");
 export const bold = sgr(1, 22);
 export const gray = sgr(90, 39);
-export const red = sgr(31, 39);
-export const green = sgr(32, 39);
-export const yellow = sgr(33, 39);
 
 /** 能不能显示任意颜色：Windows 10 起自带的终端都支持；其他系统看终端自己的声明 */
 export function supportsTrueColor(platform: string, colorTerm: string | undefined): boolean {
   return platform === "win32" || /^(truecolor|24bit)$/i.test(colorTerm ?? "");
 }
 
-/** 强调色：雾蓝 #7AA2D6；终端不支持时用普通的青色 */
-export const accent = supportsTrueColor(process.platform, process.env.COLORTERM) ? sgr("38;2;122;162;214", 39) : sgr(36, 39);
+const trueColor = supportsTrueColor(process.platform, process.env.COLORTERM);
+/** 低饱和度的颜色；终端不支持时用最接近的普通颜色 */
+const tone = (rgb: string, fallback: number) => sgr(trueColor ? `38;2;${rgb}` : fallback, 39);
+/** 强调色：雾蓝 #7AA2D6 */
+export const accent = tone("122;162;214", 36);
+/** 成功 #8FB996 */
+export const green = tone("143;185;150", 32);
+/** 失败 #D08787 */
+export const red = tone("208;135;135", 31);
+/** 提醒 #D6B97A */
+export const yellow = tone("214;185;122", 33);
 
 /** 按显示宽度补齐（中文占两格） */
 export function padTo(text: string, width: number): string {
@@ -54,20 +62,41 @@ export function fitLine(line: string, width: number): string {
 export function wrapText(text: string, width: number): string[] {
   const lines = [""];
   for (const ch of text) {
-    if (Bun.stringWidth(lines.at(-1)! + ch, { ambiguousIsNarrow: false }) > width) lines.push("");
+    if (Bun.stringWidth(lines.at(-1)! + ch, { ambiguousIsNarrow: false }) > width) {
+      lines.push("");
+      // 折行处的空格不留到下一行开头
+      if (ch === " ") continue;
+    }
+    if (ch === " " && lines.length > 1 && lines.at(-1) === "") continue;
     lines[lines.length - 1] += ch;
   }
   return lines;
 }
 
-/** 结果文字里行首的 ✓ ✗ ⚠ 上色，清单来源用灰色 */
+/** 提到的命令，如 kp apply owner/repo */
+const COMMAND = /(?<![\w-])(?:kp (?:apply|check|update|reset|help)|gh auth login)(?: [\w.:/\\"@-]+)*/g;
+
+/** 一行文字上色：行首标记用对应的颜色，次要信息用灰色，要运行的命令用强调色 */
+export function paintLine(line: string): string {
+  const secondary = line.match(/^(?:改动前的设置(备份)在 |(预览，不会改动本机。)?(清单)：)(.*)$/);
+  if (secondary) return gray(`${secondary[2] ?? ""}${secondary[1] ?? secondary[3]}  ${secondary[4]}`);
+  return line
+    .replace(COMMAND, (c) => accent(c))
+    .replace(/^✓/, green("✓"))
+    .replace(/^✗/, red("✗"))
+    // ⚠ 在很多终端里会变成彩色表情，还占两格
+    .replace(/^⚠/, yellow("!"));
+}
+
+/** 终端里的结果文字：和勾选、进度画面一样缩进两格 */
 export function paint(text: string): string {
   return text
-    .replace(/^✓/gm, green("✓"))
-    .replace(/^✗/gm, red("✗"))
-    .replace(/^⚠/gm, yellow("⚠"))
-    .replace(/^(?:预览，不会改动本机。)?清单：.*$/gm, (line) => gray(line));
+    .split("\n")
+    .map((l) => (l === "" ? "" : `  ${paintLine(l)}`))
+    .join("\n");
 }
+
+export const stripColor = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
 
 /** 行数超过高度时只显示 focus 附近的部分 */
 export function windowAround<T>(lines: T[], focus: number, height: number): T[] {
@@ -137,7 +166,7 @@ export function createScreen(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStrea
     columns,
     rows: () => stdout.rows || 24,
     draw(lines) {
-      const next = lines.map((l) => fitLine(noColor ? l.replace(/\x1b\[[0-9;]*m/g, "") : l, columns() - 1));
+      const next = lines.map((l) => fitLine(noColor ? stripColor(l) : l, columns() - 1));
       // 一次写完，不会闪
       stdout.write(`${begin()}${home()}${next.map((l) => `${l}\x1b[K`).join("\n")}\x1b[J`);
       drawn = next;
@@ -150,6 +179,7 @@ export function createScreen(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStrea
       if (live) stdout.write("\n");
       end();
     },
+    print: (lines) => void stdout.write(`${lines.map((l) => (noColor ? stripColor(l) : l)).join("\n")}\n`),
     readKeys(onKey) {
       return new Promise((resolve, reject) => {
         const finish = (settle: () => void) => {

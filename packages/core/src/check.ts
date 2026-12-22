@@ -494,7 +494,7 @@ function managedNotice(items: AnyItem[]): string[] {
     .filter((i) => i.managedMismatch)
     .map(
       (i) =>
-        `⚠ ${i.displayName} 正在用 ${i.origin?.label} 的 ${i.actualVersion}；清单的 ${wantedOf(i)} ${hasWanted(i) ? "已装好，但没有生效" : "还没有装"}`,
+        `⚠ ${i.displayName} 正在用 ${i.origin?.label} 的 ${i.actualVersion}，清单的 ${wantedOf(i)} ${hasWanted(i) ? "没有生效" : "还没有装"}`,
     );
 }
 
@@ -527,6 +527,16 @@ export function formatShadowedVersions(report: CheckReport): string | undefined 
 /** 装完后确认过、能用到清单版本的项目（用户自己用 nvm 等管理的不算） */
 export function usableVersions(report: CheckReport): string[] {
   return allItems(report).filter((i) => i.ok && i.actualVersion && !i.managedMismatch).map((i) => `${i.displayName} ${i.actualVersion}`);
+}
+
+/** 确定没有生效的项目（清单里的名称）：用的是 nvm 等管理的、别处装的，或被 Windows 自带的假程序挡住。没能确认的不算，打开新终端可能就好了 */
+export function inactiveNames(report: CheckReport): Set<string> {
+  return new Set(allItems(report).filter((i) => i.managedMismatch || isShadowed(i) || (i.failure === "not-found" && i.storeAlias)).map((i) => i.name));
+}
+
+/** 清单里的名称 → 显示用的名称（如 npm:@salesforce/cli → sf） */
+export function displayNames(report: CheckReport): Map<string, string> {
+  return new Map(allItems(report).map((i) => [i.name, i.displayName]));
 }
 
 /** 已装好但没能确认的项目：运行超时，或还找不到命令 */
@@ -573,6 +583,103 @@ function needsApply(i: AnyItem): boolean {
   }
 }
 
+export interface CheckRow {
+  name: string;
+  wanted?: string;
+  text: string;
+  /** false：只需要知道，不算不一致 */
+  failed: boolean;
+}
+
+export interface CheckDetails {
+  source: string;
+  warnings: string[];
+  rows: CheckRow[];
+  /** 正常的数量，如「其余 2 项正常」 */
+  okText?: string;
+  /** 没有可检查的内容时的说明 */
+  emptyText?: string;
+  fixes: string[];
+}
+
+/** 清单要求的版本单独成一列时用，不重复写版本 */
+function failureDetail(i: AnyItem): string {
+  switch (i.failure) {
+    case "mismatch":
+      return `现在用的是 ${i.actualVersion}${originText(i.origin)}`;
+    case "not-default":
+      return "已装好，但没设为默认版本";
+    case "missing":
+    case undefined:
+      return "未安装";
+    default:
+      return failureText(i);
+  }
+}
+
+/** 检查结果的各个部分，供终端画面分列显示 */
+export function checkDetails(report: CheckReport): CheckDetails {
+  const items = allItems(report);
+  const missing = report.packages.filter((p) => p.status === "install");
+  const failed = items.filter((i) => !i.ok);
+  const rows: CheckRow[] = [
+    ...missing.map((p) => ({ name: p.id, text: "未安装", failed: true })),
+    ...failed.map((i) => ({ name: i.displayName, wanted: wantedOf(i), text: failureDetail(i), failed: true })),
+    ...items
+      .filter((i) => i.managedMismatch)
+      .map((i) => ({
+        name: i.displayName,
+        wanted: wantedOf(i),
+        text: `${hasWanted(i) ? "没有生效" : "未安装"}，正在用 ${i.origin?.label} 的 ${i.actualVersion}`,
+        failed: false,
+      })),
+    ...items.filter((i) => i.ok && i.warning).map((i) => ({ name: i.displayName, wanted: i.actualVersion, text: "版本正确，但不是 kitport 装的", failed: false })),
+  ];
+  const fixes = fixSteps(report);
+  // 全是没装的才说「安装」，其他情况还包括设默认版本等
+  const onlyMissing = failed.every((i) => i.failure === "missing" || i.failure === undefined);
+  const okCount = countOk(report);
+  return {
+    source: report.sources.map(shortSource).join(" → "),
+    warnings: report.warnings.length > 0 ? [...report.warnings, "以下结果可能不准确。"] : [],
+    rows,
+    okText: okCount === 0 ? undefined : rows.length > 0 ? `其余 ${okCount} 项正常` : `和清单一致（${okCount} 项）`,
+    emptyText: okCount + rows.length === 0 ? emptyText(report) : undefined,
+    fixes: fixes.length === 1 && fixes[0] === "运行 kp apply" ? [`运行 kp apply ${onlyMissing ? "安装" : "处理"}`] : fixes,
+  };
+}
+
+function countOk(report: CheckReport): number {
+  return (
+    report.packages.filter((p) => p.status === "installed").length +
+    allItems(report).filter((i) => i.ok && !i.warning && !i.managedMismatch).length
+  );
+}
+
+function emptyText(report: CheckReport): string {
+  return report.packages.length > 0 ? `清单里的内容都不适用于 ${platformLabel(report.platform)}。` : "清单是空的，没有需要检查的内容。";
+}
+
+/** 怎么修，按顺序：先安装，再处理 PATH */
+function fixSteps(report: CheckReport): string[] {
+  const failed = allItems(report).filter((i) => !i.ok);
+  const byApply = [...report.packages.filter((p) => p.status === "install").map((p) => p.id), ...failed.filter(needsApply).map((i) => i.displayName)];
+  const others = [
+    ...pathSteps(failed),
+    ...aliasSteps(failed.filter((i) => i.storeAlias === "manual")),
+    ...failed
+      .filter((i) => i.failure === "not-found" && (!i.storeAlias || i.storeAlias === "terminal"))
+      .map((i) => `打开新终端再试 ${i.displayName}；还不行就运行 kp apply`),
+    ...failed
+      .filter((i) => i.failure === "timeout")
+      .map((i) => {
+        const spec = (i.kind === "runtime" ? RUNTIME_PROBES : TOOL_PROBES)[i.name.toLowerCase()]!;
+        return `在终端里运行 ${spec.command} ${spec.args.join(" ")}，看看卡在哪里`;
+      }),
+  ];
+  return [...(byApply.length > 0 ? [`运行 kp apply${others.length > 0 ? `，处理 ${byApply.join("、")}` : ""}`] : []), ...others];
+}
+
 /**
  * 检查结果：✗ 不一致的和怎么修 → ⚠ 只需知道的 → ✓ 其余数量。
  * 原因写在每一项后面，修法里不重复；正常的只写数量。
@@ -581,8 +688,7 @@ export function formatCheckReport(report: CheckReport): string {
   const items = allItems(report);
   const missingPkgs = report.packages.filter((p) => p.status === "install");
   const failed = items.filter((i) => !i.ok);
-  const okCount =
-    report.packages.filter((p) => p.status === "installed").length + items.filter((i) => i.ok && !i.warning && !i.managedMismatch).length;
+  const okCount = countOk(report);
 
   const blocks: string[] = [`清单：${report.sources.map(shortSource).join(" → ")}`];
   if (report.warnings.length > 0) blocks.push([...report.warnings.map((w) => `⚠ ${w}`), "以下结果可能不准确。"].join("\n"));
@@ -594,22 +700,7 @@ export function formatCheckReport(report: CheckReport): string {
   if (rows.length > 0) {
     blocks.push([`✗ ${rows.length} 项和清单不一致`, ...rows.map(([name, text]) => `· ${name}：${text}`)].join("\n"));
 
-    const byApply = [...missingPkgs.map((p) => p.id), ...failed.filter(needsApply).map((i) => i.displayName)];
-    const others = [
-      ...pathSteps(failed),
-      ...aliasSteps(failed.filter((i) => i.storeAlias === "manual")),
-      ...failed
-        .filter((i) => i.failure === "not-found" && (!i.storeAlias || i.storeAlias === "terminal"))
-        .map((i) => `打开新终端再试 ${i.displayName}；还不行就运行 kp apply`),
-      ...failed
-        .filter((i) => i.failure === "timeout")
-        .map((i) => {
-          const spec = (i.kind === "runtime" ? RUNTIME_PROBES : TOOL_PROBES)[i.name.toLowerCase()]!;
-          return `在终端里运行 ${spec.command} ${spec.args.join(" ")}，看看卡在哪里`;
-        }),
-    ];
-    // 先安装，再处理 PATH
-    const steps = [...(byApply.length > 0 ? [`运行 kp apply${others.length > 0 ? `，处理 ${byApply.join("、")}` : ""}`] : []), ...others];
+    const steps = fixSteps(report);
     blocks.push(steps.length === 1 ? `怎么修：${steps[0]}` : ["怎么修：", ...steps.map((t, n) => `${n + 1}. ${t}`)].join("\n"));
   }
 
@@ -621,7 +712,7 @@ export function formatCheckReport(report: CheckReport): string {
 
   if (okCount > 0) blocks.push(rows.length + notices.length > 0 ? `✓ 其余 ${okCount} 项正常` : `✓ 和清单一致（${okCount} 项）`);
   else if (rows.length + notices.length === 0) {
-    blocks.push(report.packages.length > 0 ? `清单里的内容都不适用于 ${platformLabel(report.platform)}。` : "清单是空的，没有需要检查的内容。");
+    blocks.push(emptyText(report));
   }
   return blocks.join("\n");
 }

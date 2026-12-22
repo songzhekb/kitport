@@ -16,7 +16,7 @@ export function fitPage(header: string[], body: string[], focus: number, footer:
 }
 
 export function noteLines(notes: Note[], columns: number): string[] {
-  return notes.flatMap((n) => wrapText(n.text, Math.max(10, columns - 4)).map((l) => `  ${(n.warn ? yellow : gray)(l)}`));
+  return notes.flatMap((n) => wrapText(n.text.replace(/^⚠/, "!"), Math.max(10, columns - 4)).map((l) => `  ${(n.warn ? yellow : gray)(l)}`));
 }
 
 export interface PickRow {
