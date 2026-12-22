@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createFakeSys } from "@kitport/core";
+import { resolve } from "node:path";
 import { runCli } from "../src/main.ts";
 
 // 真机反馈（2026-12-22）：Windows 自带的假 python 排在 mise 前面，装好了也用不到
@@ -9,7 +10,7 @@ const SHIMS = `${HOME}\\AppData\\Local\\mise\\shims`;
 const RAW_APPS = "%LOCALAPPDATA%\\Microsoft\\WindowsApps";
 const USER = "HKCU\\Environment\\Path";
 const SYSTEM = "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment\\Path";
-const MANIFEST = "C:\\kit\\kit.yaml";
+const MANIFEST = resolve(process.cwd(), "team.kit.yaml"); // 各系统都是绝对路径
 
 /** 按 PATH 顺序找 python 的电脑；store：fake = 自带的占位程序，real = 真从微软商店装的 */
 function pc(options: { user?: string; system?: string; store?: "fake" | "real"; installed?: boolean } = {}) {
