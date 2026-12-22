@@ -24,6 +24,16 @@ describe("bun run demo 的模拟电脑", () => {
     }
   });
 
+  test("开发工具和软件都装好并确认过时，不再要求运行 kp check；有软件没装好时仍然提示", async () => {
+    const [done] = await run("new", "apply --yes");
+    expect(done!.out).toContain("打开新终端就能用。");
+    expect(done!.out).not.toContain("kp check");
+    const [nvm] = await run("nvm", "apply --yes");
+    expect(nvm!.out).toContain("打开新终端，就能用 python、pnpm、zed、jq。");
+    const [fail] = await run("fail", "apply --yes");
+    expect(fail!.out).toContain("kp check");
+  });
+
   test("清空后回到没装过的样子，可以重新安装", async () => {
     const results = await run("new", "apply --yes", "reset --yes", "check demo.kit.yaml", "apply --yes", "check");
     expect(codes(results)).toEqual([0, 0, 1, 0, 0]);

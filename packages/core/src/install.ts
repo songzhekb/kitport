@@ -9,6 +9,7 @@ import type { ApplyPlan } from "./apply.ts";
 import { backupStamp, failureReason, joinFor, platformLabel, shortSource, wingetInstall, wingetInstallOk } from "./common.ts";
 import { proxyEnvFor } from "./network.ts";
 import { createProgressParser, InstallProgress, type ProgressSink } from "./progress.ts";
+import type { MachineState } from "./scan.ts";
 import type { InstalledRecord } from "./state.ts";
 import type { Sys } from "./sys.ts";
 
@@ -229,6 +230,18 @@ export function installedRecords(plan: ApplyPlan, result: InstallResult): Instal
   });
 }
 
+/** 把这次装好的软件加进扫描结果；不重新扫描，winget export 要好几秒 */
+export function withInstalledPackages(state: MachineState, plan: ApplyPlan, result: InstallResult): MachineState {
+  const next = { ...state, wingetIds: new Set(state.wingetIds), brewFormulas: new Set(state.brewFormulas), brewCasks: new Set(state.brewCasks) };
+  const lists = { winget: next.wingetIds, brew: next.brewFormulas, cask: next.brewCasks };
+  for (const { step, status } of result.results) {
+    if (step.kind !== "package" || status !== "done") continue;
+    const installer = plan.packages.find((p) => p.id === step.name)!.installer!;
+    lists[installer.kind].add(installer.name.toLowerCase());
+  }
+  return next;
+}
+
 export interface SummaryOptions {
   /** 实际运行过、确认能用的项目；只在这次没有安装内容（只改了 PATH）时列出 */
   usable?: string[];
@@ -240,8 +253,6 @@ export interface SummaryOptions {
   confirmed?: boolean;
   /** 这次改动前的备份所在的文件夹；没有备份时不写 */
   backupDir?: string;
-  /** 终端画面：「下一步」前空一行 */
-  spaced?: boolean;
 }
 
 /** 安装完成页：结论 → 要用户留意的 → 下一步。装了什么在前面的清单和进度里已经有，不重复 */
@@ -267,9 +278,14 @@ export function formatInstallSummary(result: Pick<InstallResult, "results">, opt
     const { working } = options;
     // 有的没有生效时只写真正能用的，不笼统地说「就能用」
     const open = working === undefined ? "打开新终端就能用" : working.length > 0 ? `打开新终端，就能用 ${working.join("、")}` : undefined;
-    if (open) next.push(`${open}${options.confirmed ? "。" : "，再运行 kp check 确认。"}`);
+    if (open) {
+      const text = `${open}${options.confirmed ? "。" : "，再运行 kp check 确认。"}`;
+      // 没有别的要说时，和「完成」写成一行
+      if (blocks.length === 1 && blocks[0] === "✓ 完成") blocks[0] = `✓ 完成，${text}`;
+      else next.push(text);
+    }
   }
   if (options.backupDir) next.push(`改动前的设置备份在 ${options.backupDir}`);
-  if (next.length > 0) blocks.push(`${options.spaced ? "\n" : ""}${next.join("\n")}`);
+  if (next.length > 0) blocks.push(next.join("\n"));
   return blocks.join("\n");
 }

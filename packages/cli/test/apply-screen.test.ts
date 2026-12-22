@@ -62,23 +62,18 @@ describe("kp apply 的勾选画面", () => {
   test("默认全部勾选，回车就安装；准备工作和内容连成一个列表，结束后每项留一行结果", async () => {
     const { code, frames, kept, installs, out, busy } = await run(machine(), "\r");
     expect(frames[0]!.split("\n").map((l) => l.trimEnd())).toEqual([
-      "",
-      "  选择要安装的内容",
-      `  清单  ${MANIFEST.split(/[\\/]/).at(-1)}`,
-      "",
+      `  选择要安装的内容   清单  ${MANIFEST.split(/[\\/]/).at(-1)}`,
       "  开发工具",
       "❯ ● node   22.11.0",
       "  ● pnpm   9",
-      "",
       "  软件（较慢；可能会弹出管理员授权窗口，请选「是」）",
       "  ● zed    ZedIndustries.Zed",
       "  ● jq     jqlang.jq",
       "",
       "  会先安装需要用到的 mise",
       "  会修改用户 PATH",
-      "",
       "  已选 4 项",
-      "  ↑↓ 移动   空格 勾选   s 只装开发工具   回车 安装   Esc 取消",
+      "  ↑↓ 移动   空格 勾选   回车 安装   q 取消",
     ]);
     expect(code).toBe(0);
     expect(installs).toEqual(["jdx.mise", "node@22.11.0", "node@22.11.0", "npm:pnpm@9", "ZedIndustries.Zed", "jqlang.jq"]);
@@ -87,13 +82,18 @@ describe("kp apply 的勾选画面", () => {
     expect(out).toContain("✓ 完成");
     // 安装进度不显示已用时间（见 PLAN.md）
     expect(kept[0]).not.toMatch(/\d+\.\ds/);
+    // 每页最多空一行，不在开头
+    for (const f of [...frames, ...kept]) {
+      expect(f).not.toStartWith("\n");
+      expect(f.trimEnd().split("\n").filter((l) => l.trim() === "").length).toBeLessThanOrEqual(1);
+    }
     // 画面上有了，不再输出编号清单
     expect(out).not.toContain("1. node");
     expect(busy).toContain("正在扫描本机已安装的软件和运行环境…");
   });
 
   test("取消时什么都不装", async () => {
-    for (const input of ["\x1b", "\x03", "", " \x1b"]) {
+    for (const input of ["q", "Q", "\x1b", "\x03", "", " q"]) {
       const sys = machine();
       const { code, installs, out } = await run(sys, input);
       expect(code).toBe(0);
@@ -103,8 +103,7 @@ describe("kp apply 的勾选画面", () => {
     }
   });
 
-  test("s 只装开发工具；取消勾选所有开发工具后，不再装 mise、不改 PATH，说明也跟着变", async () => {
-    expect((await run(machine(), "s\r")).installs).toEqual(["jdx.mise", "node@22.11.0", "node@22.11.0", "npm:pnpm@9"]);
+  test("取消勾选所有开发工具后，不再装 mise、不改 PATH，说明也跟着变", async () => {
     const sys = machine();
     const { installs, frames } = await run(sys, " \x1b[B \r");
     expect(installs).toEqual(["ZedIndustries.Zed", "jqlang.jq"]);
@@ -160,20 +159,32 @@ describe("kp apply 的勾选画面", () => {
 });
 
 describe("共用画面", () => {
-  test("进度条只增不减，按下载比例前进；窄窗口里状态仍然看得到", () => {
+  test("每行写明状态，不另外显示进度条；窄窗口里状态仍然看得到", () => {
     const { screen, frames } = fakeScreen("");
     const view = createProgressView([{ name: "java", detail: "zulu-21.54.201.0、zulu-17.70.201.0" }, { name: "jq" }], { ...screen, columns: () => 40 });
     view.begin(0, "正在安装");
-    view.update(0, "已下载 45%", 0.4);
+    view.update(0, "已下载 45%");
     view.pause();
     view.resume();
-    expect(frames.at(-1)).toContain("已下载 45%");
-    expect(Bun.stringWidth(frames.at(-1)!.split("\n")[1]!)).toBeLessThan(40);
-    const filled = (f: string) => f.split("█").length;
-    expect(filled(frames.at(-1)!)).toBeGreaterThan(filled(frames[0]!));
+    const lines = frames.at(-1)!.split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain("已下载 45%");
+    expect(Bun.stringWidth(lines[0]!)).toBeLessThan(40);
     view.end(0, false);
     view.finish();
     expect(frames.at(-1)).toMatch(/· jq .*没有执行/);
+  });
+
+  test("窗口放不下全部项目时才写完成了几项", () => {
+    const { screen, frames } = fakeScreen("", 8);
+    const view = createProgressView(Array.from({ length: 12 }, (_, i) => ({ name: `item${i}` })), screen);
+    view.begin(0, "正在安装");
+    view.end(0, false);
+    view.begin(1, "正在安装");
+    expect(frames.at(-1)).toContain("已完成 1/12");
+    expect(frames.at(-1)).toContain("item1");
+    expect(frames.at(-1)!.split("\n").length).toBeLessThan(8);
+    view.finish();
   });
 
   test("放不下时先去掉头部，保留正文和最后的按键提示", () => {
@@ -210,9 +221,7 @@ describe("共用画面", () => {
     };
     const plain = (columns: number) => checkLines(details, columns).map((l) => Bun.stripANSI(l));
     expect(plain(80)).toEqual([
-      "",
       "  清单  kit.yaml",
-      "",
       "  ✗ pnpm   9         未安装",
       "  ! node   22.11.0   没有生效，正在用 nvm 的 24.22.1",
       "  ✓ 其余 2 项正常",
@@ -220,8 +229,8 @@ describe("共用画面", () => {
       "  运行 kp apply 安装",
     ]);
     const narrow = plain(42);
-    expect(narrow).toHaveLength(9);
+    expect(narrow).toHaveLength(7);
     for (const l of narrow) expect(Bun.stringWidth(l)).toBeLessThan(42);
-    expect(narrow[5]).toMatch(/^ {21}\S/);
+    expect(narrow[3]).toMatch(/^ {21}\S/);
   });
 });

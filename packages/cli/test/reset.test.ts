@@ -174,21 +174,18 @@ describe("kp reset 的勾选画面", () => {
     const { code, removed, frames, kept, out } = await runScreen(machine(RECORDS), "\ryes\r");
     expect(code).toBe(0);
     expect(frames[0]!.split("\n").map((l) => l.trimEnd())).toEqual([
-      "",
       "  选择要删除的内容",
-      "",
       "  kitport 装的",
       "❯ ● node     22.11.0",
       "  ● jq",
       "  ● mise     版本管理工具",
-      "",
       "  其他已有的",
       "  ○ python   3.12.7（由 mise 安装）",
       "  ○ git",
       "  ○ gh       包括 GitHub 登录",
       "",
       "  已选 3 项",
-      "  ↑↓ 移动   空格 勾选   回车 下一步   Esc 取消",
+      "  ↑↓ 移动   空格 勾选   回车 下一步   q 取消",
     ]);
     expect(frames[1]).toContain("将删除 3 项，不能撤销");
     expect(frames[1]).toContain("同时恢复用户 PATH");
@@ -202,7 +199,7 @@ describe("kp reset 的勾选画面", () => {
   });
 
   test("Esc、Ctrl+C、输入被关闭、没输入完整的 yes：都不删除", async () => {
-    for (const input of [ESC, "\x03", "", "\r", "\ry\r", "\r\r", `\ryes${ESC}`, "\ryes\x03", "yes"]) {
+    for (const input of ["q", ESC, "\x03", "", "\r", "\ry\r", "\r\r", `\ryes${ESC}`, "\ryes\x03", "yes"]) {
       const sys = machine(RECORDS);
       const { code, removed, out } = await runScreen(sys, input);
       expect(code).toBe(0);
@@ -217,6 +214,14 @@ describe("kp reset 的勾选画面", () => {
     expect(onlyJq.removed).toEqual(["winget uninstall --id jqlang.jq"]);
     const withGh = await runScreen(machine([RECORDS[1]!]), `${UP} \ryes\r`);
     expect(withGh.removed).toEqual(["winget uninstall --id jqlang.jq", "gh auth logout --hostname", "winget uninstall --id GitHub.cli"]);
+  });
+
+  test("确认页输入 no 返回勾选页，勾选还在；直接回车或输错时提示重新输入", async () => {
+    const { removed, frames } = await runScreen(machine(RECORDS), "\rno\r\r\rye\ryes\r");
+    expect(frames[1]).toContain("输入 yes 删除，no 返回：");
+    expect(frames[4]).toContain("已选 3 项");
+    expect(frames.filter((f) => f.includes("请输入 yes 或 no")).length).toBeGreaterThanOrEqual(2);
+    expect(removed).toHaveLength(3);
   });
 
   test("没有记录时什么都不勾选，不能直接往下走", async () => {

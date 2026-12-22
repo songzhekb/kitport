@@ -55,6 +55,7 @@ import {
   suggestGitHubRef,
   unconfirmedNames,
   usableVersions,
+  withInstalledPackages,
   withoutSteps,
   selfUpdate,
   findNewVersion,
@@ -585,7 +586,6 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
           {
             usable: report && usableVersions(report),
             working: report && workingNames(results, report),
-            spaced: screen !== undefined,
             notice: reportNotice(report),
             confirmed: report?.ok,
             backupDir: backupPath?.replace(/[\\/][^\\/]+$/, ""),
@@ -606,7 +606,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO): Promise<number>
   await addInstalled(sys, machine.warnings.length > 0 ? [] : records);
   const report = miseUnavailable
     ? undefined
-    : await checkActualVersions(manifest, await rescanMise(sys, machine), deps.miseShimsDir, sys, io);
+    : await checkActualVersions(manifest, withInstalledPackages(await rescanMise(sys, machine), plan, installResult), deps.miseShimsDir, sys, io);
   backupPath ??= installResult.miseConfigBackup;
   await finish(installResult.results, report);
   return depsOk && installResult.ok ? 0 : 1;

@@ -15,7 +15,6 @@ export interface PickInstallOptions {
 export async function pickInstall({ source, rows, notes }: PickInstallOptions, screen: Screen): Promise<InstallStep[] | undefined> {
   const picked = new Set(rows);
   const skipped = () => rows.filter((r) => !picked.has(r)).map((r) => r.step);
-  const isDev = (r: ReviewRow) => r.step.kind !== "package";
   const list = createPickList(screen, {
     title: "选择要安装的内容",
     subtitle: source.replace("：", "  "),
@@ -23,7 +22,6 @@ export async function pickInstall({ source, rows, notes }: PickInstallOptions, s
     picked,
     enter: "安装",
     notes: () => (picked.size > 0 ? notes(skipped()) : []),
-    shortcut: rows.some(isDev) && !rows.every(isDev) ? { key: "s", label: "只装开发工具", pick: isDev } : undefined,
   });
   try {
     list.draw();
@@ -37,9 +35,6 @@ export async function pickInstall({ source, rows, notes }: PickInstallOptions, s
     screen.clear();
   }
 }
-
-/** 下载占单项进度的比例，其余是解压和安装（没有数据，装完时一次加上） */
-const DOWNLOAD_SHARE = 0.9;
 
 export interface InstallProgressView extends ProgressSink {
   finish: () => void;
@@ -69,7 +64,7 @@ export function showInstallProgress(deps: string[], steps: InstallStep[], screen
     },
     update(fraction) {
       if (current === undefined || fraction === undefined) return;
-      view.update(current, fraction >= 1 ? "正在安装" : `已下载 ${Math.floor(fraction * 100)}%`, fraction * DOWNLOAD_SHARE);
+      view.update(current, fraction >= 1 ? "正在安装" : `已下载 ${Math.floor(fraction * 100)}%`);
     },
     note: (text) => view.note({ text, warn: true }),
     end(error) {
