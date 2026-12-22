@@ -72,6 +72,14 @@ export function showInstallProgress(deps: string[], steps: InstallStep[], screen
       if (current !== undefined) view.end(current, error !== undefined);
       current = undefined;
     },
+    putBack() {
+      view.note(undefined);
+      if (current !== undefined) {
+        view.reset(current);
+        waiting.add(current);
+      }
+      current = undefined;
+    },
     finish: view.finish,
   };
 }

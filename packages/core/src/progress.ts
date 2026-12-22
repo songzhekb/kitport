@@ -16,6 +16,8 @@ export interface ProgressSink {
   /** 补充一行说明（不影响进度） */
   note(text: string): void;
   end(error?: string): void;
+  /** 这一项先不装了，放回等待：别的先下载好了 */
+  putBack(): void;
 }
 
 /** 下载占单项进度的比例，其余是解压和安装（没有数据，装完时一次加上） */
@@ -55,6 +57,10 @@ export class InstallProgress implements ProgressSink {
   note(text: string): void {
     this.output.status?.(undefined);
     this.output.line?.(text);
+  }
+
+  putBack(): void {
+    this.output.status?.(undefined);
   }
 
   end(error?: string): void {

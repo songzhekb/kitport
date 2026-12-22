@@ -10,6 +10,8 @@ export interface InstallTiming {
   totalMs: number;
   /** 其中等下载的毫秒数；不知道时不写 */
   waitMs?: number;
+  /** 用的是提前下载好的文件 */
+  prefetched?: boolean;
 }
 
 export interface InstallLog {

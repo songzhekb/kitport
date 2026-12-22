@@ -619,7 +619,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
   if (problemText) io.out(problemText);
   const totalMs = Date.now() - startedAt.getTime();
   if (installResult) {
-    const items = installResult.results.map((r) => ({ name: r.step.name, kind: r.step.kind, ok: r.status === "done", totalMs: r.totalMs ?? 0, waitMs: r.waitMs }));
+    const items = installResult.results.map((r) => ({ name: r.step.name, kind: r.step.kind, ok: r.status === "done", totalMs: r.totalMs ?? 0, waitMs: r.waitMs, prefetched: r.prefetched }));
     await saveInstallLog(sys, { version: VERSION, startedAt: startedAt.toISOString(), totalMs, items });
   }
 

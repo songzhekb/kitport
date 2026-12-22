@@ -31,9 +31,11 @@ export interface InstallStepResult {
   error?: string;
   /** 这次真正装上的（不是本来就有的），记下来供 kp reset 使用 */
   fresh?: boolean;
-  /** 这一项用了多少毫秒，其中等下载用了多少 */
+  /** 这一项用了多少毫秒，其中开始安装前等下载用了多少 */
   totalMs?: number;
   waitMs?: number;
+  /** 用的是提前下载好的文件；没有提前下载这一步时不写 */
+  prefetched?: boolean;
 }
 
 export interface InstallResult {
@@ -145,19 +147,22 @@ export async function executeInstallPlan(
       : [];
   const prefetch = downloadIds.length > 0 && (await has("winget")) ? startPrefetch(sys, downloadIds, PACKAGE_TIMEOUT_MS) : undefined;
 
-  const runStep = async (step: InstallStep): Promise<void> => {
+  const wingetId = (step: InstallStep) => (step.kind === "package" ? plan.packages.find((p) => p.id === step.name)?.installer?.name : undefined);
+
+  const beginStep = (step: InstallStep) => {
     const onWindows = step.kind === "package" && plan.platform === "windows";
-    progress.begin(
-      stepLabel(step),
-      onWindows ? "如果弹出管理员授权窗口，请选「是」" : undefined,
-    );
-    const startedAt = Date.now();
-    let waitMs: number | undefined;
-    let downloaded: string | undefined;
+    progress.begin(stepLabel(step), onWindows ? "如果弹出管理员授权窗口，请选「是」" : undefined);
+  };
+
+  /** waitMs：开始安装前等下载用了多久；没有提前下载时为 undefined */
+  const runStep = async (step: InstallStep, startedAt: number, waitMs?: number): Promise<void> => {
+    const id = wingetId(step);
+    const downloaded = id === undefined ? undefined : prefetch?.file(id);
+    if (downloaded) progress.update(1);
     const parse = createProgressParser(step.kind === "runtime" ? step.detail.split(", ").length : 1);
     const onOutput = (chunk: string) => progress.update(downloaded ? 1 : parse(chunk));
     const finish = (status: "done" | "failed", error?: string, fresh = status === "done") => {
-      results.push({ step, status, error, fresh, totalMs: Date.now() - startedAt, waitMs });
+      results.push({ step, status, error, fresh, totalMs: Date.now() - startedAt, waitMs, prefetched: waitMs === undefined ? undefined : downloaded !== undefined });
       progress.end(status === "done" ? undefined : (error ?? "失败"));
     };
 
@@ -168,11 +173,6 @@ export async function executeInstallPlan(
       if (!(await has(command))) {
         finish("failed", `找不到 ${command}`);
         return;
-      }
-      if (prefetch && installer.kind === "winget") {
-        downloaded = await prefetch.wait(installer.name, (fraction) => progress.update(fraction));
-        waitMs = Date.now() - startedAt;
-        progress.update(downloaded ? 1 : undefined);
       }
       // winget 不读 HTTPS_PROXY（用系统代理），传 proxyEnv 只对 brew 有效
       const execOptions = { env: proxyEnv, timeoutMs: PACKAGE_TIMEOUT_MS, onOutput };
@@ -225,8 +225,34 @@ export async function executeInstallPlan(
     else finish("failed", failureReason(res, MISE_TIMEOUT_MS));
   };
 
-  for (const step of steps) {
-    await runStep(step);
+  const pending = [...steps];
+  while (pending.length > 0) {
+    const startedAt = Date.now();
+    let step = pending[0]!;
+    let waitMs: number | undefined;
+    // 运行环境和工具排在最前面，按顺序装；软件先装已经下载好的
+    if (prefetch && step.kind === "package") {
+      const ids = pending.map((s) => wingetId(s)!);
+      const pick = () => {
+        const id = prefetch.next(ids);
+        return pending.find((s) => wingetId(s) === id)!;
+      };
+      step = pick();
+      beginStep(step);
+      const shown = wingetId(step)!;
+      if (prefetch.downloading(shown)) {
+        await prefetch.waitAny(ids, shown, (fraction) => progress.update(fraction));
+        const ready = pick();
+        if (ready !== step) {
+          progress.putBack();
+          step = ready;
+          beginStep(step);
+        }
+      }
+      waitMs = Date.now() - startedAt;
+    } else beginStep(step);
+    pending.splice(pending.indexOf(step), 1);
+    await runStep(step, startedAt, waitMs);
     // 装好一项就告诉调用方：中途按 Ctrl+C 时，前面的已经记录下来
     await options.onStepDone?.(results.at(-1)!);
   }
