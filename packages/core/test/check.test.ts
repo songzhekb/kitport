@@ -3,10 +3,12 @@ import {
   actualVersionMatches,
   checkMachine,
   classifyExecutableOrigin,
+  checkDetails,
   createFakeSys,
   formatCheckReport,
   formatShadowedVersions,
   isConfirmed,
+  onlySelected,
   parseJavaVersion,
   parseZuluBuildVersion,
 } from "../src/index.ts";
@@ -102,7 +104,7 @@ describe("checkMachine + formatCheckReport", () => {
 
     const text = formatCheckReport(report);
     expect(text).toBe(
-      "清单：team.kit.yaml\n✓ 和清单一致（4 项）",
+      "清单：team.kit.yaml\n✓ 软件和开发环境都和清单一致（4 项）",
     );
   });
 
@@ -201,9 +203,9 @@ describe("checkMachine + formatCheckReport", () => {
     expect(report.ok).toBe(false);
     const text = formatCheckReport(report);
     expect(text).toContain("✗ 3 项和清单不一致");
-    expect(text).toContain("· java：缺少 zulu-17");
-    expect(text).toContain("· go：未安装（要求 1.23）");
-    expect(text).toContain("· sf：未安装（要求 2）");
+    expect(text).toContain("• java：缺少 zulu-17");
+    expect(text).toContain("• go：未安装（要求 1.23）");
+    expect(text).toContain("• sf：未安装（要求 2）");
     // 三项合成一步
     expect(text).toEndWith("怎么修：运行 kp apply");
   });
@@ -284,7 +286,7 @@ describe("checkMachine + formatCheckReport", () => {
     );
     expect(report.ok).toBe(false);
     const text = formatCheckReport(report);
-    expect(text).toContain("· sf：运行没有反应（C:\\Users\\test");
+    expect(text).toContain("• sf：运行没有反应（C:\\Users\\test");
     expect(text).toContain("怎么修：在终端里运行 sf --version");
     expect(text).not.toContain("未找到命令");
     expect(sys.execCalls.find((c) => c.command === "sf")?.options.timeoutMs).toBe(15000);
@@ -333,9 +335,9 @@ describe("formatCheckReport 分组与合并修复步骤", () => {
       [
         "清单：team.kit.yaml",
         "✗ 3 项和清单不一致",
-        "· zed：未安装",
-        "· python：要求 3.12，现在用的是 3.11.9（C:\\Python311\\python.exe）",
-        "· go：已装好，但当前终端找不到",
+        "• zed：未安装",
+        "• python：要求 3.12，现在用的是 3.11.9（C:\\Python311\\python.exe）",
+        "• go：已装好，但当前终端找不到",
         "怎么修：",
         "1. 运行 kp apply，处理 zed",
         "2. python：卸载原来那份，或把 C:\\Python311 移到 PATH 的最后",
@@ -380,7 +382,7 @@ describe("formatCheckReport 分组与合并修复步骤", () => {
       },
     );
     const text = formatCheckReport(report);
-    expect(text).toContain("· go：已装好 1.23，但没设为默认版本\n怎么修：运行 kp apply\n");
+    expect(text).toContain("• go：已装好 1.23，但没设为默认版本\n怎么修：运行 kp apply\n");
     expect(text).not.toContain("打开新终端");
   });
 
@@ -411,7 +413,7 @@ describe("formatCheckReport 分组与合并修复步骤", () => {
     );
     expect(report.ok).toBe(false);
     const text = formatCheckReport(report);
-    expect(text).toContain("· node：要求 22.11.0，现在用的是 20.10.0（kitport 装的）");
+    expect(text).toContain("• node：要求 22.11.0，现在用的是 20.10.0（kitport 装的）");
     expect(text).toContain("怎么修：运行 kp apply");
   });
 });
@@ -484,7 +486,7 @@ describe("判定不误报", () => {
     );
     expect(report.ok).toBe(false);
     const text = formatCheckReport(report);
-    expect(text).toContain("· node：已装好 22.11.0，但没设为默认版本");
+    expect(text).toContain("• node：已装好 22.11.0，但没设为默认版本");
     expect(text).toContain("怎么修：运行 kp apply");
     expect(text).not.toContain("打开新终端");
   });
@@ -504,7 +506,7 @@ describe("判定不误报", () => {
       ["ruby", "missing-extra"],
       ["npm:prettier", "not-default"],
     ]);
-    expect(formatCheckReport(report)).toContain("· ruby：缺少 3.2\n");
+    expect(formatCheckReport(report)).toContain("• ruby：缺少 3.2\n");
     expect(formatCheckReport(report)).toEndWith("怎么修：运行 kp apply");
   });
 
@@ -578,7 +580,7 @@ describe("运行不到真正的程序", () => {
     expect((await check(false)).report.ok).toBe(true);
     const slow = await check(true);
     expect(slow.calls).toBe(2);
-    expect(formatCheckReport(slow.report)).toContain("· pnpm：运行没有反应（C:\\x\\pnpm.cmd）");
+    expect(formatCheckReport(slow.report)).toContain("• pnpm：运行没有反应（C:\\x\\pnpm.cmd）");
   });
 });
 
@@ -676,4 +678,59 @@ test("已经用 npm 全局装好同样版本的工具算正常，版本不对仍
     (await checkMachine({ sources: ["a"], packages: {}, runtimes: {}, tools: { "npm:foo": { version, from: "a" } } }, sys)).ok;
   expect(await check("2")).toBe(true);
   expect(await check("3")).toBe(false);
+});
+
+describe("onlySelected：用 kp sync 选过要装什么", () => {
+  const setup = async (nodeDir = "C:\\Program Files\\nodejs") => {
+    const sys = createFakeSys({
+      platform: "windows",
+      commands: async (cmd, args) => {
+        if (cmd === "winget" && args[0] === "export") {
+          await sys.writeFile(args[2]!, JSON.stringify({ Sources: [{ Packages: [{ PackageIdentifier: "Git.Git" }] }] }));
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (cmd === "mise" && args[0] === "ls") return { exitCode: 0, stdout: "{}", stderr: "" };
+        if (cmd === "node") return { exitCode: 0, stdout: "v24.1.0\n", stderr: "" };
+        if (cmd === "where" && args[0] === "node") return { exitCode: 0, stdout: `${nodeDir}\\node.exe\r\n`, stderr: "" };
+        return { exitCode: -1, stdout: "", stderr: "", notFound: true };
+      },
+    });
+    const from = "team.kit.yaml";
+    return checkMachine(
+      {
+        sources: [from],
+        packages: { git: { winget: "Git.Git", from }, jq: { winget: "jqlang.jq", from }, zed: { winget: "ZedIndustries.Zed", from } },
+        runtimes: { node: { versions: ["22"], from }, go: { versions: ["1.23"], from } },
+        tools: {},
+      } as Parameters<typeof checkMachine>[0],
+      sys,
+    );
+  };
+
+  test("没装的都是没有选：不算不一致，也不建议安装；自己装的其他版本也一样", async () => {
+    const report = onlySelected(await setup(), []);
+    expect(report.ok).toBe(true);
+    expect(formatCheckReport(report)).toBe("清单：team.kit.yaml\n本机没有选：jq、zed、node、go\n✓ 其余 1 项正常");
+    expect(checkDetails(report)).toMatchObject({ rows: [], fixes: [], unselectedText: "本机没有选：jq、zed、node、go", okText: "其余 1 项正常" });
+  });
+
+  test("上次没装成功的照常算，用 kp sync 处理", async () => {
+    const report = onlySelected(await setup(), ["packages:jq", "runtimes:go", "tools:node"]);
+    expect(report.ok).toBe(false);
+    const text = formatCheckReport(report);
+    expect(text).toContain("✗ 2 项和清单不一致\n• jq：未安装\n• go：未安装（要求 1.23）\n怎么修：运行 kp sync\n本机没有选：zed、node\n");
+    expect(checkDetails(report).fixes).toEqual(["运行 kp sync 安装"]);
+  });
+
+  test("装过但版本旧了：仍然不一致", async () => {
+    const report = onlySelected(await setup("C:\\Users\\test\\AppData\\Local\\mise\\shims"), []);
+    expect(report.ok).toBe(false);
+    expect(formatCheckReport(report)).toContain("• node：要求 22，现在用的是 24.1.0");
+  });
+
+  test("只有设置也一样时才说都一致", async () => {
+    const report = { ...onlySelected(await setup(), []), unselected: [] };
+    expect(checkDetails(report, "same").okText).toBe("软件、开发环境和设置都和清单一致");
+    for (const state of ["differ", undefined] as const) expect(checkDetails(report, state).okText).toBe("软件和开发环境都和清单一致（1 项）");
+  });
 });

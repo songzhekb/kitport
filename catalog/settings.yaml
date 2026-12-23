@@ -3,7 +3,7 @@
 # 作用：kp 只取这里列出的设置项，其余的不保存、不上传，只告诉用户名称。加一个软件只要加一段，不用改程序。
 # - 键：软件 ID，和 apps.yaml 一致
 # - dir：设置所在的文件夹，按系统写；没写的系统不处理。开头可以用 %APPDATA%
-# - vaults：设置分散在各个笔记库里时，写记录笔记库位置的文件；dir 是笔记库里的文件夹
+# - vaults：设置分散在各个仓库里时，写记录仓库位置的文件；dir 是仓库里的文件夹
 # - files：文件名 → 规则
 #   - keys：允许同步的设置项。写名称表示整项都取；写「名称: [子项]」表示只取里面的几项；末尾可以写 *
 #   - whole: true：整个文件都是可以同步的内容（如快捷键）
@@ -127,7 +127,7 @@ settings:
         fonts: [interfaceFontFamily, textFontFamily, monospaceFontFamily]
         keys: [theme, cssTheme, accentColor, baseFontSize, baseFontSizeAction, interfaceFontFamily, textFontFamily, monospaceFontFamily, nativeMenus, showRibbon, showViewHeader, translucency]
       app.json:
-        # attachmentFolderPath、userIgnoreFilters 等含有笔记库里的文件夹名，不取
+        # attachmentFolderPath、userIgnoreFilters 等含有仓库里的文件夹名，不取
         keys: [readableLineLength, strictLineBreaks, showLineNumber, showIndentGuide, showInlineTitle, showFrontmatter, propertiesInDocument, foldHeading, foldIndent, spellcheck, spellcheckLanguages, vimMode, livePreview, defaultViewMode, autoPairBrackets, autoPairMarkdown, smartIndentList, useTab, tabSize, rightToLeft, autoConvertHtml, focusNewTab, alwaysUpdateLinks, promptDelete, trashOption, newLinkFormat, useMarkdownLinks]
       core-plugins.json: { whole: true, label: 核心插件开关 }
       hotkeys.json: { whole: true, label: 快捷键, os_specific: true }

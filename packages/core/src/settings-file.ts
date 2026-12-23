@@ -8,8 +8,6 @@ export const SETTINGS_FILE = "settings.json";
 export interface StoredAppSettings {
   /** 软件 ID，和 apps.yaml 一致 */
   app: string;
-  /** 笔记库名称；设置不分笔记库的软件没有 */
-  vault?: string;
   /** 这份设置来自哪个系统；和系统绑定的文件只还原到相同系统 */
   platform: Platform;
   /** 文件名（如 settings.json）→ 允许同步的内容 */
@@ -22,7 +20,6 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 export function formatSettings(apps: AppSettings[], platform: Platform): string {
   const stored: StoredAppSettings[] = apps.map((a) => ({
     app: a.app,
-    ...(a.vault !== undefined && { vault: a.vault }),
     platform,
     files: Object.fromEntries(a.files.map((f) => [f.name, f.content])),
   }));
@@ -42,5 +39,12 @@ export function parseSettings(text: string): StoredAppSettings[] | undefined {
   if (!isObject(data) || data.schema_version !== 1 || !Array.isArray(data.apps)) return undefined;
   const valid = (a: unknown): a is StoredAppSettings =>
     isObject(a) && typeof a.app === "string" && typeof a.platform === "string" && isObject(a.files) && (a.vault === undefined || typeof a.vault === "string");
-  return data.apps.every(valid) ? data.apps : undefined;
+  if (!data.apps.every(valid)) return undefined;
+  // 0.2.1 及以前按仓库分开存了几份：现在只要一份，用第一份
+  const seen = new Set<string>();
+  return (data.apps as (StoredAppSettings & { vault?: string })[]).flatMap(({ vault, ...app }) => {
+    if (vault !== undefined && seen.has(app.app)) return [];
+    seen.add(app.app);
+    return [app];
+  });
 }

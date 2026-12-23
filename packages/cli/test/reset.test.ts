@@ -80,7 +80,7 @@ describe("kp reset", () => {
         "✓ 已删除：node 22.11.0、mise、jq",
         "✓ 用户 PATH 已恢复原样",
         `打开新终端，运行 kp apply ${MANIFEST} 就可以重新测试。`,
-        `改动前的设置备份在 ${HOME}\\.kitport\\backups`,
+        `改动前的 PATH 备份在 ${HOME}\\.kitport\\backups`,
       ].join("\n"),
     );
     expect(JSON.parse(await sys.readFile(STATE))).toEqual({ installed: [] });

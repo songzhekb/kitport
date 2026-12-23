@@ -1,5 +1,5 @@
 // 内部共享小工具：消除 apply / check / deps 之间的重复定义。
-import { basename, posix, win32 } from "node:path";
+import { posix, resolve, win32 } from "node:path";
 import { isGitHubRef } from "./manifest-reader.ts";
 import { maskProxyCredentials } from "./network.ts";
 import type { InstalledMiseEntry } from "./scan.ts";
@@ -7,7 +7,14 @@ import type { ExecResult, Platform, Sys } from "./sys.ts";
 
 export function shortSource(source: string): string {
   if (isGitHubRef(source)) return source;
-  return basename(source);
+  return source.split(/[\\/]/).at(-1)!;
+}
+
+/** 转成绝对路径。D:\\… 在其他系统上运行测试时也认得出是绝对路径 */
+export function resolvePath(path: string, base = process.cwd()): string {
+  const isWindows = (p: string) => /^(?:[A-Za-z]:[\\/]|\\\\)/.test(p);
+  if (isWindows(path)) return win32.normalize(path);
+  return isWindows(base) ? win32.resolve(base, path) : resolve(base, path);
 }
 
 /** 按目标系统的规则拼路径（不受运行测试的系统影响） */

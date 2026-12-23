@@ -12,13 +12,13 @@ const MANIFEST = resolve(process.cwd(), "team.kit.yaml");
 const OK = { ok: true, status: 200, body: "" };
 
 /** 新电脑：没有 mise；清单里有两个开发工具、两个软件 */
-function machine(options: { failing?: string; manifest?: string } = {}) {
+function machine(options: { failing?: string; manifest?: string; nvm?: boolean; offline?: boolean } = {}) {
   let miseOnPath = false;
   const sys = createFakeSys({
     platform: "windows",
     homeDir: HOME,
     env: { LOCALAPPDATA: `${HOME}\\AppData\\Local` },
-    http: { "https://github.com": OK, "https://api.github.com": OK, "https://release-assets.githubusercontent.com": OK },
+    http: { "https://github.com": options.offline ? { ok: false, error: "x", errorKind: "timeout" } : OK, "https://api.github.com": OK, "https://release-assets.githubusercontent.com": OK },
     files: {
       [MANIFEST]:
         options.manifest ??
@@ -27,6 +27,8 @@ function machine(options: { failing?: string; manifest?: string } = {}) {
     onRefreshPath: () => void (miseOnPath = true),
     commands: async (cmd, args) => {
       const ok = { exitCode: 0, stdout: "", stderr: "" };
+      if (options.nvm && cmd === "node") return { ...ok, stdout: "v20.11.0\n" };
+      if (options.nvm && cmd === "where" && args[0] === "node") return { ...ok, stdout: "C:\\nvm4w\\nodejs\\node.exe\r\n" };
       if (cmd === "winget" && args[0] === "export") await sys.writeFile(args[2]!, JSON.stringify({ Sources: [] }));
       if (args[0] === "install" && options.failing && args.includes(options.failing)) return { exitCode: 1, stdout: "安装程序哈希不匹配\n", stderr: "" };
       if (cmd === "winget" || (cmd === "mise" && miseOnPath)) return ok;
@@ -66,20 +68,20 @@ describe("kp apply 的勾选画面", () => {
       "  开发工具",
       "❯ ● node   22.11.0",
       "  ● pnpm   9",
-      "  软件（较慢；可能会弹出管理员授权窗口，请选「是」）",
-      "  ● zed    ZedIndustries.Zed",
+      "  软件（弹出管理员授权时请选「是」）",
+      "  ● Zed    ZedIndustries.Zed",
       "  ● jq     jqlang.jq",
       "",
-      "  会先安装需要用到的 mise",
-      "  会修改用户 PATH",
+      "  • 会先安装需要用到的 mise",
+      "  • 会修改用户 PATH",
       "  已选 4 项",
       "  ↑↓ 移动   空格 勾选   回车 安装   q 取消",
     ]);
     expect(code).toBe(0);
     expect(installs).toEqual(["jdx.mise", "node@22.11.0", "node@22.11.0", "npm:pnpm@9", "ZedIndustries.Zed", "jqlang.jq"]);
     expect(kept).toHaveLength(1);
-    expect(marks(kept[0]!)).toEqual(["✓ mise", "✓ node", "✓ pnpm", "✓ zed", "✓ jq"]);
-    expect(out).toContain("✓ 完成");
+    expect(marks(kept[0]!)).toEqual(["✓ mise", "✓ node", "✓ pnpm", "✓ Zed", "✓ jq"]);
+    expect(out).toContain("✓ 安装完成");
     // 安装进度不显示已用时间（见 PLAN.md）
     expect(kept[0]).not.toMatch(/\d+\.\ds/);
     // 每页最多空一行，不在开头
@@ -103,6 +105,23 @@ describe("kp apply 的勾选画面", () => {
     }
   });
 
+  test("本机在用 nvm 的其他版本：默认不勾选；--yes 照清单装", async () => {
+    const { frames, installs } = await run(machine({ nvm: true }), "\r");
+    expect(frames[0]).toMatch(/○ node +22\.11\.0，本机在用 nvm 的 20\.11\.0，装了也不会生效\n +● pnpm/);
+    expect(installs).not.toContain("node@22.11.0");
+    expect((await run(machine({ nvm: true }), "", { args: ["--yes"] })).installs).toContain("node@22.11.0");
+  });
+
+  test("连不上 GitHub：开发环境默认不勾选，只装软件；--yes 仍然报错停下", async () => {
+    const { code, frames, installs } = await run(machine({ offline: true }), "\r");
+    expect(frames[0]).toContain("现在连不上 GitHub，开发环境装不了");
+    expect(frames[0]).toContain("○ node");
+    expect(installs).toEqual(["ZedIndustries.Zed", "jqlang.jq"]);
+    expect(code).toBe(0);
+    const yes = await run(machine({ offline: true }), "", { args: ["--yes"] });
+    expect(yes).toMatchObject({ code: 1, installs: [] });
+  });
+
   test("取消勾选所有开发工具后，不再装 mise、不改 PATH，说明也跟着变", async () => {
     const sys = machine();
     const { installs, frames } = await run(sys, " \x1b[B \r");
@@ -124,14 +143,14 @@ describe("kp apply 的勾选画面", () => {
   test("一项失败时标 ✗，其他照常安装；原因写在完成页", async () => {
     const { code, kept, out } = await run(machine({ failing: "ZedIndustries.Zed" }), "\r");
     expect(code).toBe(1);
-    expect(marks(kept[0]!)).toEqual(["✓ mise", "✓ node", "✓ pnpm", "✗ zed", "✓ jq"]);
-    expect(out).toContain("· zed：安装程序哈希不匹配");
+    expect(marks(kept[0]!)).toEqual(["✓ mise", "✓ node", "✓ pnpm", "✗ Zed", "✓ jq"]);
+    expect(out).toContain("• Zed：安装程序哈希不匹配");
   });
 
   test("mise 没装成功：它的错误在进度画面结束后才输出", async () => {
     const { code, kept, out } = await run(machine({ failing: "jdx.mise" }), "\r");
     expect(code).toBe(1);
-    expect(marks(kept[0]!)).toEqual(["✗ mise", "✗ node", "✗ pnpm", "✓ zed", "✓ jq"]);
+    expect(marks(kept[0]!)).toEqual(["✗ mise", "✗ node", "✗ pnpm", "✓ Zed", "✓ jq"]);
     expect(out).toContain("安装程序哈希不匹配");
   });
 
@@ -193,15 +212,15 @@ describe("共用画面", () => {
   });
 
   test("结果文字：统一缩进，行首标记和命令上色，⚠ 换成不会变成表情的 !，次要信息用灰色", () => {
-    const text = "清单：a.yaml\n✓ 完成\n⚠ node 没有生效\n· a：✗\n\n运行 kp apply owner/repo 就可以重新测试。\n改动前的设置备份在 C:\\b";
+    const text = "清单：a.yaml\n✓ 完成\n⚠ node 没有生效\n• a：✗\n\n运行 kp apply owner/repo 就可以重新测试。\n改动前的 PATH 备份在 C:\\b";
     expect(Bun.stripANSI(paint(text)).split("\n")).toEqual([
       "  清单  a.yaml",
       "  ✓ 完成",
       "  ! node 没有生效",
-      "  · a：✗",
+      "  • a：✗",
       "",
       "  运行 kp apply owner/repo 就可以重新测试。",
-      "  备份  C:\\b",
+      "  PATH 备份  C:\\b",
     ]);
     expect(paint(text)).toContain(accent("kp apply owner/repo"));
     expect(paint("运行 kp apply 安装")).toContain(`${accent("kp apply")} 安装`);

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { setJsonc } from "../src/jsonc-edit.ts";
+import { removeJsonc, setJsonc } from "../src/jsonc-edit.ts";
 import { parseJsonc } from "../src/settings.ts";
 
 describe("setJsonc", () => {
@@ -96,6 +96,26 @@ describe("setJsonc", () => {
         for (let i = 0; i < count; i++) if (text.includes(`c${i}`)) expect(next, text).toMatch(new RegExp(`/\\* c${i}, } \\*/|// "c${i}": \\{`));
       }
     }
+  });
+});
+
+describe("removeJsonc", () => {
+  test("删掉一项：连同它的一行和多出来的逗号，其他原样保留", () => {
+    const text = '{\r\n  // 说明\r\n  "a": 1,\r\n  "b": { "c": [1, 2], "d": 3 }, // 行尾\r\n  "e": "x,y"\r\n}\r\n';
+    expect(removeJsonc(text, ["a"])).toBe('{\r\n  // 说明\r\n  "b": { "c": [1, 2], "d": 3 }, // 行尾\r\n  "e": "x,y"\r\n}\r\n');
+    expect(removeJsonc(text, ["e"])).toBe('{\r\n  // 说明\r\n  "a": 1,\r\n  "b": { "c": [1, 2], "d": 3 } // 行尾\r\n}\r\n');
+    expect(parseJsonc(removeJsonc(text, ["b", "c"]))).toEqual({ a: 1, b: { d: 3 }, e: "x,y" });
+    expect(parseJsonc(removeJsonc(text, ["b", "d"]))).toEqual({ a: 1, b: { c: [1, 2] }, e: "x,y" });
+    // 后面有注释时，注释留下
+    expect(removeJsonc(text, ["b"])).toContain("// 行尾");
+  });
+
+  test("各种写法都只少这一项；没有这一项、重复的名称不动", () => {
+    for (const text of ['{"a":1}', '{"a":1,}', '{"a":1,"b":2}', '{"b":2,"a":1}', '{"b":2,"a":1,}', '{ /* x */ "a": {"z":[{}]}, "b": 2 }']) {
+      const { a, ...rest } = parseJsonc(text) as Record<string, unknown>;
+      expect(parseJsonc(removeJsonc(text, ["a"])), text).toEqual(rest);
+    }
+    for (const [text, path] of [['{"b":1}', ["a"]], ['{"a":1,"a":2}', ["a"]], ['{"a":1}', ["a", "b"]], ["[1]", ["0"]]] as [string, string[]][]) expect(removeJsonc(text, path)).toBe(text);
   });
 });
 
