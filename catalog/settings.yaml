@@ -130,6 +130,7 @@ settings:
     files:
       appearance.json:
         fonts: [interfaceFontFamily, textFontFamily, monospaceFontFamily]
+        # 1.16 起字号存在内部数据库里，baseFontSize 只在旧版、或从没设过字号时有用
         keys: [theme, cssTheme, accentColor, baseFontSize, baseFontSizeAction, interfaceFontFamily, textFontFamily, monospaceFontFamily, nativeMenus, showRibbon, showViewHeader, translucency]
       app.json:
         # attachmentFolderPath、userIgnoreFilters 等含有仓库里的文件夹名，不取
