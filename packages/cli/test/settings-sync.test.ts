@@ -1069,6 +1069,30 @@ describe("Snipaste：设置文件夹由安装过程创建", () => {
     expect((await sync(sys, [], [""])).text).toContain("✓ 已还原设置：Snipaste");
   });
 
+  // 用户真机反馈（2026-12-23）：卸载时设置一起删掉了，重装后却说「本机改过」，没有还原
+  test("同步过之后卸载又重装：默认勾选还原，不当成本机改过；打开过一次、只有运行记录时也一样", async () => {
+    for (const config of [undefined, "[General]\nfirst_run=false\n"]) {
+      const { sys } = await bare(snipaste(HOTKEY));
+      await sys.writeFile(STORE, "");
+      await sync(sys, [], [""]);
+      await sys.removeFile(`${STORE}\\config.ini`);
+      if (config) await sys.writeFile(`${STORE}\\config.ini`, config);
+      const check: string[] = [];
+      await runCli(["check"], sys, { out: (t) => void check.push(t), err: () => {} });
+      expect(check.join("\n")).toContain("Snipaste：本机还没有这些设置，运行 kp sync 取回");
+      const { text } = await sync(sys, [], [""]);
+      expect(text).not.toContain("本机改过");
+      expect(text).toContain("✓ 已还原设置：Snipaste");
+      expect(await sys.readFile(`${STORE}\\config.ini`)).toContain('snip="67108933, 69"');
+    }
+    // 还有别的设置，只是改掉了几项：仍然算本机改过
+    const { sys } = await bare(snipaste({ ...HOTKEY, Snip: { max_records: "9" } }));
+    await sys.writeFile(STORE, "");
+    await sync(sys, [], [""]);
+    await sys.writeFile(`${STORE}\\config.ini`, "[Snip]\nmax_records=9\n");
+    expect((await sync(sys)).text).toContain("本机改过 Snipaste 的设置，没有还原");
+  });
+
   test("同一次里装官网版：装好才有文件夹，写到官网版的位置；没装成功时不写", async () => {
     for (const ok of [true, false]) {
       const { sys, repo } = await bare(snipaste(HOTKEY));

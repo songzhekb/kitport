@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { createPickList } from "../src/views.ts";
+import { gray } from "../src/screen.ts";
+import { createPickList, noteLines } from "../src/views.ts";
 import { fakeScreen } from "./fake-screen.ts";
 
 async function pick(keys: string, long = true) {
@@ -57,4 +58,9 @@ test("默认不显示的行按 h 显示后可以勾选，收起后勾选过的�
 
 test("搜索时用方向键选中的一项，回车确定后还是它", async () => {
   expect((await pick("/\x1b[B\x1b[B\r \r")).picked).toEqual(["Quip"]);
+});
+
+test("说明分两种：「名称  内容」对齐、内容用正常颜色，和灰色的普通说明隔开", () => {
+  const lines = noteLines([{ text: "", label: "软件装到", value: "D:\\Apps" }, { text: "普通说明" }, { text: "", label: "会修改", value: "用户 PATH" }], 80);
+  expect(lines).toEqual([`  ${gray("软件装到   ")}D:\\Apps`, `  ${gray("会修改     ")}用户 PATH`, "", `  ${gray("普通说明")}`, ""]);
 });

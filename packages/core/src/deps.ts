@@ -1,5 +1,6 @@
 // M1 第 6 项：准备底层依赖（mise、gh、macOS Homebrew）并启用 mise（将 shims 目录加入用户 PATH）。
 // 改动前先备份原 PATH / 配置文件，所有系统操作均通过 Sys 接口完成。
+import { readRemovedMiseDir } from "./state.ts";
 import { backupStamp, detectConflictingManagers, failureReason, joinFor, wingetFailure,
   wingetInstall, wingetInstallOk } from "./common.ts";
 import { proxyEnvFor } from "./network.ts";
@@ -184,10 +185,14 @@ async function isPythonBlocked(sys: Sys): Promise<boolean> {
   return placeholderFix(sys, user.value, String(system ?? "")) === "apply";
 }
 
-/** 设过 MISE_DATA_DIR、但终端是在那之前打开的：补到当前进程，否则会按默认位置安装和查找 */
+/** 终端是在设置或删除 MISE_DATA_DIR 之前打开的：以保存的为准，否则会装错、找错位置 */
 async function loadMiseDataDir(sys: Sys): Promise<void> {
-  if (sys.platform !== "windows" || sys.env(MISE_DATA_DIR)?.trim()) return;
+  if (sys.platform !== "windows") return;
+  const current = sys.env(MISE_DATA_DIR)?.trim();
+  // 用户在终端里另外设的不动，只去掉 kp reset 删掉的那个
+  if (current && current !== (await readRemovedMiseDir(sys))) return;
   const saved = String((await sys.readRegistryValue(WINDOWS_USER_ENV_KEY, MISE_DATA_DIR)) ?? "").trim();
+  if (current && !saved) sys.setEnv(MISE_DATA_DIR, undefined);
   if (saved) sys.setEnv(MISE_DATA_DIR, expandWindowsEnv(saved, (n) => sys.env(n)));
 }
 

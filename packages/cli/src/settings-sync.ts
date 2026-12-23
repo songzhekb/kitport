@@ -10,6 +10,7 @@ import {
   fontsIn,
   hasLocalSettings,
   hasNoPlace,
+  isBlank,
   listVaults,
   newVaultPath,
   parseNumbers,
@@ -247,6 +248,10 @@ export async function compareSettings(sys: Sys, place: string, stored: StoredApp
     if (changes.length + others.length === 0) continue;
     // 没装、也没有设置文件：不是要用户处理的事
     if (!base && !installed.includes(item.app) && !(await hasLocalSettings(sys, item.app))) continue;
+    if (await isBlank(sys, item.app)) {
+      say("本机还没有这些设置，运行 kp sync 取回");
+      continue;
+    }
     const local = others.some((v) => v.edited) || (base !== undefined && ((await planRestore(sys, [base], undefined, { use })).changes.length > 0 || changes.some((c) => replacesOwn(c, base))));
     const remote = base !== undefined && !sameContent(base, item);
     if (local && remote) say("两边都改过，运行 kp sync 选择");
@@ -312,7 +317,10 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
   const records = await readSyncedSettings(sys);
   const synced = place === undefined ? records : await settingsSyncedWith(sys, place);
   // 仓库里的和上次同步时一样：不同之处是本机改的，不能覆盖
-  const known = stored.filter((s) => synced.some((o) => sameContent(o, s)));
+  // 本机一项都没有的除外：多半是重装过，设置跟着卸载删掉了，不是用户改的
+  const blank = new Set<string>();
+  for (const { app } of stored) if (await isBlank(sys, app)) blank.add(app);
+  const known = stored.filter((s) => !blank.has(s.app) && synced.some((o) => sameContent(o, s)));
   const incoming = stored.filter((s) => !known.includes(s));
   const choices = await readVaultChoices(sys);
   let excluded: string[] = [];
@@ -383,7 +391,7 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
     toldToClose = running;
     // 上次同步后本机也改过：两边都改了，默认不替换
     const edited = [
-      ...(await planRestore(sys, synced.filter((s) => plan.changes.some((c) => s.app === c.app)), undefined, { use: used })).changes,
+      ...(await planRestore(sys, synced.filter((s) => !blank.has(s.app) && plan.changes.some((c) => s.app === c.app)), undefined, { use: used })).changes,
       ...unsynced.filter((v) => v.edited && fresh.includes(v.path)),
     ];
     const editedKeys = new Set(edited.map((e) => ("file" in e ? rowKey(e, vaults) : e.path)));

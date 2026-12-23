@@ -41,6 +41,8 @@ interface KitportState {
   vaultsFollowing?: string[];
   /** 替用户建好、放了设置的 Obsidian 仓库文件夹；要用户自己在 Obsidian 里打开 */
   newVault?: string;
+  /** kp reset 删掉的 MISE_DATA_DIR：在那之前打开的终端里还留着 */
+  removedMiseDir?: string;
   /** kp sync 里已经提醒过的事，不再说第二次，如 font:jetbrains mono */
   reminded?: string[];
   installed: InstalledRecord[];
@@ -57,7 +59,7 @@ function statePath(sys: Sys): string {
 /** 没有记录或记录损坏时返回空 */
 async function readState(sys: Sys): Promise<KitportState> {
   try {
-    const data = JSON.parse(await sys.readFile(statePath(sys))) as { lastManifest?: unknown; initChoices?: unknown; kitFileDir?: unknown; installed?: unknown; installDir?: unknown; vaults?: unknown; vaultsSeen?: unknown; vaultsFollowing?: unknown; newVault?: unknown; reminded?: unknown; updateCheck?: { at?: unknown; latest?: unknown } };
+    const data = JSON.parse(await sys.readFile(statePath(sys))) as { lastManifest?: unknown; initChoices?: unknown; kitFileDir?: unknown; installed?: unknown; installDir?: unknown; vaults?: unknown; vaultsSeen?: unknown; vaultsFollowing?: unknown; newVault?: unknown; removedMiseDir?: unknown; reminded?: unknown; updateCheck?: { at?: unknown; latest?: unknown } };
     const check = data?.updateCheck;
     return {
       lastManifest: typeof data?.lastManifest === "string" && data.lastManifest !== "" ? data.lastManifest : undefined,
@@ -68,6 +70,7 @@ async function readState(sys: Sys): Promise<KitportState> {
       vaults: isObject(data?.vaults) ? Object.fromEntries(Object.entries(data.vaults).filter((e): e is [string, boolean] => typeof e[1] === "boolean")) : undefined,
       vaultsSeen: isObject(data?.vaultsSeen) ? Object.fromEntries(Object.entries(data.vaultsSeen).filter((e): e is [string, Record<string, unknown>] => isObject(e[1]))) : undefined,
       vaultsFollowing: Array.isArray(data?.vaultsFollowing) ? data.vaultsFollowing.filter((v) => typeof v === "string") : undefined,
+      removedMiseDir: typeof data?.removedMiseDir === "string" ? data.removedMiseDir : undefined,
       newVault: typeof data?.newVault === "string" ? data.newVault : undefined,
       reminded: Array.isArray(data?.reminded) ? data.reminded.filter((r) => typeof r === "string") : undefined,
       installed: Array.isArray(data?.installed) ? data.installed.filter((r) => typeof r?.kind === "string") : [],
@@ -147,6 +150,14 @@ export async function saveVaultChoices(sys: Sys, paths: string[], use: boolean):
 
 export async function readNewVault(sys: Sys): Promise<string | undefined> {
   return (await readState(sys)).newVault;
+}
+
+export async function readRemovedMiseDir(sys: Sys): Promise<string | undefined> {
+  return (await readState(sys)).removedMiseDir;
+}
+
+export async function saveRemovedMiseDir(sys: Sys, removedMiseDir: string): Promise<void> {
+  await writeState(sys, { ...(await readState(sys)), removedMiseDir });
 }
 
 export async function saveNewVault(sys: Sys, newVault: string): Promise<void> {
