@@ -9,6 +9,7 @@ import {
   findMissingFonts,
   fontsIn,
   hasLocalSettings,
+  hasNoPlace,
   listVaults,
   newVaultPath,
   parseNumbers,
@@ -298,7 +299,11 @@ export async function prepareSettings(
 async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, installing, unrelated }: AppSelection, options: { yes: boolean; dryRun: boolean }, io: SettingsSyncIO): Promise<Restore | "cancel" | undefined> {
   // 不装 Obsidian、本机也没有仓库：没有地方放，不提它
   const homeless = await Promise.all(all.map(async (s) => skipped.includes(s.app) && (await listVaults(s.app, sys).catch(() => undefined))?.length === 0));
-  const stored = all.filter((_, i) => !homeless[i]);
+  // 没装 Snipaste 这类软件：设置文件夹由安装过程创建，现在没有地方放
+  const noPlace = await Promise.all(all.map(async (s) => !installing.includes(s.app) && (await hasNoPlace(sys, s.app))));
+  const untold = all.filter((s, i) => noPlace[i] && !skipped.includes(s.app)).map((s) => appName(s.app));
+  if (untold.length > 0) io.out(`没有找到 ${untold.join("、")} 的设置位置，没有还原${untold.length > 1 ? "它们" : "它"}的设置`);
+  const stored = all.filter((_, i) => !homeless[i] && !noPlace[i]);
   const records = await readSyncedSettings(sys);
   const synced = unrelated ? [] : records;
   // 仓库里的和上次同步时一样：不同之处是本机改的，不能覆盖

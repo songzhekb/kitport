@@ -953,3 +953,63 @@ test("kp init 保存后，在同一台电脑改设置再 kp sync：不会被换�
   expect((await sync(sys)).text).toContain("本机改过 Zed");
   expect(await sys.readFile(ZED)).toContain("新");
 });
+
+describe("Snipaste：设置文件夹由安装过程创建", () => {
+  const LOCAL = "C:\\Users\\demo\\AppData\\Local";
+  const STORE = `${LOCAL}\\Packages\\45479liulios.17062D84F7C46_p7pnf6hceqser\\LocalState`;
+  const PORTABLE = `${LOCAL}\\Microsoft\\WinGet\\Packages\\liule.Snipaste_Microsoft.Winget.Source_8wekyb3d8bbwe`;
+  const HOTKEY = { Hotkey: { snip: '"67108933, 69"' } };
+  const snipaste = (content: object): StoredAppSettings => ({ app: "snipaste", platform: "windows", files: { "config.ini": content } });
+
+  test("kp init 存、另一台还原：正开着时不写，退出后再写；原来的先备份", async () => {
+    const a = await bare();
+    await a.sys.writeFile(`${STORE}\\config.ini`, '[General]\nas_admin=true\n[Hotkey]\nsnip="67108933, 69"\n');
+    await init(a.sys);
+    expect(JSON.parse(a.repo.settings!).apps).toEqual([snipaste(HOTKEY)]);
+
+    const { sys } = await bare(...JSON.parse(a.repo.settings!).apps);
+    const old = "[Snip]\nmax_records=9\n";
+    await sys.writeFile(`${STORE}\\config.ini`, old);
+    const { exec } = sys;
+    running(sys, "snipaste.exe");
+    expect((await sync(sys, [], [""])).text).toContain("✗ Snipaste 正在运行，没有还原设置。关闭后重新运行 kp sync");
+    expect(await sys.readFile(`${STORE}\\config.ini`)).toBe(old);
+    sys.exec = exec;
+    expect((await sync(sys, [], [""])).text).toContain("✓ 已还原设置：Snipaste");
+    expect(await sys.readFile(`${STORE}\\config.ini`)).toBe(`${old}\n[Hotkey]\nsnip="67108933, 69"\n`);
+    expect(backups(sys)).toHaveLength(1);
+  });
+
+  test("本机没装：说一行，不列出来，也不记成已同步；装好后再运行就会还原", async () => {
+    const { sys } = await bare(snipaste(HOTKEY));
+    const first = await sync(sys);
+    expect(first.code).toBe(0);
+    expect(first.text).toContain("没有找到 Snipaste 的设置位置，没有还原它的设置");
+    expect(first.text).not.toContain("还原？");
+    await sys.writeFile(STORE, "");
+    expect((await sync(sys, [], [""])).text).toContain("✓ 已还原设置：Snipaste");
+  });
+
+  test("同一次里装官网版：装好才有文件夹，写到官网版的位置；没装成功时不写", async () => {
+    for (const ok of [true, false]) {
+      const { sys, repo } = await bare(snipaste(HOTKEY));
+      repo.file = "schema_version: 1\npackages:\n  snipaste: { winget: liule.Snipaste }\n";
+      const { exec } = sys;
+      sys.exec = async (command, args = [], options) => {
+        if (!args.includes("liule.Snipaste") || args[0] !== "install") {
+          const res = await exec(command, args, options);
+          // 模拟电脑自带商店版，这里要没装过的
+          return { ...res, stdout: res.stdout.replaceAll("45479liulios", "other") };
+        }
+        if (!ok) return { exitCode: 1, stdout: "", stderr: "下载失败" };
+        await sys.writeFile(`${PORTABLE}\\Snipaste.exe`, "");
+        return exec(command, args, options);
+      };
+      const { text } = await sync(sys, [], ["", "", ""]);
+      expect(text).toContain("Snipaste：1 项");
+      expect(text).toContain(ok ? "✓ 已还原设置：Snipaste" : "Snipaste 没有装好，设置下次再还原");
+      expect(await sys.exists(`${PORTABLE}\\config.ini`)).toBe(ok);
+      expect(await sys.exists(STORE)).toBe(false);
+    }
+  });
+});
