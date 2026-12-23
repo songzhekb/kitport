@@ -225,7 +225,7 @@ describe("kp sync 还原软件设置", () => {
     const { log } = running(sys, "Obsidian.exe", { onExit: () => sys.writeFile(NOTES, '{"showRibbon": true}') });
     const { code, text } = await sync(sys, [], [""]);
     expect(code).toBe(0);
-    expect(text).toContain("会先关闭 Obsidian，还原后再打开。");
+    expect(text).toContain("应用新设置需要先关闭 Obsidian，完成后会自动打开。");
     expect(text).toContain("✓ 已还原设置：Zed、Obsidian");
     expect(log).toEqual(["/IM Obsidian.exe", "打开 C:\\Apps\\Obsidian.exe"]);
     expect(JSON.parse(await sys.readFile(NOTES))).toEqual({ showRibbon: true, baseFontSize: 18 });
@@ -815,8 +815,8 @@ describe("在勾选页里选要还原哪些设置", () => {
     await addVaults(sys, "a");
     const { log } = running(sys, "Obsidian.exe");
     const { first, page, failed } = await restore(sys, " \r");
-    expect(first).toContain("  会先关闭 Obsidian，还原后再打开\n");
-    expect(page).not.toContain("会先关闭");
+    expect(first).toContain("  应用新设置需要先关闭 Obsidian，完成后会自动打开\n");
+    expect(page).not.toContain("需要先关闭");
     expect(failed).toBe(false);
     expect(log).toEqual([]);
   });
@@ -840,7 +840,7 @@ describe("在勾选页里选要还原哪些设置", () => {
     const { sys } = await machine(obsidian({ baseFontSize: 18 }));
     await addVaults(sys, "a");
     const { text } = await restore(sys, "\r", { during: async () => void running(sys, "Obsidian.exe"), answers: [() => true] });
-    expect(text).toContain("Obsidian 正在运行。关闭它，还原后再打开？[Y/n]");
+    expect(text).toContain("应用新设置需要先关闭 Obsidian，完成后会自动打开。现在关闭？[Y/n]");
     expect(await size(sys, "a")).toBe(18);
   });
 

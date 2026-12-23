@@ -165,7 +165,7 @@ async function pickRestore(screen: Screen, rows: RestoreRow[], mustClose: (row: 
     const open = chosen.filter(mustClose);
     return [
       ...(chosen.some((r) => r.changes.some((c) => c.before !== undefined)) ? [{ text: "本机原来的设置会先备份" }] : []),
-      ...(open.length > 0 ? [{ text: `会先关闭 ${uniqueNames(open)}，还原后再打开`, warn: true }] : []),
+      ...(open.length > 0 ? [{ text: `应用新设置需要先关闭 ${uniqueNames(open)}，完成后会自动打开`, warn: true }] : []),
     ];
   };
   return pick(screen, { title: "还原哪些软件的设置？", rows, picked, enter: "下一步", long: true, notes });
@@ -428,7 +428,7 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
           [
             "会还原这些软件设置，本机原来的设置先备份：",
             ...describeChanges(shown.flatMap((r) => r.changes), create, vaults),
-            ...(open.length > 0 ? [options.yes || options.dryRun ? `⚠ 请先关闭 ${uniqueNames(open)}，否则还原不了。` : `会先关闭 ${uniqueNames(open)}，还原后再打开。`] : []),
+            ...(open.length > 0 ? [options.yes || options.dryRun ? `⚠ 请先关闭 ${uniqueNames(open)}，否则还原不了。` : `应用新设置需要先关闭 ${uniqueNames(open)}，完成后会自动打开。`] : []),
           ].join("\n"),
         );
       }
@@ -494,7 +494,7 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
     for (const app of apps) {
       const name = appName(app);
       // 确认之后才打开的，用户还不知道会关闭
-      if (!toldToClose.includes(app) && !(await io.confirm(`${name} 正在运行。关闭它，还原后再打开？[Y/n] `, true))) continue;
+      if (!toldToClose.includes(app) && !(await io.confirm(`应用新设置需要先关闭 ${name}，完成后会自动打开。现在关闭？[Y/n] `, true))) continue;
       const res = await io.busy(`正在关闭 ${name}…`, () => closeApp(sys, app, { waitMs: io.closeWaitMs }));
       let gone = res.closed;
       // 可能在等用户保存，或者是以管理员身份运行的

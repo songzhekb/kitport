@@ -166,11 +166,15 @@
     }
 
     Say ''
-    if ($modifyPath) { Done '安装完成，现在就能用 kp。' }
+    if ($modifyPath) { Done '安装完成' }
     else { Done ('安装完成。没有修改 PATH，请用完整路径运行：{0}' -f (Join-Path $binDir 'kp.cmd')) }
-    Say ('第一次使用：{0}' -f (Accent 'kp init'))
-    Say ('已经在其他电脑上用过：{0}' -f (Accent 'kp sync'))
-    if ($backup) { Say (Gray ('备份  {0}' -f $backupDir)) }
+    Say ''
+    Say ('{0}   保存软件和设置' -f (Accent 'kp init'))
+    Say ('{0}   还原软件和设置' -f (Accent 'kp sync'))
+    if ($backup) {
+      Say ''
+      Say (Gray ('PATH 备份  {0}' -f $backupDir))
+    }
   } catch {
     if ($_.Exception.Message -ne 'kitport-install-failed') {
       Bad ('安装失败：{0}' -f $_.Exception.Message)
