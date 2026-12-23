@@ -409,7 +409,7 @@ describe("用过的电脑再 kp sync", () => {
     expect(frames[1]).toContain("回车 继续");
     expect(text.trimEnd()).toEndWith("没有安装软件。");
     expect(installs(sys)).toEqual([]);
-    expect(await readSyncedKit(sys, PLACE)).toEqual({ place: PLACE, kit: repo.file!, mine: "本机的", synced: true, failed: [] });
+    expect(await readSyncedKit(sys, PLACE)).toEqual({ place: PLACE, kit: repo.file!, mine: "本机的", synced: true, failed: [], settings: [] });
   });
 
   test("--yes 只装默认勾选的，其他的用一行说明；上次没装成功的照装", async () => {
@@ -432,13 +432,28 @@ describe("用过的电脑再 kp sync", () => {
   test("只是更新了版本：本机装着旧的才默认勾选", async () => {
     const { sys, repo } = await synced("", BASE);
     // 第一次：没有记录时全部装上
-    await saveSyncedKit(sys, { place: "file", kit: "" });
+    await sys.removeFile("C:\\Users\\demo\\.kitport\\synced-kit.json");
     expect((await sync(sys, ["--yes"])).code).toBe(0);
     repo.file = kit(BASE.replace("20.11.0", "20.12.0"));
     expect((await onScreen(sys, ["\r", "q"])).frames[1]).toMatch(/● node +20\.12\.0（本机已有 20\.11\.0/);
 
     const other = await synced(BASE, BASE.replace("20.11.0", "20.12.0"));
     expect((await onScreen(other.sys, ["\r", "q"])).frames[1]).toMatch(/○ node +20\.12\.0，上次没有装或已经卸载/);
+  });
+
+  // 用户反馈（2026-12-23）：平时用 kp sync，reset 后却让运行 kp apply 加一长串路径
+  test("kp reset 之后：提示运行 kp sync；再同步时当作没装过，默认全部勾选", async () => {
+    const { sys } = await synced("", BASE, {}, "new");
+    await sys.removeFile("C:\\Users\\demo\\.kitport\\synced-kit.json");
+    expect((await sync(sys, ["--yes"])).code).toBe(0);
+    const lines: string[] = [];
+    expect(await runCli(["reset", "--yes"], sys, { out: (t) => void lines.push(t), err: (t) => void lines.push(t) })).toBe(0);
+    expect(lines.join("\n")).toContain("想重新安装，打开新终端运行 kp sync");
+    const { frames } = await onScreen(sys, ["\x1b[B\r", "\r", "q"]);
+    const page = frames.find((f) => f.includes("选择要安装的内容"))!;
+    expect(page).toContain("● jq");
+    expect(page).toContain("● node");
+    expect(page).not.toContain("已经卸载");
   });
 
   test("取消时不更新记录；这次登录过的，不说没有改动", async () => {

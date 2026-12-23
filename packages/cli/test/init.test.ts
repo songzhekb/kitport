@@ -1188,6 +1188,23 @@ describe("两台电脑用文件来回传", () => {
     expect(await themeOf(b)).toBe("B");
   });
 
+  // 真机测试前发现（2026-12-23）：从 GitHub 换成文件，改动没有存进去；另一台第二次同步默认换回旧的
+  test("GitHub 和文件换着用：各记各的，改动都存得进去，不会默认换回旧的", async () => {
+    const [a, b] = [await pc("旧"), await pc("B")];
+    await init(a, { choose: ["文件"] });
+    await a.writeFile(ZED, '{"theme":"中"}');
+    await init(a, { choose: ["GitHub"], answers: [""] });
+    await a.writeFile(ZED, '{"theme":"新"}');
+    expect((await init(a, { choose: ["文件"] })).pages.at(-1)).toContain("更新 1 项：Zed 的设置");
+    expect(JSON.stringify((await savedFile(a)).settings)).toContain("新");
+    // GitHub 那份仍然认得出是本机改的
+    expect((await init(a, { choose: ["GitHub", ""] })).pages.at(-1)).toContain("更新 1 项：Zed 的设置");
+
+    // b 没有要它：再同步一次也不能默认勾上
+    for (let i = 0; i < 2; i++) expect(await receive(b, a)).toMatch(/○ Zed +1 项，和本机现有的设置不同/);
+    expect(await themeOf(b)).toBe("B");
+  });
+
   test("同一份清单传过去、改完传回来：没改过的一边直接跟着更新", async () => {
     const [a, b] = [await pc("A"), simulatedMachine("new", 0)];
     await init(a, { choose: [""] });

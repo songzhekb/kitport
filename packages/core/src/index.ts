@@ -1,4 +1,4 @@
-export const VERSION = "0.3.1";
+export const VERSION = "0.3.2";
 
 export { classifyBrew, classifyStore, classifyWindows, filtersSchemaVersion } from "./filters.ts";
 export type { Verdict, WindowsItem } from "./filters.ts";
@@ -32,7 +32,7 @@ export type {
   ProxySource,
 } from "./network.ts";
 
-export { addInstalled, addReminded, readInitDraft, readInstallDir, readInitChoices, readInstalled, readKitFileDir, readLastManifest, readSyncedSettings, readNewVault, readReminded, readSyncedKit, saveSyncedKit, type SyncedKit, readUpdateCheck, readVaultChoices, readVaultHistory, removeInstalled, saveInitDraft, saveInitChoices, saveInstallDir, saveKitFileDir, saveLastManifest, saveSyncedSettings, saveNewVault, saveUpdateCheck, saveVaultChoices, saveVaultsSeen } from "./state.ts";
+export { addInstalled, addReminded, readInitDraft, readInstallDir, readInitChoices, readInstalled, readKitFileDir, readLastManifest, readSyncedSettings, readNewVault, readReminded, addSyncedSettings, forgetSyncedApps, settingsSyncedWith, readSyncedKit, saveSyncedKit, type SyncedKit, readUpdateCheck, readVaultChoices, readVaultHistory, removeInstalled, saveInitDraft, saveInitChoices, saveInstallDir, saveKitFileDir, saveLastManifest, saveSyncedSettings, saveNewVault, saveUpdateCheck, saveVaultChoices, saveVaultsSeen } from "./state.ts";
 export type { InitDraft } from "./state.ts";
 export type { InstalledKind, InstalledRecord, UpdateCheck } from "./state.ts";
 export { defaultsOff, depNames, failedKey, formatOff, formatReview, reviewNotes, reviewPrompt, reviewRows, parseNumbers, parseReviewAnswer, reviewNames, withoutSteps } from "./review.ts";
@@ -150,6 +150,7 @@ export type { AppCategory, AppInfo } from "./apps.ts";
 export { composeManifest, describeApp, withoutCurrent } from "./compose.ts";
 export { parseJsonc, pickKeys, baseName, fontsIn, listVaults, readVault, scanSettings, settingsRules } from "./settings.ts";
 export type { AppSettings, SettingsFile, SettingsRules, SettingsScan, VaultHistory, VaultSettings } from "./settings.ts";
+export { closeApp } from "./app-process.ts";
 export { parseIni, removeIni, setIni } from "./ini.ts";
 export { applyRestore, hasLocalSettings, hasNoPlace, planRestore, runningApps } from "./settings-restore.ts";
 export type { RestoreChange, RestorePlan, RestoreResult, RestoreSkip } from "./settings-restore.ts";

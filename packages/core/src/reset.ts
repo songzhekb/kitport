@@ -255,7 +255,7 @@ export async function executeReset(
   return results;
 }
 
-/** retry：重新测试要运行的命令；listed：画面上已经逐项列出删了什么，不再重复 */
+/** retry：重新安装要运行的命令；listed：画面上已经逐项列出删了什么，不再重复 */
 export function formatResetResult(results: ResetResult[], retry: string, listed = false): string {
   const ok = results.filter((r) => !r.error).map((r) => r.item);
   const failed = results.filter((r) => r.error);
@@ -264,7 +264,7 @@ export function formatResetResult(results: ResetResult[], retry: string, listed 
   if (names.length > 0 && !listed) lines.push(`✓ 已删除：${names.join("、")}`);
   if (ok.some(isPath) && !failed.some((r) => isPath(r.item))) lines.push("✓ 用户 PATH 已恢复原样");
   for (const r of failed) lines.push(`✗ ${r.item.label} 没有成功：${r.error}`);
-  lines.push(failed.length > 0 ? "处理好后重新运行 kp reset，会继续处理剩下的。" : `打开新终端，运行 ${retry} 就可以重新测试。`);
+  lines.push(failed.length > 0 ? "处理好后重新运行 kp reset，会继续处理剩下的。" : `想重新安装，打开新终端运行 ${retry}`);
   const backup = results.find((r) => r.backupPath)?.backupPath;
   if (backup) lines.push(`改动前的 PATH 备份在 ${backup.replace(/[\\/][^\\/]+$/, "")}`);
   return lines.join("\n");

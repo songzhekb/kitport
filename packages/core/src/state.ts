@@ -250,20 +250,39 @@ export interface SyncedKit {
   failed?: string[];
   /** init 时发现本机卸载了、清单里还保留着的，写法同上 */
   gone?: string[];
+  /** 那时的软件设置。0.3.1 及以前没有，用不分地方的那份（synced-settings.json） */
+  settings?: StoredAppSettings[];
 }
 
 const syncedKitPath = (sys: Sys) => joinFor(sys.platform, sys.homeDir, ".kitport", "synced-kit.json");
 
-/** 没有记录，或换了存放的地方时为 undefined */
+/** 只留最近用过的几个地方 */
+const MAX_PLACES = 5;
+
+/** 每个地方一份，最近用的在前；0.3.1 及以前只有一份 */
+async function readPlaces(sys: Sys): Promise<SyncedKit[]> {
+  try {
+    const saved = JSON.parse(await sys.readFile(syncedKitPath(sys))) as { places?: unknown };
+    return (Array.isArray(saved.places) ? saved.places : [saved]).filter((p): p is SyncedKit => isObject(p) && typeof p.place === "string" && typeof p.kit === "string");
+  } catch {
+    return [];
+  }
+}
+
+const isPlace = (place: string) => (s: SyncedKit) => s.place.toLowerCase() === place.toLowerCase();
+
+/** 和这个地方没有同步过时为 undefined */
 export async function readSyncedKit(sys: Sys, place: string): Promise<SyncedKit | undefined> {
   try {
-    const data = JSON.parse(await sys.readFile(syncedKitPath(sys))) as SyncedKit;
-    if (data.place.toLowerCase() !== place.toLowerCase() || typeof data.kit !== "string") return undefined;
+    const data = (await readPlaces(sys)).find(isPlace(place));
+    if (!data) return undefined;
+    const settings = data.settings === undefined ? undefined : parseSettings(formatStored(data.settings));
     return {
       place: data.place,
       kit: data.kit,
       ...(typeof data.mine === "string" && { mine: data.mine }),
       ...(data.synced === true && { synced: true }),
+      ...(settings && { settings }),
       ...(Array.isArray(data.gone) && { gone: data.gone.filter((g) => typeof g === "string") }),
       ...(Array.isArray(data.failed) && { failed: data.failed.filter((f) => typeof f === "string") }),
     };
@@ -276,16 +295,38 @@ export async function readSyncedKit(sys: Sys, place: string): Promise<SyncedKit 
 export async function saveSyncedKit(sys: Sys, synced: SyncedKit): Promise<void> {
   try {
     const temp = `${syncedKitPath(sys)}.tmp`;
-    await sys.writeFile(temp, `${JSON.stringify(synced, null, 2)}\n`);
+    const places = [synced, ...(await readPlaces(sys)).filter((s) => !isPlace(synced.place)(s))].slice(0, MAX_PLACES);
+    await sys.writeFile(temp, `${JSON.stringify({ places }, null, 2)}\n`);
     await sys.renameFile(temp, syncedKitPath(sys));
   } catch {
     // 最坏情况见上
   }
 }
 
+/** kp reset 把装过的都删了：以后当作没有装过，不能看成用户自己卸载的。软件设置没有删，记录留着 */
+export async function forgetSyncedApps(sys: Sys): Promise<void> {
+  for (const { place, kit } of (await readPlaces(sys)).reverse()) await saveSyncedKit(sys, { place, kit, settings: await settingsSyncedWith(sys, place) });
+}
+
+/** 上次和这个地方同步时的软件设置，用来看出后来是哪边改的 */
+export async function settingsSyncedWith(sys: Sys, place: string): Promise<StoredAppSettings[]> {
+  const places = await readPlaces(sys);
+  const synced = await readSyncedKit(sys, place);
+  if (synced?.settings) return synced.settings;
+  // 第一次用这个地方：不分地方的那份是和别处同步时记的，不能拿来比较
+  if (!synced && (places.length > 0 || place.startsWith("file:"))) return [];
+  return readSyncedSettings(sys);
+}
+
+/** 还原好的设置记进这个地方的记录，其他软件的不变 */
+export async function addSyncedSettings(sys: Sys, place: string, done: StoredAppSettings[]): Promise<void> {
+  const synced = await readSyncedKit(sys, place);
+  if (synced && done.length > 0) await saveSyncedKit(sys, { ...synced, settings: [...(synced.settings ?? []).filter((o) => !done.some((d) => d.app === o.app)), ...done] });
+}
+
 const syncedPath = (sys: Sys) => joinFor(sys.platform, sys.homeDir, ".kitport", "synced-settings.json");
 
-/** 上次同步时的软件设置。仓库里的和它相同，说明不同之处是本机改的，不能用仓库里的覆盖 */
+/** 上次同步时的软件设置，不分和哪里同步。要看是哪边改的，用 SyncedKit.settings */
 export async function readSyncedSettings(sys: Sys): Promise<StoredAppSettings[]> {
   const text = await sys.readFile(syncedPath(sys)).catch(() => undefined);
   return (text !== undefined && parseSettings(text)) || [];

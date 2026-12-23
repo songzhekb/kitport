@@ -74,6 +74,8 @@ import {
   type KitBundle,
   readInitDraft,
   saveSyncedKit,
+  settingsSyncedWith,
+  forgetSyncedApps,
   readInstallDir,
   saveInstallDir,
   saveVaultsSeen,
@@ -582,8 +584,8 @@ interface SyncContext {
   failed?: string[];
   /** 没装成功的软件，如 zed */
   failedApps: string[];
-  /** 第一次用这份清单文件：本机记着的设置是另一份的，不能拿来比较 */
-  unrelated: boolean;
+  /** 哪一份清单，见 SyncedKit.place */
+  place: string;
   /** 用户取消勾选的软件 */
   skipped: string[];
   /** 这次要安装的软件 */
@@ -1075,26 +1077,36 @@ async function handleReset(args: string[], sys: Sys, io: CliIO): Promise<number>
   }
   await removeInstalled(sys, results.filter((r) => !r.error).map((r) => r.item.record));
   // 只删其中几个时还会接着用这份清单
-  if (recorded.length > 0 && recorded.every((r) => picked.includes(r))) await saveLastManifest(sys, undefined);
-  io.out(formatResetResult(results, last ? `kp apply ${quoteArg(last)}` : "kp apply <地址>", view !== undefined));
+  if (recorded.length > 0 && recorded.every((r) => picked.includes(r))) {
+    await saveLastManifest(sys, undefined);
+    await forgetSyncedApps(sys);
+  }
+  io.out(formatResetResult(results, last && (await isOwnKit(last, sys)) ? "kp sync" : last ? `kp apply ${quoteArg(last)}` : "kp sync", view !== undefined));
   return results.every((r) => !r.error) ? 0 : 1;
 }
 
+/** 是不是自己的清单（kp init 存的），以后用 kp sync；团队清单用 kp apply。不联网 */
+async function isOwnKit(ref: string, sys: Sys): Promise<boolean> {
+  return isGitHubRef(ref) ? (await readSyncedKit(sys, ref)) !== undefined : typeof (await readBundle(sys, ref)) === "object";
+}
+
 /** 自己的清单：上次同步的记录，和里面存的软件设置（读不到时没有）。团队清单等为 undefined */
-async function readPersonalKit(target: string, sys: Sys, proxyUrl: string | undefined): Promise<{ synced?: SyncedKit; settings?: StoredAppSettings[] } | undefined> {
+async function readPersonalKit(target: string, sys: Sys, proxyUrl: string | undefined): Promise<{ place: string; synced?: SyncedKit; settings?: StoredAppSettings[] } | undefined> {
   if (!isGitHubRef(target)) {
     const bundle = await readBundle(sys, resolvePath(target));
     if (typeof bundle !== "object") return undefined;
-    return { synced: await readSyncedKit(sys, bundlePlace(bundle)), settings: bundle.settings === undefined ? [] : parseSettings(bundle.settings) };
+    const place = bundlePlace(bundle);
+    return { place, synced: await readSyncedKit(sys, place), settings: bundle.settings === undefined ? [] : parseSettings(bundle.settings) };
   }
   const repo = /^github:([^/]+\/[^/]+)$/.exec(target)?.[1];
   if (repo === undefined) return undefined;
-  const synced = await readSyncedKit(sys, `github:${repo}`);
+  const place = `github:${repo}`;
+  const synced = await readSyncedKit(sys, place);
   if (!synced && (await readSyncedSettings(sys)).length === 0) return undefined;
   const read = await readSettingsFile(sys, repo, { proxyUrl });
-  if (read.ok) return { synced, settings: read.file ? parseSettings(read.file.text) : [] };
+  if (read.ok) return { place, synced, settings: read.file ? parseSettings(read.file.text) : [] };
   // 读不到时只有确定是自己的清单，才能拿本机的记录来比较
-  return synced && { synced };
+  return synced && { place, synced };
 }
 
 async function handleCheck(args: string[], sys: Sys, io: CliIO): Promise<number> {
@@ -1126,8 +1138,8 @@ async function handleCheck(args: string[], sys: Sys, io: CliIO): Promise<number>
     const [found, personal] = await Promise.all([checkMachine(resolved, sys), readPersonalKit(target, sys, proxyUrl)]);
     const installed = found.packages.filter((p) => p.status === "installed").map((p) => p.id);
     return {
-      report: personal?.synced?.synced ? onlySelected(found, personal.synced.failed ?? []) : found,
-      settings: personal && (await compareSettings(sys, personal.settings, installed)),
+      report: personal?.synced?.synced ? onlySelected(found, personal.synced.failed ?? []) : personal ? { ...found, fixCommand: "kp sync" } : found,
+      settings: personal && (await compareSettings(sys, personal.place, personal.settings, installed)),
     };
   });
   const state = settings?.same ? "same" : settings && settings.lines.length > 0 ? "differ" : undefined;
@@ -1251,7 +1263,6 @@ async function readSyncRecord(sys: Sys, ref: string, syncedAs = ref): Promise<Sy
   const parse = (text: string | undefined) => (text === undefined ? undefined : parseManifest(text, "清单").manifest);
   // 不记得选过什么时，没勾选不能当成用户取消的
   const prior = saved && parse(synced?.mine);
-  // 软件设置的记录不分存在哪里：换了地方时不能拿来比较
   const sameKit = synced !== undefined || (await readLastManifest(sys))?.toLowerCase() === ref.toLowerCase();
   return {
     base: parse(synced?.kit),
@@ -1259,7 +1270,7 @@ async function readSyncRecord(sys: Sys, ref: string, syncedAs = ref): Promise<Sy
     failed: synced?.failed,
     gone: synced?.gone,
     synced: synced?.synced,
-    ...(sameKit && { settings: await readSyncedSettings(sys) }),
+    ...(sameKit && { settings: await settingsSyncedWith(sys, syncedAs) }),
     priorSettings: prior ? Object.keys(saved!).flatMap((id) => (id.startsWith("settings:") && saved![id] ? [id.slice("settings:".length)] : [])) : [],
   };
 }
@@ -1709,12 +1720,13 @@ async function handleInit(args: string[], sys: Sys, io: CliIO): Promise<number> 
     const [kind, key] = [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)];
     return !Object.hasOwn(own?.[kind as "packages" | "runtimes" | "tools"] ?? {}, key);
   });
-  await saveSyncedKit(sys, { place: target.syncedAs, kit: next.kit, mine: synced.mine, ...(gone.length > 0 && { gone }), ...(target.record.synced && { synced: true }), ...(target.record.failed && { failed: target.record.failed }) });
   // 只记本机保存的：其他电脑的设置还没还原到本机，记了以后就不会再还原
   const merged = (chosen.settings !== undefined && parseSettings(chosen.settings)) || [];
   const before = await readSyncedSettings(sys);
-  const records = [...removeFromSettings(before, target.removed).filter((o) => !merged.some((m) => m.app === o.app)), ...synced.settings];
+  const update = (old: StoredAppSettings[]) => [...removeFromSettings(old, target.removed).filter((o) => !merged.some((m) => m.app === o.app)), ...synced.settings];
+  const records = update(before);
   if (before.length + records.length > 0) await saveSyncedSettings(sys, records);
+  await saveSyncedKit(sys, { place: target.syncedAs, kit: next.kit, mine: synced.mine, settings: update(target.record.settings ?? []), ...(gone.length > 0 && { gone }), ...(target.record.synced && { synced: true }), ...(target.record.failed && { failed: target.record.failed }) });
   io.screen?.section();
   io.out(`✓ ${unchanged ? "清单没有变化" : "已保存"}：${target.label}`);
   return 0;
@@ -1959,7 +1971,7 @@ async function handleSync(args: string[], sys: Sys, io: CliIO): Promise<number> 
     skipped: [],
     installing: [],
     failedApps: [],
-    unrelated: typeof source !== "string" && source.id !== undefined && !synced,
+    place: kitPlace,
     askSettings: async () => {
       if (!settings || asked) return undefined;
       asked = true;
@@ -1979,7 +1991,7 @@ async function handleSync(args: string[], sys: Sys, io: CliIO): Promise<number> 
   if (typeof source !== "string") await keepKitFile(target, sync.cancelled || !sync.loaded ? undefined : source, last, sys, io);
   if (sync.cancelled) return exitCode;
   if (sync.failed && sync.kit !== undefined) {
-    await saveSyncedKit(sys, { place: kitPlace, kit: sync.kit, ...(synced?.mine !== undefined && { mine: synced.mine }), synced: true, failed: sync.failed });
+    await saveSyncedKit(sys, { place: kitPlace, kit: sync.kit, ...(synced?.mine !== undefined && { mine: synced.mine }), synced: true, failed: sync.failed, settings: await settingsSyncedWith(sys, kitPlace) });
   }
   return (await restore?.(sync.failedApps)) ? 1 : exitCode;
 }

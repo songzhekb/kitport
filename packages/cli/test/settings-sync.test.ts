@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { formatStored, saveLastManifest, saveSyncedSettings, type StoredAppSettings } from "@kitport/core";
+import { formatStored, saveLastManifest, saveSyncedSettings, saveVaultChoices, type StoredAppSettings } from "@kitport/core";
 import { simulatedMachine, type FakeRepos } from "../../../scripts/demo.ts";
 import { runCli } from "../src/main.ts";
 import { pendingTodos, prepareSettings } from "../src/settings-sync.ts";
@@ -48,9 +48,32 @@ async function init(sys: Machine) {
   expect(await runCli(["init"], sys, { out: () => {}, err: () => {}, screen, isInteractive: () => true, ask: async () => "" })).toBe(0);
 }
 const backups = (sys: Machine) => [...sys.files.keys()].filter((f) => f.includes("kitport-backup"));
-const running = (sys: Machine, name: string) => {
+/**
+ * 让某个软件看起来正在运行。stuck：关不掉；onExit：退出时做的事（如把设置写回文件）。
+ * 返回依次做了什么，stop 让它退出
+ */
+const running = (sys: Machine, name: string, { stuck = false, onExit = async () => {} } = {}) => {
   const { exec } = sys;
-  sys.exec = (command, args, options) => (command === "tasklist" ? Promise.resolve({ exitCode: 0, stdout: `"System","4"\r\n"${name}","1234"\r\n`, stderr: "" }) : exec(command, args, options));
+  const log: string[] = [];
+  let alive = true;
+  const exit = async (how: string) => {
+    log.push(how);
+    if (!stuck && alive) {
+      alive = false;
+      await onExit();
+    }
+    return { exitCode: 0, stdout: "", stderr: "" };
+  };
+  sys.exec = async (command, args = [], options) => {
+    if (command === "tasklist") return { exitCode: 0, stdout: `"System","4"\r\n${alive ? `"${name}","1234"\r\n` : ""}`, stderr: "" };
+    if (command === "taskkill") return exit(args.join(" "));
+    if (args.join() === "exit") return exit(`${command} exit`);
+    if (options?.env?.KITPORT_PROCESS) return { exitCode: 0, stdout: `C:\\Apps\\${name}\r\n`, stderr: "" };
+    // explorer 成功时退出码也是 1
+    if (command === "explorer") return log.push(`打开 ${args[0]}`), { exitCode: 1, stdout: "", stderr: "" };
+    return exec(command, args, options);
+  };
+  return { log, stop: () => void (alive = false) };
 };
 
 describe("kp sync 还原软件设置", () => {
@@ -81,6 +104,32 @@ describe("kp sync 还原软件设置", () => {
     };
     expect(await run(true)).toBe('{\n  // 主题\n  "theme": "A",\n  "tab_size": 4\n}\n');
     expect(await run(false)).toContain('"vim_mode": false');
+  });
+
+  test("没有列出来的说明原因：已经一样的写一行；本机改过的、所有仓库都不用的不算一样", async () => {
+    const SAME = "的设置已经和清单一致";
+    const { sys, repo } = await machine(zed({ theme: "A" }), obsidian({ baseFontSize: 18 }));
+    await sys.writeFile(ZED, '{"theme":"A"}');
+    // 只有 Obsidian 要还原
+    const first = await sync(sys, [], [""]);
+    expect(first.text).toContain(`✓ Zed ${SAME}`);
+    expect(first.text).toContain("✓ 已还原设置：Obsidian");
+    // 新建的文件夹还没在 Obsidian 里打开，不算一致；打开之后才算
+    expect((await sync(sys)).text).toContain(`✓ Zed ${SAME}`);
+    await sys.writeFile(`${ROAMING}\\obsidian\\obsidian.json`, JSON.stringify({ vaults: { a: { path: "C:\\Users\\demo\\Documents\\MDFiles", ts: 1 } } }));
+    expect((await sync(sys)).text).toContain(`✓ Zed、Obsidian ${SAME}`);
+
+    await sys.writeFile(ZED, '{"theme":"B"}');
+    const edited = await sync(sys);
+    expect(edited.text).toContain("本机改过 Zed 的设置");
+    expect(edited.text).toContain(`✓ Obsidian ${SAME}`);
+
+    const { sys: other } = await machine(obsidian({ baseFontSize: 18 }));
+    await other.writeFile("D:\\a\\.obsidian\\appearance.json", "{}");
+    await other.writeFile(`${ROAMING}\\obsidian\\obsidian.json`, JSON.stringify({ vaults: { a: { path: "D:\\a", ts: 1 } } }));
+    await saveVaultChoices(other, ["D:\\a"], false);
+    expect((await sync(other)).text).not.toContain(SAME);
+    expect(repo.settings).toContain("baseFontSize");
   });
 
   test("先问完再安装：设置在装完软件之后才写", async () => {
@@ -163,23 +212,32 @@ describe("kp sync 还原软件设置", () => {
     expect((await sync(sys)).text).toContain("本机改过 Zed");
   });
 
-  test("Obsidian 正在运行：提醒先关闭；没关就跳过这一个，关闭后重新运行会再问", async () => {
-    const { sys } = await machine(zed({ theme: "A" }), obsidian({ baseFontSize: 18 }));
-    await sys.writeFile(`${ROAMING}\\obsidian\\obsidian.json`, '{"vaults": {"a": {"path": "D:\\\\笔记"}}}');
-    await sys.writeFile("D:\\笔记\\.obsidian\\appearance.json", '{"showRibbon": false}');
-    await sys.writeFile("D:\\笔记", "");
-    const { exec } = sys;
-    running(sys, "obsidian.exe");
+  test("Obsidian 正在运行：先正常关闭，写完再打开，不用重新运行；不强行结束", async () => {
+    const NOTES = "D:\\笔记\\.obsidian\\appearance.json";
+    const open = async () => {
+      const { sys } = await machine(zed({ theme: "A" }), obsidian({ baseFontSize: 18 }));
+      await sys.writeFile(`${ROAMING}\\obsidian\\obsidian.json`, '{"vaults": {"a": {"path": "D:\\\\笔记"}}}');
+      await sys.writeFile(NOTES, '{"showRibbon": false}');
+      return sys;
+    };
+    const sys = await open();
+    // 退出时又写了一次设置：不能盖掉它
+    const { log } = running(sys, "Obsidian.exe", { onExit: () => sys.writeFile(NOTES, '{"showRibbon": true}') });
     const { code, text } = await sync(sys, [], [""]);
-    expect(code).toBe(1);
-    expect(text).toContain("⚠ 请先关闭 Obsidian，否则还原不了。");
-    expect(text).toContain("✗ Obsidian 正在运行，没有还原设置");
-    expect(await sys.readFile(ZED)).toContain('"A"');
-    expect(await sys.readFile("D:\\笔记\\.obsidian\\appearance.json")).not.toContain("18");
-    sys.exec = exec;
-    const again = await sync(sys, [], [""]);
-    expect(again.text).toContain("Obsidian：1 项");
-    expect(await sys.readFile("D:\\笔记\\.obsidian\\appearance.json")).toContain("18");
+    expect(code).toBe(0);
+    expect(text).toContain("会先关闭 Obsidian，还原后再打开。");
+    expect(text).toContain("✓ 已还原设置：Zed、Obsidian");
+    expect(log).toEqual(["/IM Obsidian.exe", "打开 C:\\Apps\\Obsidian.exe"]);
+    expect(JSON.parse(await sys.readFile(NOTES))).toEqual({ showRibbon: true, baseFontSize: 18 });
+
+    // --yes 没有人确认：不关，和以前一样提醒
+    const other = await open();
+    const untouched = running(other, "Obsidian.exe");
+    const quiet = await sync(other, ["--yes"]);
+    expect(quiet.code).toBe(1);
+    expect(quiet.text).toContain("⚠ 请先关闭 Obsidian，否则还原不了。");
+    expect(quiet.text).toContain("✗ Obsidian 正在运行，没有还原设置");
+    expect(untouched.log).toEqual([]);
   });
 
   describe("本机还没有 Obsidian 仓库", () => {
@@ -527,14 +585,14 @@ describe("在勾选页里选要还原哪些设置", () => {
   };
   const DOWN = "\x1b[B";
   /** keys 是勾选页里的按键；page 是最后的画面，没有出现时为 undefined。during：确认后、写入前发生的事 */
-  async function restore(sys: Machine, keys = "\r", { yes = false, dryRun = false, installing = [] as string[], skipped = [] as string[], notReady = [] as string[], during = async () => {} } = {}) {
+  async function restore(sys: Machine, keys = "\r", { yes = false, dryRun = false, installing = [] as string[], skipped = [] as string[], notReady = [] as string[], during = async () => {}, answers = [] as (() => boolean)[] } = {}) {
     const lines: string[] = [];
     const say = (t: string) => void lines.push(t);
     const { screen, frames } = fakeScreen(keys);
     const noText = async (): Promise<never> => {
       throw new Error("有画面时不应该用文字提问");
     };
-    const io = { out: say, err: say, busy: <T>(t: string, run: () => Promise<T>) => (say(t), run()), confirm: noText, ask: noText, canPrompt: true, screen };
+    const io = { out: say, err: say, busy: <T>(t: string, run: () => Promise<T>) => (say(t), run()), confirm: async (prompt: string) => (say(prompt), (answers.shift() ?? (await noText()))()), ask: noText, closeWaitMs: 0, canPrompt: true, screen };
     const run = await (await prepareSettings(sys, "alice/my-kit", { yes, dryRun }, io))!({ skipped, installing });
     await during();
     const cancelled = run === "cancel";
@@ -752,14 +810,38 @@ describe("在勾选页里选要还原哪些设置", () => {
     }
   });
 
-  test("正在运行的软件：勾选时才提醒关闭", async () => {
+  test("正在运行的软件：勾选时才说会关闭，没勾的不关", async () => {
     const { sys } = await machine(obsidian({ baseFontSize: 18 }), zed({ theme: "A" }));
     await addVaults(sys, "a");
-    running(sys, "obsidian.exe");
+    const { log } = running(sys, "Obsidian.exe");
     const { first, page, failed } = await restore(sys, " \r");
-    expect(first).toContain("  请先关闭 Obsidian，否则还原不了\n");
-    expect(page).not.toContain("请先关闭");
+    expect(first).toContain("  会先关闭 Obsidian，还原后再打开\n");
+    expect(page).not.toContain("会先关闭");
     expect(failed).toBe(false);
+    expect(log).toEqual([]);
+  });
+
+  test("关不掉时：等用户手动退出后接着还原；跳过时不写，下次再列出", async () => {
+    for (const skip of [false, true]) {
+      const { sys } = await machine(obsidian({ baseFontSize: 18 }));
+      await addVaults(sys, "a");
+      const app = running(sys, "Obsidian.exe", { stuck: true });
+      // 第一次回车时还没退出，会再问
+      const answers = skip ? [() => false] : [() => true, () => (app.stop(), true)];
+      const { text, failed } = await restore(sys, "\r", { answers });
+      expect(text).toContain("没能关闭 Obsidian。请手动退出它，然后回车继续，n 跳过：");
+      expect([failed, await size(sys, "a")]).toEqual(skip ? [true, undefined] : [false, 18]);
+      expect(app.log.at(-1)).toBe(skip ? "/IM Obsidian.exe" : "打开 C:\\Apps\\Obsidian.exe");
+      if (skip) expect((await restore(sys, "q")).page).toContain("● Obsidian");
+    }
+  });
+
+  test("确认之后才打开的：先问再关", async () => {
+    const { sys } = await machine(obsidian({ baseFontSize: 18 }));
+    await addVaults(sys, "a");
+    const { text } = await restore(sys, "\r", { during: async () => void running(sys, "Obsidian.exe"), answers: [() => true] });
+    expect(text).toContain("Obsidian 正在运行。关闭它，还原后再打开？[Y/n]");
+    expect(await size(sys, "a")).toBe(18);
   });
 
   test("确认之后才出现的改动：不写，下次再列出", async () => {
@@ -961,7 +1043,7 @@ describe("Snipaste：设置文件夹由安装过程创建", () => {
   const HOTKEY = { Hotkey: { snip: '"67108933, 69"' } };
   const snipaste = (content: object): StoredAppSettings => ({ app: "snipaste", platform: "windows", files: { "config.ini": content } });
 
-  test("kp init 存、另一台还原：正开着时不写，退出后再写；原来的先备份", async () => {
+  test("kp init 存、另一台还原：正开着时用它自己的命令退出，写完再打开；原来的先备份", async () => {
     const a = await bare();
     await a.sys.writeFile(`${STORE}\\config.ini`, '[General]\nas_admin=true\n[Hotkey]\nsnip="67108933, 69"\n');
     await init(a.sys);
@@ -970,12 +1052,9 @@ describe("Snipaste：设置文件夹由安装过程创建", () => {
     const { sys } = await bare(...JSON.parse(a.repo.settings!).apps);
     const old = "[Snip]\nmax_records=9\n";
     await sys.writeFile(`${STORE}\\config.ini`, old);
-    const { exec } = sys;
-    running(sys, "snipaste.exe");
-    expect((await sync(sys, [], [""])).text).toContain("✗ Snipaste 正在运行，没有还原设置。关闭后重新运行 kp sync");
-    expect(await sys.readFile(`${STORE}\\config.ini`)).toBe(old);
-    sys.exec = exec;
+    const { log } = running(sys, "snipaste.exe");
     expect((await sync(sys, [], [""])).text).toContain("✓ 已还原设置：Snipaste");
+    expect(log).toEqual([`${LOCAL}\\Microsoft\\WindowsApps\\Snipaste.exe exit`, "打开 shell:AppsFolder\\45479liulios.17062D84F7C46_p7pnf6hceqser!Snipaste"]);
     expect(await sys.readFile(`${STORE}\\config.ini`)).toBe(`${old}\n[Hotkey]\nsnip="67108933, 69"\n`);
     expect(backups(sys)).toHaveLength(1);
   });
