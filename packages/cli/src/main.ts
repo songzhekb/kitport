@@ -111,6 +111,7 @@ import {
   rescanMise,
   reviewNames,
   reviewNotes,
+  type ReviewNote,
   reviewPrompt,
   reviewRows,
   saveInitDraft,
@@ -613,10 +614,11 @@ interface Movable {
 }
 
 /** 软件和开发环境各装到哪个文件夹；不支持换位置的软件装完才知道，在完成页列出，这里不提 */
-const placesIn = (dir: string, movable: Movable): string[] => [
-  ...(movable.apps ? [`软件装到 ${appsRoot(dir)}`] : []),
-  ...(movable.dev ? [`开发环境装到 ${devRoot(dir).replace(/\\mise$/, "")}`] : []),
-];
+const placesIn = (dir: string, movable: Movable): Required<ReviewNote>[] =>
+  [
+    ...(movable.apps ? [{ label: "软件装到", value: appsRoot(dir) }] : []),
+    ...(movable.dev ? [{ label: "开发环境装到", value: devRoot(dir).replace(/\\mise$/, "") }] : []),
+  ].map((n) => ({ ...n, text: `${n.label} ${n.value}` }));
 
 /**
  * 软件装到哪里，返回盘符或文件夹；没有选过、也不用问时 dir 为空，用各软件的默认位置。
@@ -645,7 +647,7 @@ async function chooseDir(asked: string | undefined, canPrompt: boolean, movable:
   // 窗口默认停在剩余空间最大的非系统盘
   const start = `${drives.sort((a, b) => Number(a.system) - Number(b.system) || b.freeBytes - a.freeBytes)[0]!.name}\\`;
   io.screen?.section();
-  io.out(`请在弹出的窗口里选择安装位置。\n例如选 ${start}，${placesIn(start.slice(0, 2), movable).join("，")}。`);
+  io.out(`请在弹出的窗口里选择安装位置。\n例如选 ${start}，${placesIn(start.slice(0, 2), movable).map((n) => n.text).join("，")}。`);
   let title = "选择安装位置";
   let tries = 0;
   while (tries < 3) {
@@ -834,7 +836,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
   // 有画面时，勾选页和进度里会列出要装的内容，不重复输出
   const canPick = willPick && planned.length > 0;
   if (canPick) {
-    const review = reviewRows(plan, off);
+    const review = reviewRows(plan, off, hideSource);
     const skipped = await pickInstall(
       {
         ...review,
@@ -844,7 +846,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
         offline,
         notes: (skip) => {
           const next = makePlans(withoutSteps(manifest, skip));
-          return [...driveNotes, ...reviewNotes(next.plan, next.depsPlan)].map((text) => ({ text, warn: text.startsWith("⚠") }));
+          return [...(installDir ? placesIn(installDir, movableIn(listInstallSteps(next.plan))) : []), ...reviewNotes(next.plan, next.depsPlan)].map((n) => ({ ...n, warn: n.text.startsWith("⚠") }));
         },
       },
       screen,
@@ -858,10 +860,10 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
     noteFailed([]);
     return 0;
   } else if (screen && yes && planned.length > 0) {
-    const notes = [...driveNotes, ...reviewNotes(plan, depsPlan), ...leftOut];
+    const notes = [...[...driveNotes, ...reviewNotes(plan, depsPlan)].map((n) => n.text), ...leftOut];
     if (notes.length > 0) io.out(notes.join("\n"));
   } else {
-    const review = [formatReview(plan, depsPlan, { hideSource }), ...driveNotes, ...leftOut].filter(Boolean);
+    const review = [formatReview(plan, depsPlan, { hideSource }), ...driveNotes.map((n) => n.text), ...leftOut].filter(Boolean);
     if (review.length > 0) io.out(review.join("\n"));
   }
   if (depsPlan.actions.length === 0 && listInstallSteps(plan).length === 0) {
@@ -903,7 +905,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
   if (!installDir && !yes && needsDir()) {
     const failed = await applyDir(true);
     if (failed !== undefined) return failed;
-    if (installDir) io.out(placeNotes().join("\n"));
+    if (installDir) io.out(placeNotes().map((n) => n.text).join("\n"));
   }
   noteInstalling();
   if ((await sync?.askSettings()) === "cancel") return cancel();

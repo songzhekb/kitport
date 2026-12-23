@@ -172,6 +172,18 @@ export async function settingsDir(rule: AppSettingsRule, sys: Sys): Promise<{ di
   return { dir: dirs[0]!, found: false };
 }
 
+/** 本机一项允许同步的设置都没有：还没装、刚重装过，或从没改过。分仓库的软件不算 */
+export async function isBlank(sys: Sys, app: string, rules: SettingsRules = settingsRules): Promise<boolean> {
+  const rule = Object.hasOwn(rules, app) ? rules[app]! : undefined;
+  if (!rule || rule.vaults) return false;
+  const at = await settingsDir(rule, sys);
+  if (!at) return false;
+  const warnings: string[] = [];
+  const found = await readApp(app, rule, at.dir, sys, warnings);
+  // 读不了的不算：里面可能有内容
+  return warnings.length === 0 && (found?.synced.length ?? 0) === 0;
+}
+
 /** 按规则写的格式解析设置文件 */
 export const parseFile = (rule: FileRule, text: string): unknown => (rule.format === "ini" ? parseIni(text) : parseJsonc(text));
 

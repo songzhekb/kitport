@@ -137,6 +137,13 @@ export function formatOff(off: OffStep[], dryRun = false): string {
   return `${dryRun ? "默认不安装" : "没有安装"}：${off.map((o) => `${displayName(o.step)}（${o.reason}）`).join("、")}。要安装，运行 kp sync 选择`;
 }
 
+/** 勾选列表下面的一条说明；有 label 的在画面里写成「名称  内容」，没有画面时用 text */
+export interface ReviewNote {
+  text: string;
+  label?: string;
+  value?: string;
+}
+
 /** 勾选列表里的一行 */
 export interface ReviewRow {
   /** 默认不勾选 */
@@ -147,26 +154,27 @@ export interface ReviewRow {
   group: string;
 }
 
-/** 勾选列表的内容，顺序与 listInstallSteps 一致 */
-export function reviewRows(plan: ApplyPlan, off: OffStep[] = []): { source: string; rows: ReviewRow[] } {
+/** 勾选列表的内容，顺序与 listInstallSteps 一致。own：自己的清单，不用写软件 ID。上次没装或卸载过的只是不勾选，不写原因 */
+export function reviewRows(plan: ApplyPlan, off: OffStep[] = [], own = false): { source: string; rows: ReviewRow[] } {
   const steps = listInstallSteps(plan);
   const titles = groupTitles(plan, steps);
   const rows = steps.map((step) => {
     const reason = off.find((o) => sameStep(o.step, step))?.reason;
     const { detail } = describeStep(step, plan);
-    return { step, name: displayName(step), detail: reason ? `${detail}，${reason}` : detail, ...(reason && { off: true }), group: step.kind === "package" ? titles.packages : titles.dev };
+    const id = step.kind === "package" ? plan.packages.find((p) => p.id === step.name)!.installer!.name : "";
+    const parts = [own ? detail.slice(id.length) : detail, reason === GONE ? "" : (reason ?? "")];
+    return { step, name: displayName(step), detail: parts.filter(Boolean).join("，"), ...(reason && { off: true }), group: step.kind === "package" ? titles.packages : titles.dev };
   });
   return { source: sourceLine(plan), rows };
 }
 
 /** 勾选列表下面的说明，一条一行；要留意的以 ⚠ 开头 */
-export function reviewNotes(plan: ApplyPlan, deps: DepsPlan): string[] {
-  const first = depNames(deps);
+export function reviewNotes(plan: ApplyPlan, deps: DepsPlan): ReviewNote[] {
+  const first = depNames(deps).join("、");
   return [
-    ...scanWarnings(plan),
-    ...(first.length > 0 ? [`会先安装需要用到的 ${first.join("、")}`] : []),
-    ...changeNotes(plan, deps),
-    ...unsupportedNote(plan),
+    ...(first ? [{ text: `会先安装需要用到的 ${first}`, label: "另外安装", value: first === "mise" ? "mise（管理开发环境用）" : first }] : []),
+    ...changeNotes(plan, deps).map((text) => (/^会修改 ?/.test(text) ? { text, label: "会修改", value: text.replace(/^会修改 ?/, "") } : { text })),
+    ...[...scanWarnings(plan), ...unsupportedNote(plan)].map((text) => ({ text })),
   ];
 }
 

@@ -404,8 +404,8 @@ describe("用过的电脑再 kp sync", () => {
     const { sys, repo } = await synced("packages:\n  jq: { winget: jqlang.jq }\n", DOCKER, { mine: "本机的" });
     const { code, frames, text } = await onScreen(sys, ["\r", "\r"]);
     expect(code).toBe(0);
-    expect(frames[1]).toMatch(/○ docker +Docker\.DockerDesktop，其他电脑新加\n/);
-    expect(frames[1]).toMatch(/○ jq +jqlang\.jq，上次没有装或已经卸载\n/);
+    // 自己的清单不写软件 ID；上次没装或卸载过的不写原因
+    expect(frames[1]).toMatch(/○ docker +其他电脑新加\n  ○ jq *\n\n  已选 0 项\n/);
     expect(frames[1]).toContain("回车 继续");
     expect(text.trimEnd()).toEndWith("没有安装软件。");
     expect(installs(sys)).toEqual([]);
@@ -438,7 +438,7 @@ describe("用过的电脑再 kp sync", () => {
     expect((await onScreen(sys, ["\r", "q"])).frames[1]).toMatch(/● node +20\.12\.0（本机已有 20\.11\.0/);
 
     const other = await synced(BASE, BASE.replace("20.11.0", "20.12.0"));
-    expect((await onScreen(other.sys, ["\r", "q"])).frames[1]).toMatch(/○ node +20\.12\.0，上次没有装或已经卸载/);
+    expect((await onScreen(other.sys, ["\r", "q"])).frames[1]).toMatch(/○ node +20\.12\.0\n/);
   });
 
   // 用户反馈（2026-12-23）：平时用 kp sync，reset 后却让运行 kp apply 加一长串路径
@@ -448,7 +448,7 @@ describe("用过的电脑再 kp sync", () => {
     expect((await sync(sys, ["--yes"])).code).toBe(0);
     const lines: string[] = [];
     expect(await runCli(["reset", "--yes"], sys, { out: (t) => void lines.push(t), err: (t) => void lines.push(t) })).toBe(0);
-    expect(lines.join("\n")).toContain("想重新安装，打开新终端运行 kp sync");
+    expect(lines.join("\n")).toContain("想重新安装，直接运行 kp sync");
     const { frames } = await onScreen(sys, ["\x1b[B\r", "\r", "q"]);
     const page = frames.find((f) => f.includes("选择要安装的内容"))!;
     expect(page).toContain("● jq");

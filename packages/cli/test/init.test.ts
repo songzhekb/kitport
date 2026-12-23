@@ -1225,5 +1225,5 @@ test("卸载了软件，先 kp init 再第一次 kp sync：不会默认装回来
   // 提示过一次之后也一样
   for (let i = 0; i < 2; i++) await init(sys, { choose: [""] });
   const { frames } = await kp(sys, ["sync"], { choose: [""] });
-  expect(frames.find((f) => f.includes("选择要安装的内容"))).toMatch(/○ 7-Zip +7zip\.7zip，上次没有装或已经卸载/);
+  expect(frames.find((f) => f.includes("选择要安装的内容"))).toMatch(/○ 7-Zip *\n\n  已选 0 项\n/);
 });

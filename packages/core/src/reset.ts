@@ -6,7 +6,7 @@ import { MISE_DATA_DIR, removeShimsFromPath, restoreWindowsAppsOrder, type DepsS
 import { backupMiseConfig } from "./install.ts";
 import type { ResolvedManifest } from "./manifest.ts";
 import type { MachineState } from "./scan.ts";
-import type { InstalledRecord } from "./state.ts";
+import { saveRemovedMiseDir, type InstalledRecord } from "./state.ts";
 import type { Sys } from "./sys.ts";
 
 export interface ResetItem {
@@ -234,7 +234,9 @@ export async function executeReset(
         }
         try {
           await sys.removeUserEnv(MISE_DATA_DIR);
+          const dir = sys.env(MISE_DATA_DIR)?.trim();
           sys.setEnv(MISE_DATA_DIR, undefined);
+          if (dir) await saveRemovedMiseDir(sys, dir);
         } catch (e) {
           error = e instanceof Error ? e.message : String(e);
         }
@@ -264,7 +266,7 @@ export function formatResetResult(results: ResetResult[], retry: string, listed 
   if (names.length > 0 && !listed) lines.push(`✓ 已删除：${names.join("、")}`);
   if (ok.some(isPath) && !failed.some((r) => isPath(r.item))) lines.push("✓ 用户 PATH 已恢复原样");
   for (const r of failed) lines.push(`✗ ${r.item.label} 没有成功：${r.error}`);
-  lines.push(failed.length > 0 ? "处理好后重新运行 kp reset，会继续处理剩下的。" : `想重新安装，打开新终端运行 ${retry}`);
+  lines.push(failed.length > 0 ? "处理好后重新运行 kp reset，会继续处理剩下的。" : `想重新安装，直接运行 ${retry}`);
   const backup = results.find((r) => r.backupPath)?.backupPath;
   if (backup) lines.push(`改动前的 PATH 备份在 ${backup.replace(/[\\/][^\\/]+$/, "")}`);
   return lines.join("\n");

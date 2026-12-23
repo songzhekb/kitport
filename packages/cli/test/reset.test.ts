@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { resolve } from "node:path";
-import { createFakeSys } from "@kitport/core";
+import { detectDepsState, createFakeSys } from "@kitport/core";
 import { runCli } from "../src/main.ts";
 import { fakeScreen } from "./fake-screen.ts";
 
@@ -79,7 +79,7 @@ describe("kp reset", () => {
         "6. gh（包括 GitHub 登录）",
         "✓ 已删除：node 22.11.0、mise、jq",
         "✓ 用户 PATH 已恢复原样",
-        `想重新安装，打开新终端运行 kp apply ${MANIFEST}`,
+        `想重新安装，直接运行 kp apply ${MANIFEST}`,
         `改动前的 PATH 备份在 ${HOME}\\.kitport\\backups`,
       ].join("\n"),
     );
@@ -321,7 +321,18 @@ describe("kp reset：开发环境装在其他盘", () => {
     expect(sys.userEnvWrites.map((w) => w.value)).toEqual(["C:\\bin"]);
     expect(sys.userEnvRemovals).toEqual(["MISE_DATA_DIR"]);
     expect(sys.env("MISE_DATA_DIR")).toBeUndefined();
-    expect(JSON.parse(await sys.readFile(STATE))).toEqual({ installed: [] });
+    expect(JSON.parse(await sys.readFile(STATE))).toEqual({ installed: [], removedMiseDir: DIR });
+
+    // 同一个终端里再运行 kp：终端还留着删掉的位置，不能再用；用户自己设的不动
+    sys.setEnv("MISE_DATA_DIR", DIR);
+    expect((await detectDepsState(sys)).miseDirCustomized).toBe(false);
+    expect(sys.env("MISE_DATA_DIR")).toBeUndefined();
+    sys.setEnv("MISE_DATA_DIR", "E:\\mine");
+    expect((await detectDepsState(sys)).miseDirCustomized).toBe(true);
+    // 重新设成同一个位置后照常使用
+    await sys.writeUserEnv("MISE_DATA_DIR", DIR, "String");
+    sys.setEnv("MISE_DATA_DIR", DIR);
+    expect((await detectDepsState(sys)).miseDirCustomized).toBe(true);
   });
 
   test("勾选画面里也只有一行 mise", async () => {

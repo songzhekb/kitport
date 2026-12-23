@@ -1,11 +1,14 @@
 // 各命令共用的画面：勾选列表、逐项进度、等待提示。
-// 每页最多空一行，只用来隔开列表和它下面的结论、说明或提问。
+// 空行只用来隔开列表、成块的说明和下面的操作提示，不连续空两行。
 import { accent, bold, fitLine, gray, green, padTo, red, windowAround, yellow, type Screen } from "./screen.ts";
 import { wrapText } from "./wrap.ts";
 
 export interface Note {
   text: string;
   warn?: boolean;
+  /** 写成「名称  内容」，和其他说明分开；这时不用 text */
+  label?: string;
+  value?: string;
 }
 
 /** 头尾固定、中间跟着 focus 滚动；窗口太矮时先去掉头部，再去掉尾部靠前的说明，保证不超过窗口高度 */
@@ -18,12 +21,19 @@ export function fitPage(header: string[], body: string[], focus: number, footer:
 }
 
 export function noteLines(notes: Note[], columns: number): string[] {
+  const facts = notes.filter((n) => n.label !== undefined);
+  const others = notes.filter((n) => n.label === undefined);
+  const width = columnWidth(facts.map((n) => n.label!));
+  const lines = facts.flatMap(({ label, value = "" }) => wrapText(value, Math.max(10, columns - 4 - width)).map((l, i) => `  ${gray(padTo(i === 0 ? label! : "", width))}${l}`));
+  if (lines.length > 0 && others.length > 0) lines.push("");
   // 有几条时用圆点分开；要留意的用 !
-  const many = notes.length > 1;
-  return notes.flatMap(({ text, warn }) => {
+  const many = others.length > 1;
+  const rest = others.flatMap(({ text, warn }) => {
     const lead = text.startsWith("⚠") || (warn && many) ? "! " : many ? "• " : "";
     return wrapText(text.replace(/^⚠ ?/, ""), Math.max(10, Math.min(76, columns - 4) - lead.length)).map((l, i) => `  ${(warn ? yellow : gray)(`${i === 0 ? lead : " ".repeat(lead.length)}${l}`)}`);
   });
+  // 这几行内容较多，和下面的「已选 N 项」隔开
+  return [...lines, ...rest, ...(facts.length > 0 ? [""] : [])];
 }
 
 export interface PickRow {

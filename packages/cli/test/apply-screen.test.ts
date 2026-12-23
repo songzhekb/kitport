@@ -72,8 +72,9 @@ describe("kp apply 的勾选画面", () => {
       "  ● Zed    ZedIndustries.Zed",
       "  ● jq     jqlang.jq",
       "",
-      "  • 会先安装需要用到的 mise",
-      "  • 会修改用户 PATH",
+      "  另外安装   mise（管理开发环境用）",
+      "  会修改     用户 PATH",
+      "",
       "  已选 4 项",
       "  ↑↓ 移动   空格 勾选   回车 安装   q 取消",
     ]);
@@ -87,7 +88,7 @@ describe("kp apply 的勾选画面", () => {
     // 每页最多空一行，不在开头
     for (const f of [...frames, ...kept]) {
       expect(f).not.toStartWith("\n");
-      expect(f.trimEnd().split("\n").filter((l) => l.trim() === "").length).toBeLessThanOrEqual(1);
+      expect(f).not.toContain("\n\n\n");
     }
     // 画面上有了，不再输出编号清单
     expect(out).not.toContain("1. node");
