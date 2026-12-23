@@ -98,23 +98,24 @@ Bun 运行时从 Bun 官方发布下载（`https://github.com/oven-sh/bun/releas
 
 ## 卸载
 
-kitport 装过的软件、运行环境和你自己的清单都会保留，只删除 kp 本身。
-
-**Windows**（PowerShell，整段运行；从用户 PATH 里去掉 kp 的目录，其他条目和 `%变量%` 原样保留）：
-
-```powershell
-$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
-$p = [string]$k.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
-$new = ($p -split ';' | Where-Object { $_.TrimEnd('\') -ne "$HOME\.kitport\bin" }) -join ';'
-$k.SetValue('Path', $new, $k.GetValueKind('Path')); $k.Dispose()
-[Environment]::SetEnvironmentVariable('KITPORT_SETTINGCHANGE', $null, 'User')
+```
+kp uninstall
 ```
 
-**macOS**：删掉 `~/.zshrc` 里包含 `.kitport/bin` 的那一行；用 fish 时删除 `~/.config/fish/conf.d/kitport.fish`。
+- 默认只卸载 kp 本身：去掉 PATH 里 kp 的那一条，删除 `~/.kitport` 里 kp 建的文件。装过的软件和开发环境不依赖 kp，可以照常使用；mise、它的 PATH 和位置、软件设置、用户的清单都不动。
+- 选「连同 kp 装的软件」时，接着勾选要删除哪些（和 `kp reset` 同一页）。有没删掉的就保留 kp 和记录，处理好后可以再运行一次。
+- `--yes` 不提问，只卸载 kp。
+- `~/.kitport` 里不是 kp 建的文件会留着，并告诉用户。PATH 的旧备份会一起删掉；`backups/` 里软件设置的备份（`.reg`）是用户原来的设置，留着。
+- 用 `KITPORT_HOME` 装到别的文件夹时，那里只删 kp 自己的文件。
+- 以后重新安装时，kp 当作第一次使用，不再知道以前装过什么。
 
-然后删除 `~/.kitport` 文件夹。里面的 `backups/` 是修改 PATH 和 mise 配置前的备份，可能还要用的话先复制出来。
+kp 运行不了时，在 PowerShell 里运行（效果和只卸载 kp 一样）：
 
-运行环境由 mise 管理。不想再用这些版本时，再另外卸载 mise（Windows：`winget uninstall jdx.mise`；macOS：`brew uninstall mise`），并从 PATH 里删掉 `mise\shims`（macOS 在 `~/.zshrc` 里）。
+```powershell
+irm https://kitport.kelvoid.com/uninstall.ps1 | iex
+```
+
+macOS 上 kp 运行不了时：删掉 `~/.zshrc` 里包含 `.kitport/bin` 的那一行（用 fish 时删除 `~/.config/fish/conf.d/kitport.fish`），再删除 `~/.kitport`。
 
 ## 清空测试环境（`kp reset`）
 

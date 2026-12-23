@@ -1,4 +1,4 @@
-export const VERSION = "0.3.3";
+export const VERSION = "0.3.4";
 
 export { classifyBrew, classifyStore, classifyWindows, filtersSchemaVersion } from "./filters.ts";
 export type { Verdict, WindowsItem } from "./filters.ts";
@@ -150,6 +150,7 @@ export type { AppCategory, AppInfo } from "./apps.ts";
 export { composeManifest, describeApp, withoutCurrent } from "./compose.ts";
 export { parseJsonc, pickKeys, baseName, fontsIn, isBlank, listVaults, readVault, scanSettings, settingsRules } from "./settings.ts";
 export type { AppSettings, SettingsFile, SettingsRules, SettingsScan, VaultHistory, VaultSettings } from "./settings.ts";
+export { uninstallKp, type UninstallResult } from "./uninstall.ts";
 export { closeApp } from "./app-process.ts";
 export { parseIni, removeIni, setIni } from "./ini.ts";
 export { applyRestore, hasLocalSettings, hasNoPlace, planRestore, runningApps } from "./settings-restore.ts";

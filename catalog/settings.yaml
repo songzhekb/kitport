@@ -8,6 +8,8 @@
 # - vaults：设置分散在各个仓库里时，写记录仓库位置的文件；dir 是仓库里的文件夹
 # - files：文件名 → 规则
 #   - format: ini：INI 格式，keys 写成「分组: [名称]」；不写就是 JSON
+#   - format: registry：存在注册表里。dir 写 HKCU\Software 下的位置，文件名是它下面的项；keys 只能写完整名称，值都是数字（DWORD）
+#   - names：设置项给用户看的名称（注册表里的名称看不懂时写）
 #   - keys：允许同步的设置项。写名称表示整项都取；写「名称: [子项]」表示只取里面的几项；末尾可以写 *
 #   - ignored：不同步、也不用告诉用户的（软件自己的运行记录），写法和 keys 一样
 #   - whole: true：整个文件都是可以同步的内容（如快捷键）
@@ -130,6 +132,7 @@ settings:
     files:
       appearance.json:
         fonts: [interfaceFontFamily, textFontFamily, monospaceFontFamily]
+        # 1.16 起字号存在内部数据库里，baseFontSize 只在旧版、或从没设过字号时有用
         keys: [theme, cssTheme, accentColor, baseFontSize, baseFontSizeAction, interfaceFontFamily, textFontFamily, monospaceFontFamily, nativeMenus, showRibbon, showViewHeader, translucency]
       app.json:
         # attachmentFolderPath、userIgnoreFilters 等含有仓库里的文件夹名，不取
@@ -170,3 +173,12 @@ settings:
           - General: [first_run, read_tips, startup_fix, last_save_folder, last_save_suffix, font_dialog_size]
           - Misc: [preload_*]
           - Tips: ["*"]
+
+  # 选项「7-Zip」那一页。没改过的选项注册表里没有。右键菜单放哪些项目是一个数字，只能整个同步
+  7zip:
+    dir: { windows: 'HKCU\Software\7-Zip' }
+    files:
+      Options:
+        format: registry
+        keys: [ContextMenu, CascadedMenu, MenuIcons, ElimDupExtract, WriteZoneIdExtract]
+        names: { ContextMenu: 右键菜单的项目, CascadedMenu: 层叠右键菜单, MenuIcons: 右键菜单图标, ElimDupExtract: 排除重复的根文件夹, WriteZoneIdExtract: 传播 Zone.Id }

@@ -75,6 +75,7 @@ import {
   readInitDraft,
   saveSyncedKit,
   settingsSyncedWith,
+  uninstallKp,
   forgetSyncedApps,
   readInstallDir,
   saveInstallDir,
@@ -182,7 +183,7 @@ const HELP = `kitport ${VERSION}
     --dir 位置     换安装位置并记住，如 D 或 D:\\Tools（kp sync 也可以用）
   kp check [清单]  检查本机和清单是否一致
   kp update        升级 kp 本身
-  kp reset         删除 kitport 装过的内容（测试用）
+  kp uninstall     卸载 kp，装过的软件默认保留
 清单可以写 owner/repo（读里面的 kit.yaml）、github:owner/repo/路径 或本地文件；不写时用上次的。
 清单怎么写：${MANIFEST_GUIDE}`;
 
@@ -1024,6 +1025,21 @@ async function handleReset(args: string[], sys: Sys, io: CliIO): Promise<number>
   }
 
   const last = await readLastManifest(sys);
+  const removed = await removeApps(yes, "kp reset", sys, io);
+  if (typeof removed === "number") return removed;
+  const { results, listed } = removed;
+  if (results.length === 0) {
+    await saveLastManifest(sys, undefined);
+    io.out("没有需要删除的内容，已经是干净的环境。");
+    return 0;
+  }
+  io.out(formatResetResult(results, last && (await isOwnKit(last, sys)) ? "kp sync" : last ? `kp apply ${quoteArg(last)}` : "kp sync", listed));
+  return results.every((r) => !r.error) ? 0 : 1;
+}
+
+/** 选择并删除 kitport 装过的内容。没有可删的时 results 为空；取消或不能继续时返回退出码。listed：画面上已经列出删了什么 */
+async function removeApps(yes: boolean, command: string, sys: Sys, io: CliIO): Promise<{ results: ResetResult[]; listed: boolean } | number> {
+  const last = await readLastManifest(sys);
   // 上次的清单读不到也能继续，只是列不出其中本机已有的软件
   const quiet: CliIO = { ...io, err: () => {}, out: () => {}, screen: undefined };
   const [deps, scanned, installed, ghLoggedIn, loaded] = await withBusy(io, SCANNING, () => Promise.all([
@@ -1037,11 +1053,7 @@ async function handleReset(args: string[], sys: Sys, io: CliIO): Promise<number>
   const machine = await addStoreApps(sys, scanned, storeIds);
   for (const w of machine.warnings) io.err(`⚠ ${w}，下面的列表可能不完整。`);
   const items = planReset({ deps, machine, ghLoggedIn, installed, manifest: loaded?.resolved });
-  if (items.length === 0) {
-    await saveLastManifest(sys, undefined);
-    io.out("没有需要删除的内容，已经是干净的环境。");
-    return 0;
-  }
+  if (items.length === 0) return { results: [], listed: false };
   const choices = resetChoices(items);
   const recorded = items.filter((i) => i.recorded);
   if (yes && recorded.length === 0) {
@@ -1057,7 +1069,7 @@ async function handleReset(args: string[], sys: Sys, io: CliIO): Promise<number>
       io.err("没有记录是 kitport 装的内容。要删除其他内容，请在终端里运行 kp reset，按编号选择。");
       return 1;
     }
-    if (!canAsk("kp reset", io)) return 1;
+    if (!canAsk(command, io)) return 1;
     picked = screen
       ? (await pickReset(choices, screen))?.flatMap((c) => c.items)
       : await askWhatToReset(recorded, choices, io);
@@ -1083,8 +1095,60 @@ async function handleReset(args: string[], sys: Sys, io: CliIO): Promise<number>
     await saveLastManifest(sys, undefined);
     await forgetSyncedApps(sys);
   }
-  io.out(formatResetResult(results, last && (await isOwnKit(last, sys)) ? "kp sync" : last ? `kp apply ${quoteArg(last)}` : "kp sync", view !== undefined));
-  return results.every((r) => !r.error) ? 0 : 1;
+  return { results, listed: view !== undefined };
+}
+
+/** 删除 kp 本身；可以连同它装的软件一起删 */
+async function handleUninstall(args: string[], sys: Sys, io: CliIO, scriptPath: string): Promise<number> {
+  const yes = args.includes("--yes") || args.includes("-y");
+  if (args.some((a) => a !== "--yes" && a !== "-y")) {
+    const help = args.some((a) => a === "-h" || a === "--help");
+    (help ? io.out : io.err)("用法：kp uninstall [--yes]\n卸载 kp。--yes 不提问，装过的软件都保留。");
+    return help ? 0 : 1;
+  }
+  const home = await locateInstall(sys, scriptPath);
+  if (!home) {
+    io.err("✗ 这个 kp 不是用安装命令装的，请直接删除它的文件。");
+    return 1;
+  }
+  if (!yes) {
+    if (!canAsk("kp uninstall", io)) return 1;
+    const count = (await readInstalled(sys)).filter((r) => r.kind === "package" || r.kind === "runtime" || r.kind === "tool").length;
+    if (count === 0) {
+      if (!(await confirm("卸载 kp？[Y/n] ", io))) {
+        io.out(CANCELLED);
+        return 0;
+      }
+    } else {
+      const rows = [
+        { name: "只卸载 kp", detail: "装过的软件和开发环境可以照常使用", apps: false },
+        { name: "连同 kp 装的软件", detail: `有 ${count} 项，下一步选择删除哪些`, apps: true },
+      ];
+      const row = await chooseOne("卸载 kp", rows, rows[0]!, "下一步", io);
+      if (!row) {
+        io.out(CANCELLED);
+        return 0;
+      }
+      if (row.apps) {
+        const removed = await removeApps(false, "kp uninstall", sys, io);
+        if (typeof removed === "number") return removed;
+        const failed = removed.results.filter((r) => r.error);
+        if (failed.length > 0) {
+          // 留着 kp 和记录，才能接着删
+          io.out([...failed.map((r) => `✗ ${r.item.label} 没有成功：${r.error}`), "", "kp 还没有卸载。处理好后重新运行 kp uninstall。"].join("\n"));
+          return 1;
+        }
+      }
+    }
+  }
+  const result = await withBusy(io, "正在卸载 kp…", () => uninstallKp(sys, home));
+  io.screen?.section();
+  if (result.error) {
+    io.err(`✗ 没有卸载：${result.error}`);
+    return 1;
+  }
+  io.out(`✓ 已卸载 kp${result.left ? `\n还有文件留在 ${result.left}，不需要的话可以自己删除。` : ""}`);
+  return 0;
 }
 
 /** 是不是自己的清单（kp init 存的），以后用 kp sync；团队清单用 kp apply。不联网 */
@@ -2094,7 +2158,7 @@ export async function runCli(
   try {
     io.screen?.section(true);
     const updateCheck = startUpdateCheck(argv[0], sys, io, scriptPath).catch(() => undefined);
-    const code = await dispatch(argv, sys, io);
+    const code = await dispatch(argv, sys, io, scriptPath);
     // 命令结束后再保存：命令自己也会写同一个文件，同时写会互相覆盖
     const update = await updateCheck;
     if (update?.checked) await saveUpdateCheck(sys, update.checked);
@@ -2108,7 +2172,7 @@ export async function runCli(
   }
 }
 
-async function dispatch(argv: string[], sys: Sys, io: CliIO): Promise<number> {
+async function dispatch(argv: string[], sys: Sys, io: CliIO, scriptPath: string): Promise<number> {
   const [cmd, ...rest] = argv;
   switch (cmd) {
     case "--version":
@@ -2127,6 +2191,8 @@ async function dispatch(argv: string[], sys: Sys, io: CliIO): Promise<number> {
       return handleCheck(rest, sys, io);
     case "reset":
       return handleReset(rest, sys, io);
+    case "uninstall":
+      return handleUninstall(rest, sys, io, scriptPath);
     case "update":
     case "upgrade":
       return handleSelfUpdate(rest, sys, io);

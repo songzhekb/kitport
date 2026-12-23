@@ -1116,3 +1116,36 @@ describe("Snipaste：设置文件夹由安装过程创建", () => {
     }
   });
 });
+
+test("7-Zip 右键菜单（存在注册表里）：一台存，另一台还原；没装的不还原；两边都改过时用看得懂的名称", async () => {
+  const KEY = "HKCU\\Software\\7-Zip\\Options";
+  const a = await bare();
+  await install(a.sys, "7zip.7zip");
+  await a.sys.writeRegistryDword(KEY, "ContextMenu", 0x1104);
+  await init(a.sys);
+  const apps = JSON.parse(a.repo.settings!).apps;
+  expect(apps).toEqual([{ app: "7zip", platform: "windows", files: { Options: { ContextMenu: 0x1104 } } }]);
+
+  const none = await bare(...apps);
+  expect((await sync(none.sys)).text).toContain("没有检测到 7-Zip，没有还原它的设置");
+  expect(await none.sys.readRegistryValue(KEY, "ContextMenu")).toBeUndefined();
+
+  const b = await bare(...apps);
+  await install(b.sys, "7zip.7zip");
+  await b.sys.writeRegistryDword(KEY, "CascadedMenu", 1);
+  const { text } = await sync(b.sys, [], [""]);
+  expect(text).toContain("✓ 已还原设置：7-Zip");
+  expect(text).toMatch(/7-Zip 原来的设置备份在 C:\\Users\\demo\\\.kitport\\backups\\7zip-[\d-]+\.reg，双击就能换回去。/);
+  expect(text).not.toContain("文件名带 kitport-backup");
+  expect([await b.sys.readRegistryValue(KEY, "ContextMenu"), await b.sys.readRegistryValue(KEY, "CascadedMenu")]).toEqual([0x1104, 1]);
+  expect((await sync(b.sys)).text).toContain("✓ 7-Zip 的设置已经和清单一致");
+
+  a.repo.settings = a.repo.settings!.replace(String(0x1104), "5");
+  await a.sys.writeRegistryDword(KEY, "ContextMenu", 6);
+  // 另外改了一项没有冲突的，这时才写明是哪一项
+  await a.sys.writeRegistryDword(KEY, "MenuIcons", 1);
+  const { screen, frames } = fakeScreen("");
+  screen.readKeys = (onKey) => fakeScreen("q").screen.readKeys(onKey);
+  await runCli(["init"], a.sys, { out: () => {}, err: () => {}, screen, isInteractive: () => true, ask: async () => "" });
+  expect(frames.at(-1)).toContain("7-Zip 的 右键菜单的项目 两边都改过");
+});

@@ -4,8 +4,9 @@ import { isDeepStrictEqual } from "node:util";
 import { backupStamp, joinFor } from "./common.ts";
 import { removeIni, setIni } from "./ini.ts";
 import { removeJsonc, setJsonc } from "./jsonc-edit.ts";
+import { backupRegistrySettings, isDwords, writeRegistrySettings } from "./registry-settings.ts";
 import type { StoredAppSettings } from "./settings-file.ts";
-import { type AppSettingsRule, baseName, isIni, isObject, type KeyRule, listVaults, matches, parseFile, pickKeys, settingsDir, type SettingsRules, settingsRules } from "./settings.ts";
+import { type AppSettingsRule, baseName, isIni, isObject, type KeyRule, listVaults, type FileRule, matches, parseFile, pickKeys, readSource, settingsDir, type SettingsRules, settingsRules } from "./settings.ts";
 import type { Sys } from "./sys.ts";
 
 interface RestoreTarget {
@@ -29,6 +30,8 @@ export interface RestoreChange extends RestoreTarget {
   after: string;
   /** 要等软件装好才会有的文件夹 */
   needsDir?: string;
+  /** 存在注册表里：path 是注册表的位置，before、after 是 JSON */
+  registry?: FileRule;
 }
 
 export interface RestoreSkip extends RestoreTarget {
@@ -115,7 +118,8 @@ export async function hasLocalSettings(sys: Sys, app: string, rules: SettingsRul
   if ("reason" in dirs) return false;
   for (const { dir, vault } of dirs) {
     if (vault !== undefined) return true;
-    for (const file of Object.keys(rules[app]!.files)) if (await sys.exists(joinFor(sys.platform, dir, file))) return true;
+    // 读不了的也算有
+    for (const [file, rule] of Object.entries(rules[app]!.files)) if ((await readSource(sys, rule, joinFor(sys.platform, dir, file)).catch(() => "")) !== undefined) return true;
   }
   return false;
 }
@@ -164,18 +168,18 @@ export async function planRestore(sys: Sys, stored: StoredAppSettings[], rules: 
         skip("保存的内容有误", file);
         continue;
       }
-      if (fileRule.format === "ini" && !isIni(content)) {
+      if ((fileRule.format === "ini" && !isIni(content)) || (fileRule.format === "registry" && !isDwords(content as Record<string, unknown>))) {
         skip("保存的内容有误", file);
         continue;
       }
       const path = joinFor(sys.platform, at.dir, file);
       try {
         // 替换文件会把链接变成普通文件，原来指向的文件就不再生效
-        if (await sys.isLink(path)) {
+        if (fileRule.format !== "registry" && (await sys.isLink(path))) {
           skip("本机的这个文件是链接，没有改动", file);
           continue;
         }
-        const before = await readIfExists(sys, path);
+        const before = await readSource(sys, fileRule, path);
         // 读成文字时已经丢了内容（不是 UTF-8），写回去和备份都会损坏
         if (before?.includes("\uFFFD")) {
           skip("本机的这个文件编码不是 UTF-8，没有改动", file);
@@ -222,10 +226,10 @@ export async function planRestore(sys: Sys, stored: StoredAppSettings[], rules: 
             after = next;
           }
         }
-        if (settings.length > 0) plan.changes.push({ ...target, file, path, settings, ...(replaced.length > 0 && { replaced }), ...(rule.installed_dir && { needsDir: at.dir }), before, after });
+        if (settings.length > 0) plan.changes.push({ ...target, file, path, settings, ...(replaced.length > 0 && { replaced }), ...(rule.installed_dir && { needsDir: at.dir }), ...(fileRule.format === "registry" && { registry: fileRule }), before, after });
       } catch {
         // 不带出错的原文：里面可能有用户的内容
-        skip("本机的这个文件读不了", file);
+        skip(fileRule.format === "registry" ? "本机的这项设置读不了，没有改动" : "本机的这个文件读不了", file);
       }
     }
   }
@@ -251,6 +255,26 @@ export async function pruneBackups(sys: Sys, path: string, latest: string): Prom
   } catch {
     // 读不了文件夹：下次再删
   }
+}
+
+async function applyRegistryChange(sys: Sys, { app, path, before, after, registry }: RestoreChange, stamp: string): Promise<Pick<RestoreResult, "ok" | "reason" | "backup">> {
+  const current = () => readSource(sys, registry!, path);
+  let backup: string | undefined;
+  try {
+    if ((await current()) !== before) return { ok: false, reason: "设置刚刚被改过，没有写入，请重新运行" };
+    if (before !== undefined) backup = await backupRegistrySettings(sys, app, path, before, after, stamp);
+    await writeRegistrySettings(sys, path, before, after);
+    if (isDeepStrictEqual(parseFile(registry!, (await current()) ?? ""), parseFile(registry!, after))) return { ok: true, backup };
+  } catch {
+    // 可能写了一部分，下面恢复
+  }
+  try {
+    await writeRegistrySettings(sys, path, await current(), before);
+    if ((await current()) === before) return { ok: false, reason: "没有写成功，已恢复原状", backup };
+  } catch {
+    // 和恢复后内容不对一样处理
+  }
+  return { ok: false, reason: backup ? "没有写成功，也没能恢复，请双击备份文件恢复" : "没有写成功，请检查这个软件的设置", backup };
 }
 
 async function applyChange(sys: Sys, change: RestoreChange, stamp: string): Promise<Pick<RestoreResult, "ok" | "reason" | "backup">> {
@@ -295,7 +319,7 @@ export async function applyRestore(sys: Sys, plan: RestorePlan, options: { now?:
   const results: RestoreResult[] = [];
   for (const change of plan.changes) {
     const { app, vault, file, path } = change;
-    results.push({ app, ...(vault !== undefined && { vault }), file, path, ...(await applyChange(sys, change, stamp)) });
+    results.push({ app, ...(vault !== undefined && { vault }), file, path, ...(await (change.registry ? applyRegistryChange : applyChange)(sys, change, stamp)) });
   }
   return results;
 }
