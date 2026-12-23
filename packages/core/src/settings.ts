@@ -3,13 +3,19 @@
 import { isDeepStrictEqual } from "node:util";
 import rawRules from "../../../catalog/settings.yaml";
 import { joinFor } from "./common.ts";
+import { type Ini, isIniValue, parseIni } from "./ini.ts";
+import { readInstallDir } from "./state.ts";
 import type { Platform, Sys } from "./sys.ts";
 
 /** 允许的设置项：名称（整项都取，末尾可以写 *），或「名称: [子项]」 */
 export type KeyRule = string | Record<string, KeyRule[]>;
 
 export interface FileRule {
+  /** 不写就是 JSON */
+  format?: "ini";
   keys?: KeyRule[];
+  /** 不同步、也不用告诉用户的（软件自己的运行记录），写法和 keys 一样 */
+  ignored?: KeyRule[];
   whole?: boolean;
   label?: string;
   os_specific?: boolean;
@@ -17,7 +23,10 @@ export interface FileRule {
 }
 
 export interface AppSettingsRule {
-  dir: Partial<Record<Platform, string>>;
+  /** 有几个可能的位置（商店版、官网版）时按顺序写 */
+  dir: Partial<Record<Platform, string | string[]>>;
+  /** 文件夹由软件的安装过程创建，没有时不能替它建 */
+  installed_dir?: boolean;
   vaults?: Partial<Record<Platform, string>>;
   /** 运行时会把设置写回文件的软件的进程名 */
   process?: Partial<Record<Platform, string>>;
@@ -143,7 +152,27 @@ export function fontsIn(stored: { app: string; files: Record<string, unknown> }[
 }
 
 export const expandDir = (path: string, sys: Sys) =>
-  path.replace(/^%APPDATA%/, () => sys.env("APPDATA") ?? joinFor("windows", sys.homeDir, "AppData", "Roaming"));
+  path
+    .replace(/^%APPDATA%/, () => sys.env("APPDATA") ?? joinFor("windows", sys.homeDir, "AppData", "Roaming"))
+    .replace(/^%LOCALAPPDATA%/, () => sys.env("LOCALAPPDATA") ?? joinFor("windows", sys.homeDir, "AppData", "Local"));
+
+/** 设置所在的文件夹；found：文件夹已经有了。这个系统不支持时为 undefined */
+export async function settingsDir(rule: AppSettingsRule, sys: Sys): Promise<{ dir: string; found: boolean } | undefined> {
+  const root = await readInstallDir(sys);
+  // 用户没有选过安装位置时，不看 %APPS%
+  const dirs = [rule.dir[sys.platform] ?? []].flat().flatMap((d) => (d.startsWith("%APPS%") ? (root === undefined ? [] : [joinFor(sys.platform, root, "Apps", d.slice("%APPS%".length))]) : [joinFor(sys.platform, expandDir(d, sys))]));
+  if (dirs.length === 0) return undefined;
+  // 几个版本都有时，用已经有设置的那个
+  for (const dir of dirs) for (const file of Object.keys(rule.files)) if (await sys.exists(joinFor(sys.platform, dir, file))) return { dir, found: true };
+  for (const dir of dirs) if (await sys.exists(dir)) return { dir, found: true };
+  return { dir: dirs[0]!, found: false };
+}
+
+/** 按规则写的格式解析设置文件 */
+export const parseFile = (rule: FileRule, text: string): unknown => (rule.format === "ini" ? parseIni(text) : parseJsonc(text));
+
+/** 清单里存的 ini 内容能不能写进文件：多一个换行就能写进别的设置项 */
+export const isIni = (content: unknown): content is Ini => isObject(content) && Object.values(content).every((group) => isObject(group) && Object.values(group).every(isIniValue));
 
 /** 文件夹名就是仓库名称 */
 export const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
@@ -167,7 +196,7 @@ async function readApp(app: string, rule: AppSettingsRule, dir: string, sys: Sys
     if (!(await sys.exists(path))) continue;
     let content: unknown;
     try {
-      content = parseJsonc(await sys.readFile(path));
+      content = parseFile(file, await sys.readFile(path));
     } catch {
       // 不带出错的原文：里面可能有用户的内容
       warnings.push(`${name} 读不了，可能格式有误：${path}`);
@@ -185,7 +214,8 @@ async function readApp(app: string, rule: AppSettingsRule, dir: string, sys: Sys
     const { picked, synced, skipped } = pickKeys(content, file.keys ?? []);
     if (synced.length > 0) result.files.push({ name, content: picked });
     result.synced.push(...synced);
-    result.skipped.push(...skipped);
+    const ignored = pickKeys(content, file.ignored ?? []).synced;
+    result.skipped.push(...skipped.filter((s) => !ignored.includes(s)));
     for (const font of fontsOf(rule, file, picked)) fonts.add(font);
   }
   result.fonts = [...fonts];
@@ -197,7 +227,7 @@ const filesOf = (settings: AppSettings): Files => Object.fromEntries(settings.fi
 /** 一个仓库里允许同步的设置；读不了时为空 */
 export async function readVault(app: string, path: string, sys: Sys, rules: SettingsRules = settingsRules): Promise<Files> {
   const rule = rules[app]!;
-  const found = await readApp(app, rule, joinFor(sys.platform, path, rule.dir[sys.platform]!), sys, []);
+  const found = await readApp(app, rule, joinFor(sys.platform, path, [rule.dir[sys.platform]!].flat()[0]!), sys, []);
   return found ? filesOf(found) : {};
 }
 
@@ -250,11 +280,12 @@ export async function scanSettings(sys: Sys, rules: SettingsRules = settingsRule
   const warnings: string[] = [];
   const apps: AppSettings[] = [];
   for (const [app, rule] of Object.entries(rules)) {
-    const dir = rule.dir[sys.platform];
+    const dir = [rule.dir[sys.platform] ?? []].flat()[0];
     if (dir === undefined) continue;
     const listFile = rule.vaults?.[sys.platform];
     if (listFile === undefined) {
-      const found = await readApp(app, rule, expandDir(dir, sys), sys, warnings);
+      const at = await settingsDir(rule, sys);
+      const found = at && (await readApp(app, rule, at.dir, sys, warnings));
       if (found) apps.push(found);
       continue;
     }

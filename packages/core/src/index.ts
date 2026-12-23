@@ -1,4 +1,4 @@
-export const VERSION = "0.3.0";
+export const VERSION = "0.3.1";
 
 export { classifyBrew, classifyStore, classifyWindows, filtersSchemaVersion } from "./filters.ts";
 export type { Verdict, WindowsItem } from "./filters.ts";
@@ -150,7 +150,8 @@ export type { AppCategory, AppInfo } from "./apps.ts";
 export { composeManifest, describeApp, withoutCurrent } from "./compose.ts";
 export { parseJsonc, pickKeys, baseName, fontsIn, listVaults, readVault, scanSettings, settingsRules } from "./settings.ts";
 export type { AppSettings, SettingsFile, SettingsRules, SettingsScan, VaultHistory, VaultSettings } from "./settings.ts";
-export { applyRestore, hasLocalSettings, planRestore, runningApps } from "./settings-restore.ts";
+export { parseIni, removeIni, setIni } from "./ini.ts";
+export { applyRestore, hasLocalSettings, hasNoPlace, planRestore, runningApps } from "./settings-restore.ts";
 export type { RestoreChange, RestorePlan, RestoreResult, RestoreSkip } from "./settings-restore.ts";
 export { mergeManifests, mergeSettings, ownershipOf, removeFromManifest, removeFromSettings, settingsLabel } from "./merge-kit.ts";
 export type { DeletedItem, KitChanges, KitContent, KitItem, SettingsChanges, SettingsConflict } from "./merge-kit.ts";

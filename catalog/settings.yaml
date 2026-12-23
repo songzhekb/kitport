@@ -2,10 +2,14 @@
 #
 # 作用：kp 只取这里列出的设置项，其余的不保存、不上传，只告诉用户名称。加一个软件只要加一段，不用改程序。
 # - 键：软件 ID，和 apps.yaml 一致
-# - dir：设置所在的文件夹，按系统写；没写的系统不处理。开头可以用 %APPDATA%
+# - dir：设置所在的文件夹，按系统写；没写的系统不处理。开头可以用 %APPDATA%、%LOCALAPPDATA%、%APPS%（kp 装软件的位置）；
+#   有几个可能的位置时按顺序写成列表，用已经有设置的那个
+# - installed_dir: true：这个文件夹由安装过程创建，没装时 kp 不替它建
 # - vaults：设置分散在各个仓库里时，写记录仓库位置的文件；dir 是仓库里的文件夹
 # - files：文件名 → 规则
+#   - format: ini：INI 格式，keys 写成「分组: [名称]」；不写就是 JSON
 #   - keys：允许同步的设置项。写名称表示整项都取；写「名称: [子项]」表示只取里面的几项；末尾可以写 *
+#   - ignored：不同步、也不用告诉用户的（软件自己的运行记录），写法和 keys 一样
 #   - whole: true：整个文件都是可以同步的内容（如快捷键）
 #   - label：整个文件同步时显示的名称
 #   - os_specific: true：内容和系统绑定，只在相同系统之间同步
@@ -131,3 +135,35 @@ settings:
         keys: [readableLineLength, strictLineBreaks, showLineNumber, showIndentGuide, showInlineTitle, showFrontmatter, propertiesInDocument, foldHeading, foldIndent, spellcheck, spellcheckLanguages, vimMode, livePreview, defaultViewMode, autoPairBrackets, autoPairMarkdown, smartIndentList, useTab, tabSize, rightToLeft, autoConvertHtml, focusNewTab, alwaysUpdateLinks, promptDelete, trashOption, newLinkFormat, useMarkdownLinks]
       core-plugins.json: { whole: true, label: 核心插件开关 }
       hotkeys.json: { whole: true, label: 快捷键, os_specific: true }
+
+  # 选项名称按 2.11.3 的程序和官方说明核对（https://docs.snipaste.com/zh-cn/advanced-configs）。文件里只有改过的选项
+  snipaste:
+    dir:
+      windows:
+        # 微软商店版
+        - "%LOCALAPPDATA%/Packages/45479liulios.17062D84F7C46_p7pnf6hceqser/LocalState"
+        # 官网版：设置和程序放在一起
+        - "%APPS%/snipaste"
+        - "%LOCALAPPDATA%/Microsoft/WinGet/Packages/liule.Snipaste_Microsoft.Winget.Source_8wekyb3d8bbwe"
+    installed_dir: true
+    process: { windows: Snipaste.exe }
+    files:
+      config.ini:
+        format: ini
+        # 不取：OCR 的密钥、代理的密码、触发角和托盘的命令；各种「输出方式」（*_output，可以写成 exec(命令)）；
+        # 保存位置、历史记录等本机路径；绑定到命令的快捷键；以管理员身份运行、开机启动
+        keys:
+          - General: [language]
+          - Hotkey: [snip, paste, snip_and_copy, hide, custom_snip, super_snip, mod_key_for_super_snip]
+          - Hotkey2: [exchange_wasd_and_arrow_keys, allow_simple_hotkeys]
+          - Snip: [color_color, mask_color, anchor_border_color, border_width, max_records, max_areas, anchors_threshold, animated_region_transition, corner_radius, show_anchors, show_tips, show_mask_in_magnifier, show_border_in_magnifier, show_anchors_in_magnifier, auto_magnifier_for_normal_snip, auto_magnifier_for_super_snip, detect_windows, detect_ui_elements, auto_cross_lines, disable_auxiliary_lines, disable_mouse_scroll, capture_cursor, never_capture_cursor, hdr_color_correction, ask_for_confirm_on_esc, abort_on_focus_out, hide_1x1, draw_outside_area, loop_history_areas, default_shape, clipboard_sound, quick_save_sound]
+          - Paste: [zoom_at_cursor, activate_on_pasted, translucent_when_flashing, drag_n_drop_no_replace, reset_on_thumbnail, shadow_color, thumbnail_width, thumbnail_height, mouse_action_for_zoom, mouse_action_for_opacity, wheel_for_zoom, key_for_zoom, wheel_for_opacity, key_for_opacity, max_window_size, max_text_line_width, mnemonics_on_context_menu, magnetic_attach_threshold, disable_frame_resize, force_html_wrap, include_active_window_for_multiselection, text_color, text_backgroud_color, text_margin]
+          - Paste2: [show_shadow, smooth_scaling, ignore_text_format, do_not_paste_file_path, default_background_mode, custom_background_color, default_opacity, pin_over_desktops, appear_where_snipped, flash_after_switch, flash_on_pasted, max_hidden]
+          - Annotate: [auto_select_on_creation, instant_update_on_keyboard_modifier]
+          - Interface: [theme_color, auto_theme_color, color_space, color_values, copy_without_sharp, uppercase_hex, show_coordinate, show_magnifier_grid_lines, show_magnifier_tips, magnifier_pixel_scale, show_share_button, hide_output_options, separate_colors_for_shapes, free_select, reedit_eraser, max_pens, palette, tray_color]
+          - Output: [image_quality, auto_alpha_channel_removal, border_color, border_width, shadow_color, shadow_width, remember_image_extension, copy_as_windows_bitmap_for_snip, copy_as_windows_bitmap_for_paste, quick_save_notification]
+          - Misc: [uppercase_hex_color, double_tap_interval]
+        ignored:
+          - General: [first_run, read_tips, startup_fix, last_save_folder, last_save_suffix, font_dialog_size]
+          - Misc: [preload_*]
+          - Tips: ["*"]

@@ -2,9 +2,10 @@
 // 仓库里的内容不可信：能写哪些文件、哪些设置项，只由本机的规则（catalog/settings.yaml）决定。
 import { isDeepStrictEqual } from "node:util";
 import { backupStamp, joinFor } from "./common.ts";
+import { removeIni, setIni } from "./ini.ts";
 import { removeJsonc, setJsonc } from "./jsonc-edit.ts";
 import type { StoredAppSettings } from "./settings-file.ts";
-import { type AppSettingsRule, baseName, expandDir, isObject, type KeyRule, listVaults, matches, parseJsonc, pickKeys, type SettingsRules, settingsRules } from "./settings.ts";
+import { type AppSettingsRule, baseName, isIni, isObject, type KeyRule, listVaults, matches, parseFile, pickKeys, settingsDir, type SettingsRules, settingsRules } from "./settings.ts";
 import type { Sys } from "./sys.ts";
 
 interface RestoreTarget {
@@ -26,6 +27,8 @@ export interface RestoreChange extends RestoreTarget {
   before: string | undefined;
   /** 要写入的完整内容。同样不要显示 */
   after: string;
+  /** 要等软件装好才会有的文件夹 */
+  needsDir?: string;
 }
 
 export interface RestoreSkip extends RestoreTarget {
@@ -74,6 +77,12 @@ const isEmpty = (content: unknown) => typeof content === "object" && content !==
 
 const readIfExists = async (sys: Sys, path: string) => ((await sys.exists(path)) ? await sys.readFile(path) : undefined);
 
+/** 软件的文件夹要等装好才有、而且现在没有：没有地方放设置 */
+export async function hasNoPlace(sys: Sys, app: string, rules: SettingsRules = settingsRules): Promise<boolean> {
+  const rule = Object.hasOwn(rules, app) ? rules[app]! : undefined;
+  return rule?.installed_dir === true && (await settingsDir(rule, sys))?.found === false;
+}
+
 interface VaultOptions {
   /** 用到本机的哪些 Obsidian 仓库；默认全部 */
   use?: (path: string) => boolean;
@@ -85,7 +94,7 @@ interface VaultOptions {
 
 /** 设置所在的文件夹，有几个仓库时有几个；不能还原时返回原因 */
 async function findDirs(sys: Sys, app: string, rules: SettingsRules, { use = () => true, fallback }: VaultOptions): Promise<{ dir: string; vault?: string }[] | { reason: string }> {
-  const dir = rules[app]!.dir[sys.platform];
+  const dir = [rules[app]!.dir[sys.platform] ?? []].flat()[0];
   if (dir === undefined) return { reason: "这个系统还不支持" };
   let vaults: string[] | undefined;
   try {
@@ -93,7 +102,7 @@ async function findDirs(sys: Sys, app: string, rules: SettingsRules, { use = () 
   } catch {
     return { reason: "找不到本机 Obsidian 仓库的位置" };
   }
-  if (!vaults) return [{ dir: expandDir(dir, sys) }];
+  if (!vaults) return [{ dir: (await settingsDir(rules[app]!, sys))?.dir ?? dir }];
   if (vaults.length === 0 && fallback !== undefined) return [{ dir: joinFor(sys.platform, fallback, dir) }];
   if (vaults.length === 0) return { reason: "本机还没有仓库。先在 Obsidian 里打开一个文件夹，再运行 kp sync" };
   return vaults.filter(use).map((v) => ({ dir: joinFor(sys.platform, v, dir), vault: clean(baseName(v)) }));
@@ -155,6 +164,10 @@ export async function planRestore(sys: Sys, stored: StoredAppSettings[], rules: 
         skip("保存的内容有误", file);
         continue;
       }
+      if (fileRule.format === "ini" && !isIni(content)) {
+        skip("保存的内容有误", file);
+        continue;
+      }
       const path = joinFor(sys.platform, at.dir, file);
       try {
         // 替换文件会把链接变成普通文件，原来指向的文件就不再生效
@@ -170,7 +183,7 @@ export async function planRestore(sys: Sys, stored: StoredAppSettings[], rules: 
         }
         let local: unknown;
         try {
-          local = parseJsonc(before ?? "");
+          local = parseFile(fileRule, before ?? "");
           if (!fileRule.whole && !isObject(local)) throw new Error();
         } catch {
           skip("本机的这个文件格式有误，没有改动", file);
@@ -188,11 +201,12 @@ export async function planRestore(sys: Sys, stored: StoredAppSettings[], rules: 
             after = `${JSON.stringify(content, null, 2)}\n`;
           }
         } else {
+          const isIniFile = fileRule.format === "ini";
           const keys = fileRule.keys ?? [];
           const { picked, skipped } = pickKeys(content as Record<string, unknown>, keys);
           if (skipped.length > 0) skip(`有 ${skipped.length} 项不在同步范围内，没有写入`, file);
           for (const entry of entriesOf(picked, keys)) {
-            const next = setJsonc(after, entry.path, entry.value);
+            const next = isIniFile ? setIni(after, entry.path[0]!, entry.path[1]!, entry.value as string) : setJsonc(after, entry.path, entry.value);
             if (next !== after) {
               const name = clean(entry.path.join(" > "));
               settings.push(name);
@@ -203,12 +217,12 @@ export async function planRestore(sys: Sys, stored: StoredAppSettings[], rules: 
           const old = vaults.base?.find((s) => s.app === item.app)?.files[file];
           for (const entry of isObject(old) ? entriesOf(pickKeys(old, keys).picked, keys) : []) {
             if (localValue(content, entry.path) !== undefined || !isDeepStrictEqual(localValue(local, entry.path), entry.value)) continue;
-            const next = removeJsonc(after, entry.path);
+            const next = isIniFile ? removeIni(after, entry.path[0]!, entry.path[1]!) : removeJsonc(after, entry.path);
             if (next !== after) settings.push(clean(entry.path.join(" > ")));
             after = next;
           }
         }
-        if (settings.length > 0) plan.changes.push({ ...target, file, path, settings, ...(replaced.length > 0 && { replaced }), before, after });
+        if (settings.length > 0) plan.changes.push({ ...target, file, path, settings, ...(replaced.length > 0 && { replaced }), ...(rule.installed_dir && { needsDir: at.dir }), before, after });
       } catch {
         // 不带出错的原文：里面可能有用户的内容
         skip("本机的这个文件读不了", file);
@@ -244,6 +258,7 @@ async function applyChange(sys: Sys, change: RestoreChange, stamp: string): Prom
   const temp = `${path}.kitport-tmp`;
   let backup: string | undefined;
   try {
+    if (change.needsDir !== undefined && !(await sys.exists(change.needsDir))) return { ok: false, reason: "还没有它的设置文件夹。打开一次这个软件再退出，然后重新运行 kp sync" };
     if ((await sys.isLink(path)) || (await readIfExists(sys, path)) !== before) return { ok: false, reason: "文件刚刚被改过，没有写入，请重新运行" };
     if (before !== undefined) {
       const base = `${path}.kitport-backup-${stamp}`;
