@@ -20,10 +20,13 @@ import {
   readNewVault,
   readReminded,
   readSettingsFile,
+  addSyncedSettings,
   readSyncedSettings,
+  settingsSyncedWith,
   readVault,
   readVaultChoices,
   readVaultHistory,
+  closeApp,
   runningApps,
   saveNewVault,
   saveSyncedSettings,
@@ -49,6 +52,8 @@ interface SettingsSyncIO {
   busy<T>(text: string, run: () => Promise<T>): Promise<T>;
   confirm(prompt: string, fallback: boolean): Promise<boolean>;
   ask<T>(prompt: string, parse: (answer: string) => T | undefined): Promise<T | undefined>;
+  /** 等软件退出多久，测试时缩短 */
+  closeWaitMs?: number;
   /** 能不能弹出窗口让用户选 */
   canPrompt: boolean;
   /** 有画面时在勾选页里选要还原哪些；没有时用文字提问 */
@@ -159,7 +164,7 @@ async function pickRestore(screen: Screen, rows: RestoreRow[], mustClose: (row: 
     const open = chosen.filter(mustClose);
     return [
       ...(chosen.some((r) => r.changes.some((c) => c.before !== undefined)) ? [{ text: "本机原来的设置会先备份" }] : []),
-      ...(open.length > 0 ? [{ text: `请先关闭 ${uniqueNames(open)}，否则还原不了`, warn: true }] : []),
+      ...(open.length > 0 ? [{ text: `会先关闭 ${uniqueNames(open)}，还原后再打开`, warn: true }] : []),
     ];
   };
   return pick(screen, { title: "还原哪些软件的设置？", rows, picked, enter: "下一步", long: true, notes });
@@ -226,10 +231,10 @@ export async function pendingTodos(sys: Sys): Promise<string[]> {
 /**
  * 给 kp check 用：清单里的软件设置和本机哪里不同，一个软件一行；同时看出是哪边改的。
  * stored 是清单里的，读不到时为 undefined，只看本机在上次同步后改过没有。installed 是清单里本机装了的软件。
- * same：每个软件都比较过，而且都一样。
+ * place 是哪一份清单，见 SyncedKit.place。same：每个软件都比较过，而且都一样。
  */
-export async function compareSettings(sys: Sys, stored: StoredAppSettings[] | undefined, installed: string[] = []): Promise<{ lines: string[]; same: boolean }> {
-  const [synced, choices, { seen }] = await Promise.all([readSyncedSettings(sys), readVaultChoices(sys), readVaultHistory(sys)]);
+export async function compareSettings(sys: Sys, place: string, stored: StoredAppSettings[] | undefined, installed: string[] = []): Promise<{ lines: string[]; same: boolean }> {
+  const [synced, choices, { seen }] = await Promise.all([settingsSyncedWith(sys, place), readVaultChoices(sys), readVaultHistory(sys)]);
   const lines: string[] = [];
   let same = stored !== undefined && stored.length > 0;
   for (const item of stored ?? synced) {
@@ -259,8 +264,8 @@ export interface AppSelection {
   skipped: string[];
   /** 这次要安装的 */
   installing: string[];
-  /** 本机从没同步过这份清单文件：记着的设置和它无关 */
-  unrelated?: boolean;
+  /** 哪一份清单，见 SyncedKit.place；没有时用不分地方的记录 */
+  place?: string;
 }
 
 /** 安装完成后要做的事。failed：没装成功的软件，它们的设置留到下次；返回值：还原有没有失败 */
@@ -296,7 +301,7 @@ export async function prepareSettings(
   return all.length > 0 ? (selection) => confirmSettings(sys, all, selection, options, io) : undefined;
 }
 
-async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, installing, unrelated }: AppSelection, options: { yes: boolean; dryRun: boolean }, io: SettingsSyncIO): Promise<Restore | "cancel" | undefined> {
+async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, installing, place }: AppSelection, options: { yes: boolean; dryRun: boolean }, io: SettingsSyncIO): Promise<Restore | "cancel" | undefined> {
   // 不装 Obsidian、本机也没有仓库：没有地方放，不提它
   const homeless = await Promise.all(all.map(async (s) => skipped.includes(s.app) && (await listVaults(s.app, sys).catch(() => undefined))?.length === 0));
   // 没装 Snipaste 这类软件：设置文件夹由安装过程创建，现在没有地方放
@@ -305,7 +310,7 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
   if (untold.length > 0) io.out(`没有找到 ${untold.join("、")} 的设置位置，没有还原${untold.length > 1 ? "它们" : "它"}的设置`);
   const stored = all.filter((_, i) => !homeless[i] && !noPlace[i]);
   const records = await readSyncedSettings(sys);
-  const synced = unrelated ? [] : records;
+  const synced = place === undefined ? records : await settingsSyncedWith(sys, place);
   // 仓库里的和上次同步时一样：不同之处是本机改的，不能覆盖
   const known = stored.filter((s) => synced.some((o) => sameContent(o, s)));
   const incoming = stored.filter((s) => !known.includes(s));
@@ -318,7 +323,8 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
   // 在勾选页里确认过的行；没有用勾选页时为空
   let confirmed: Set<string> | undefined;
   const used = (path: string) => choices[path] === true && !excluded.includes(path);
-  const localChanges: Target[] = (await planRestore(sys, known, undefined, { use: used })).changes;
+  const knownPlan = await planRestore(sys, known, undefined, { use: used });
+  const localChanges: Target[] = [...knownPlan.changes];
   const { seen, following = [] } = await readVaultHistory(sys);
   const { found: unsynced, same: sameVaults } = await newlyUsedVaults(sys, stored, choices, seen);
   // 上次 kp init 之后又改过的仓库，和其他软件一样保持不变
@@ -344,6 +350,11 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
   };
   const openable = ({ changes }: RestorePlan) => changes.filter((c) => !isNew(c, create) && !(waiting !== undefined && isInside(c.path, waiting)));
   const plan = await makePlan();
+  // 没有列出来的要说明原因，不然像是漏掉了
+  const mentioned = new Set([...plan.changes, ...plan.skipped, ...localChanges, ...knownPlan.skipped].map((t) => t.app));
+  const isUnused = (app: string) => settingsRules[app]?.vaults !== undefined && vaults.length > 0 && vaults.every((v) => choices[v] === false);
+  const same = stored.map((s) => s.app).filter((app) => !mentioned.has(app) && !isUnused(app));
+  if (same.length > 0) io.out(`✓ ${same.map(appName).join("、")} 的设置已经和清单一致`);
   const differs = plan.changes.length > 0;
   let restore = differs;
   /** 只还原 chosen；unused 是以后也不用的仓库 */
@@ -358,6 +369,8 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
     if (left.some((r) => r.changes.some((c) => isNew(c, create)))) create = undefined;
   };
   if (io.screen && !options.yes && !options.dryRun) confirmed = new Set();
+  // 已经告诉用户会关闭的软件
+  let toldToClose: string[] = [];
   if (differs) {
     // 本机没装的软件默认不还原：设置写了也没有软件用。有设置文件或仓库的当作装了
     const unsure: string[] = [];
@@ -367,6 +380,7 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
     const missing = unsure.length > 0 ? await io.busy("正在检查已安装的软件…", () => notInstalled(sys, unsure)) : [];
     // 还没在 Obsidian 里打开的文件夹，不用先关闭 Obsidian
     const running = await runningApps(sys, openable(plan).map((c) => c.app));
+    toldToClose = running;
     // 上次同步后本机也改过：两边都改了，默认不替换
     const edited = [
       ...(await planRestore(sys, synced.filter((s) => plan.changes.some((c) => s.app === c.app)), undefined, { use: used })).changes,
@@ -406,7 +420,7 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
           [
             "会还原这些软件设置，本机原来的设置先备份：",
             ...describeChanges(shown.flatMap((r) => r.changes), create, vaults),
-            ...(open.length > 0 ? [`⚠ 请先关闭 ${uniqueNames(open)}，否则还原不了。`] : []),
+            ...(open.length > 0 ? [options.yes || options.dryRun ? `⚠ 请先关闭 ${uniqueNames(open)}，否则还原不了。` : `会先关闭 ${uniqueNames(open)}，还原后再打开。`] : []),
           ].join("\n"),
         );
       }
@@ -466,6 +480,25 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
     for (const line of lines) io.out(line);
   };
 
+  /** 关闭这些软件；返回关掉的，和怎么重新打开 */
+  const closeAll = async (apps: string[]) => {
+    const closed: { app: string; run: () => Promise<boolean> }[] = [];
+    for (const app of apps) {
+      const name = appName(app);
+      // 确认之后才打开的，用户还不知道会关闭
+      if (!toldToClose.includes(app) && !(await io.confirm(`${name} 正在运行。关闭它，还原后再打开？[Y/n] `, true))) continue;
+      const res = await io.busy(`正在关闭 ${name}…`, () => closeApp(sys, app, { waitMs: io.closeWaitMs }));
+      let gone = res.closed;
+      // 可能在等用户保存，或者是以管理员身份运行的
+      for (let i = 0; !gone && i < 3; i++) {
+        if (!(await io.confirm(`没能关闭 ${name}。请手动退出它，然后回车继续，n 跳过：`, true))) break;
+        gone = (await runningApps(sys, [app])).length === 0;
+      }
+      if (gone) closed.push({ app, run: res.reopen });
+    }
+    return closed;
+  };
+
   return async (notReady) => {
     let failed = false;
     let made: string | undefined;
@@ -481,26 +514,39 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
           create = undefined;
         } else if (create.parent && (await sys.exists(create.path))) create.path = await newVaultPath(sys, create.parent);
       }
-      const now = await makePlan();
-      // 没装好的软件：这次不写，也不记成已同步
-      const waitingFor = [...new Set(now.changes.map((c) => c.app))].filter((app) => notReady.includes(app));
-      now.changes = now.changes.filter((c) => !notReady.includes(c.app));
-      now.skipped = now.skipped.filter((s) => !notReady.includes(s.app));
-      pending.push(...notReady);
-      if (notReady.some((app) => settingsRules[app]?.vaults)) fresh = [];
-      if (confirmed) {
-        // 确认之后才出现的改动，用户没看过：留到下次
-        const extra = now.changes.filter((c) => !confirmed!.has(rowKey(c, vaults)));
-        now.changes = now.changes.filter((c) => !extra.includes(c));
-        pending.push(...extra.map((c) => c.app));
+      let waitingFor: string[] = [];
+      const planNow = async () => {
+        const now = await makePlan();
+        // 没装好的软件：这次不写，也不记成已同步
+        waitingFor = [...new Set(now.changes.map((c) => c.app))].filter((app) => notReady.includes(app));
+        now.changes = now.changes.filter((c) => !notReady.includes(c.app));
+        now.skipped = now.skipped.filter((s) => !notReady.includes(s.app));
+        pending.push(...notReady);
+        if (notReady.some((app) => settingsRules[app]?.vaults)) fresh = [];
+        if (confirmed) {
+          // 确认之后才出现的改动，用户没看过：留到下次
+          const extra = now.changes.filter((c) => !confirmed!.has(rowKey(c, vaults)));
+          now.changes = now.changes.filter((c) => !extra.includes(c));
+          pending.push(...extra.map((c) => c.app));
+        }
+        if (noVault && create && now.changes.some((c) => isNew(c, create))) {
+          now.changes = now.changes.filter((c) => !isNew(c, create));
+          now.skipped = [...now.skipped.filter((s) => settingsName(s) !== create!.app), ...stored.filter((s) => settingsName({ app: s.app }) === create!.app).map((s) => ({ app: s.app, reason: noVault! }))];
+        }
+        return now;
+      };
+      let now = await planNow();
+      let running = await runningApps(sys, openable(now).map((c) => c.app));
+      const reopen = running.length > 0 && io.canPrompt && !options.yes ? await closeAll(running) : [];
+      if (reopen.length > 0) {
+        // 软件退出时会把设置写回文件，要重新比较
+        now = await planNow();
+        running = await runningApps(sys, openable(now).map((c) => c.app));
       }
-      if (noVault && create && now.changes.some((c) => isNew(c, create))) {
-        now.changes = now.changes.filter((c) => !isNew(c, create));
-        now.skipped = [...now.skipped.filter((s) => settingsName(s) !== create!.app), ...stored.filter((s) => settingsName({ app: s.app }) === create!.app).map((s) => ({ app: s.app, reason: noVault! }))];
-      }
-      const running = await runningApps(sys, openable(now).map((c) => c.app));
       const open = openable(now).filter((c) => running.includes(c.app));
       const results = await applyRestore(sys, { ...now, changes: now.changes.filter((c) => !open.includes(c)) });
+      const notOpened: string[] = [];
+      for (const { app, run } of reopen) if (!(await run())) notOpened.push(appName(app));
       const bad = results.filter((r) => !r.ok);
       const good = results.filter((r) => r.ok && !bad.some((b) => sameTarget(b, r)));
       const backups = results.flatMap((r) => (r.backup ? [r.backup] : []));
@@ -512,12 +558,14 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
         ...bad.map((b) => `✗ ${settingsName(b)} 的 ${b.file}：${b.reason}`),
         ...(waitingFor.length > 0 ? [`${waitingFor.map(appName).join("、")} 没有装好，设置下次再还原`] : []),
         ...(open.length > 0 ? [`✗ ${uniqueNames(open)} 正在运行，没有还原设置。关闭后重新运行 kp sync`] : []),
+        ...(notOpened.length > 0 ? [`没能重新打开 ${notOpened.join("、")}，请手动打开`] : []),
         ...(skips.length > 0 ? [["", "没有还原：", "", ...skips].join("\n")] : []),
         ...(backups.length > 0 ? ["\n本机原来的设置已备份，和设置文件在同一文件夹，文件名带 kitport-backup。"] : []),
       ]);
       const problems = [...bad, ...open, ...now.skipped];
       const done = incoming.filter((s) => !pending.includes(s.app) && !problems.some((p) => p.app === s.app));
       if (done.length > 0) await saveSyncedSettings(sys, [...records.filter((o) => !done.some((d) => d.app === o.app)), ...done]);
+      if (place !== undefined) await addSyncedSettings(sys, place, done);
       if (create && good.some((r) => isNew(r, create))) {
         made = create.path;
         await saveNewVault(sys, made);

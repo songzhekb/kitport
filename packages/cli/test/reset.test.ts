@@ -79,7 +79,7 @@ describe("kp reset", () => {
         "6. gh（包括 GitHub 登录）",
         "✓ 已删除：node 22.11.0、mise、jq",
         "✓ 用户 PATH 已恢复原样",
-        `打开新终端，运行 kp apply ${MANIFEST} 就可以重新测试。`,
+        `想重新安装，打开新终端运行 kp apply ${MANIFEST}`,
         `改动前的 PATH 备份在 ${HOME}\\.kitport\\backups`,
       ].join("\n"),
     );

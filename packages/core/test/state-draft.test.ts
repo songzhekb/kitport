@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createFakeSys } from "../src/fake-sys.ts";
-import { readInitChoices, readInitDraft, readLastManifest, saveInitChoices, saveInitDraft, saveLastManifest } from "../src/state.ts";
+import { addSyncedSettings, readSyncedKit, saveSyncedKit, saveSyncedSettings, settingsSyncedWith, readInitChoices, readInitDraft, readLastManifest, saveInitChoices, saveInitDraft, saveLastManifest } from "../src/state.ts";
 
 const DIR = "C:/Users/test/.kitport";
 const DRAFT = `${DIR}/init-draft.json`;
@@ -53,4 +53,25 @@ describe("kp init 的草稿", () => {
     await saveInitDraft(sys, { choices: {} });
     expect(await readInitDraft(sys)).toBeUndefined();
   });
+});
+
+test("同步记录：每个地方各一份；读得懂以前只有一份的写法；第一次用的地方不拿别处的来比", async () => {
+  const sys = createFakeSys({ platform: "windows", homeDir: "C:\\Users\\demo" });
+  const zed = (theme: string) => [{ app: "zed", platform: "windows" as const, files: { "settings.json": { theme } } }];
+  const FILE = "C:\\Users\\demo\\.kitport\\synced-kit.json";
+  await saveSyncedSettings(sys, zed("以前"));
+  // 0.2.1 及以前没有记清单
+  expect(await settingsSyncedWith(sys, "github:alice/my-kit")).toEqual(zed("以前"));
+  await sys.writeFile(FILE, JSON.stringify({ place: "github:alice/my-kit", kit: "a", synced: true }));
+  expect(await settingsSyncedWith(sys, "github:Alice/My-Kit")).toEqual(zed("以前"));
+  expect(await settingsSyncedWith(sys, "github:bob/kit")).toEqual([]);
+
+  await saveSyncedKit(sys, { place: "file:1", kit: "b", settings: zed("文件") });
+  expect(await settingsSyncedWith(sys, "file:1")).toEqual(zed("文件"));
+  expect(await readSyncedKit(sys, "github:alice/my-kit")).toMatchObject({ kit: "a", synced: true });
+  await addSyncedSettings(sys, "file:1", [...zed("新"), { app: "x", platform: "windows", files: {} }]);
+  expect((await readSyncedKit(sys, "file:1"))!.settings).toEqual([...zed("新"), { app: "x", platform: "windows", files: {} }]);
+
+  for (let i = 2; i < 9; i++) await saveSyncedKit(sys, { place: `file:${i}`, kit: "" });
+  expect(JSON.parse(await sys.readFile(FILE)).places.map((p: { place: string }) => p.place)).toEqual(["file:8", "file:7", "file:6", "file:5", "file:4"]);
 });

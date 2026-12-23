@@ -30,6 +30,10 @@ export interface AppSettingsRule {
   vaults?: Partial<Record<Platform, string>>;
   /** 运行时会把设置写回文件的软件的进程名 */
   process?: Partial<Record<Platform, string>>;
+  /** 让正在运行的软件退出的命令行参数；没有时通知它关闭窗口 */
+  exit_args?: string[];
+  /** 商店版：id 用来打开，alias 是它在命令行里的程序名 */
+  store?: { id: string; alias: string };
   builtin_fonts?: string[];
   files: Record<string, FileRule>;
 }
