@@ -154,6 +154,7 @@ export { applyRestore, hasLocalSettings, planRestore, runningApps } from "./sett
 export type { RestoreChange, RestorePlan, RestoreResult, RestoreSkip } from "./settings-restore.ts";
 export { mergeManifests, mergeSettings, ownershipOf, removeFromManifest, removeFromSettings, settingsLabel } from "./merge-kit.ts";
 export type { DeletedItem, KitChanges, KitContent, KitItem, SettingsChanges, SettingsConflict } from "./merge-kit.ts";
+export { resolvePath } from "./common.ts";
 export { bundlePlace, formatBundle, kitFilePath, parseBundle, pickKitFile, readBundle, replaceKitFile, writeKitFile, type KitBundle } from "./kit-file.ts";
 export { documentsDir, newVaultPath } from "./new-vault.ts";
 export { pickFolder } from "./pick-folder.ts";

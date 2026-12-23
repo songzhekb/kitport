@@ -1,7 +1,8 @@
 // 清单读取器：支持本地文件路径和 github:<owner>/<repo>[/<路径>]（通过 gh CLI 读取）。
 // 所有系统访问都通过 Sys 接口完成，方便单元测试。
 import { parseBundle } from "./kit-file.ts";
-import { dirname, posix, resolve } from "node:path";
+import { posix } from "node:path";
+import { resolvePath } from "./common.ts";
 import type { ManifestReader } from "./manifest.ts";
 import { maskProxyCredentials, proxyEnvFor } from "./network.ts";
 import type { Sys } from "./sys.ts";
@@ -124,7 +125,7 @@ export function createManifestReader(sys: Sys, options: CreateManifestReaderOpti
       return readGitHub({ owner: base.owner, repo: base.repo, path: joined });
     }
 
-    const resolvedPath = from ? resolve(dirname(from), ref) : resolve(cwd, ref);
+    const resolvedPath = from ? resolvePath(ref, from.replace(/[^\\/]*$/, "")) : resolvePath(ref, cwd);
     if (!(await sys.exists(resolvedPath))) {
       const suggestion = from ? undefined : suggestGitHubRef(ref);
       throw new Error(

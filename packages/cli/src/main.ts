@@ -1,4 +1,3 @@
-import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import {
   addInstalled,
@@ -58,6 +57,7 @@ import {
   proxyEnvFor,
   documentsDir,
   bundlePlace,
+  resolvePath,
   formatBundle,
   kitFilePath,
   pickKitFile,
@@ -234,7 +234,7 @@ const defaultIO: CliIO = {
 async function resolveTarget(target: string | undefined, command: "apply" | "check", sys: Sys, io: CliIO): Promise<string | undefined> {
   if (target) {
     // owner/repo 或 GitHub 网址：本机没有同名文件时，当作 GitHub 仓库
-    if (isGitHubRef(target) || (await sys.exists(resolve(target)))) return target;
+    if (isGitHubRef(target) || (await sys.exists(resolvePath(target)))) return target;
     return suggestGitHubRef(target) ?? target;
   }
   const last = await readLastManifest(sys);
@@ -245,7 +245,7 @@ async function resolveTarget(target: string | undefined, command: "apply" | "che
 
 /** 记住清单地址；本地路径存成绝对路径，换个目录运行也能找到 */
 function rememberTarget(target: string, sys: Sys): Promise<void> {
-  return saveLastManifest(sys, isGitHubRef(target) ? target : resolve(target));
+  return saveLastManifest(sys, isGitHubRef(target) ? target : resolvePath(target));
 }
 
 /** 把地址放进提示的命令里：含空格等特殊字符时加引号，用户才能直接复制运行 */
@@ -1083,7 +1083,7 @@ async function handleReset(args: string[], sys: Sys, io: CliIO): Promise<number>
 /** 自己的清单：上次同步的记录，和里面存的软件设置（读不到时没有）。团队清单等为 undefined */
 async function readPersonalKit(target: string, sys: Sys, proxyUrl: string | undefined): Promise<{ synced?: SyncedKit; settings?: StoredAppSettings[] } | undefined> {
   if (!isGitHubRef(target)) {
-    const bundle = await readBundle(sys, resolve(target));
+    const bundle = await readBundle(sys, resolvePath(target));
     if (typeof bundle !== "object") return undefined;
     return { synced: await readSyncedKit(sys, bundlePlace(bundle)), settings: bundle.settings === undefined ? [] : parseSettings(bundle.settings) };
   }
@@ -1856,7 +1856,7 @@ async function chooseKitFile(last: KitBundle | undefined, dryRun: boolean, sys: 
 
 /** kp sync 后面直接写的清单文件；用不了时说明并返回退出码 */
 async function readGivenKit(arg: string, sys: Sys, io: CliIO): Promise<{ path: string; bundle: KitBundle } | number> {
-  const path = resolve(arg);
+  const path = resolvePath(arg);
   const bundle = await readBundle(sys, path);
   if (typeof bundle === "object") return { path, bundle };
   if (bundle === "newer") io.err(NEWER_KIT);
