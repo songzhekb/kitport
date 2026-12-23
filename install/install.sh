@@ -164,6 +164,10 @@ if [ "$MODIFY_PATH" = "1" ]; then
 else
   ok "安装完成。没有修改 PATH，请用完整路径运行：$BIN_DIR/kp"
 fi
-say "第一次使用：${c_accent}kp init$c_off"
-say "已经在其他电脑上用过：${c_accent}kp sync$c_off"
-[ "$backed_up" = "0" ] || say "$c_gray备份  $BACKUP_DIR$c_off"
+printf '\n'
+say "${c_accent}kp init$c_off   保存软件和设置"
+say "${c_accent}kp sync$c_off   还原软件和设置"
+if [ "$backed_up" != "0" ]; then
+  printf '\n'
+  say "${c_gray}PATH 备份  $BACKUP_DIR$c_off"
+fi
