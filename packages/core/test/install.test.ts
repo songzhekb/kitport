@@ -290,9 +290,17 @@ describe("软件装到其他盘", () => {
   test("总结里列出装在默认位置的软件：在结论之后、下一步之前，不算失败", () => {
     const step = (name: string, defaultLocation?: boolean) => ({ step: { kind: "package" as const, name, detail: "" }, status: "done" as const, defaultLocation });
     expect(formatInstallSummary({ results: [step("a", true), step("b", true), step("c")] }, { confirmed: true })).toBe(
-      ["✓ 完成", "这些软件没能换盘，装在默认位置：a、b", "打开新终端就能用。"].join("\n"),
+      ["✓ 安装完成", "这些软件没能换盘，装在默认位置：a、b", "请重新打开终端，再使用新装的命令。"].join("\n\n"),
     );
   });
+});
+
+test("formatInstallSummary：只装了图形软件时不提终端；开发类和不认识的软件照样提", () => {
+  const step = (id: string) => ({ step: { kind: "package" as const, name: "x", detail: `winget: ${id}` }, status: "done" as const });
+  expect(formatInstallSummary({ results: [step("Obsidian.Obsidian")] })).toBe("✓ 安装完成");
+  for (const id of ["GitHub.cli", "Unknown.Tool"]) {
+    expect(formatInstallSummary({ results: [step("Obsidian.Obsidian"), step(id)] })).toBe("✓ 安装完成\n\n请重新打开终端，再使用新装的命令。");
+  }
 });
 
 test("formatInstallSummary：有失败时先说哪些没装好；有的没生效时只写真正能用的", () => {
@@ -300,14 +308,17 @@ test("formatInstallSummary：有失败时先说哪些没装好；有的没生效
   expect(formatInstallSummary({ results: [step("a"), step("b", "网络错误")] }, { usable: ["a 1.0.0"] })).toBe(
     [
       "✗ 1 项没装好，其余 1 项成功",
-      "· b：网络错误",
+      "",
+      "• b：网络错误",
+      "",
       "处理好后重新运行 kp apply，已经装好的会自动跳过。",
-      "打开新终端就能用，再运行 kp check 确认。",
+      "",
+      "请重新打开终端，再使用新装的命令。运行 kp check 可以确认是否正常。",
     ].join("\n"),
   );
   const done = { results: [step("a"), step("b")] };
-  expect(formatInstallSummary(done, { working: ["a"], confirmed: true })).toBe("✓ 完成，打开新终端，就能用 a。");
-  expect(formatInstallSummary(done, { working: [], confirmed: true })).toBe("✓ 完成");
+  expect(formatInstallSummary(done, { working: ["a"], confirmed: true })).toBe("✓ 安装完成\n\n请重新打开终端，再使用 a。");
+  expect(formatInstallSummary(done, { working: [], confirmed: true })).toBe("✓ 安装完成");
   // 只改了 PATH、没有安装内容时，说明什么能用了
-  expect(formatInstallSummary({ results: [] }, { usable: ["a 1.0.0"], confirmed: true })).toBe("✓ 完成，可以使用：a 1.0.0\n打开新终端就能用。");
+  expect(formatInstallSummary({ results: [] }, { usable: ["a 1.0.0"], confirmed: true })).toBe("✓ 完成，可以使用：a 1.0.0\n\n请重新打开终端，再使用这些命令。");
 });

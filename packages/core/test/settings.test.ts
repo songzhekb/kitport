@@ -1,11 +1,26 @@
 import { describe, expect, test } from "bun:test";
 import { appName } from "../src/apps.ts";
 import { createFakeSys } from "../src/fake-sys.ts";
-import { parseJsonc, pickKeys, scanSettings, settingsRules, type KeyRule, type SettingsRules } from "../src/settings.ts";
+import { parseJsonc, pickKeys, scanSettings, settingsRules, type KeyRule, type SettingsRules, type VaultHistory } from "../src/settings.ts";
 
 const APPDATA = "C:\\Users\\test\\AppData\\Roaming";
 const ZED = `${APPDATA}\\Zed\\settings.json`;
 const machine = (files: Record<string, string>, platform: "windows" | "macos" = "windows") => createFakeSys({ platform, env: { APPDATA }, files });
+
+const [WORK, HOME, FRESH] = ["D:\\示例\\工作", "D:\\示例\\生活", "D:\\示例\\新的"] as const;
+type VaultFiles = Record<string, unknown>;
+/** 几个仓库，最近打开的写在前面；内容是文字时原样写入 */
+const vaultMachine = (...vaults: [path: string, files: VaultFiles][]) =>
+  machine({
+    // 列表里反过来排：顺序要看 ts，不能看写在哪
+    [`${APPDATA}\\obsidian\\obsidian.json`]: JSON.stringify({ vaults: Object.fromEntries(vaults.map(([path], i) => [`v${i}`, { path, ts: 100 - i }]).reverse()) }),
+    ...Object.fromEntries(vaults.flatMap(([path, files]) => Object.entries(files).map(([name, c]) => [`${path}\\.obsidian\\${name}`, typeof c === "string" ? c : JSON.stringify(c)]))),
+  });
+const scanVaults = async (sys: ReturnType<typeof machine>, history: Partial<VaultHistory> = {}) => {
+  const { apps, warnings } = await scanSettings(sys, undefined, { unused: [], seen: {}, latest: {}, ...history });
+  expect(apps).toHaveLength(1);
+  return { app: apps[0]!, files: Object.fromEntries(apps[0]!.files.map((f) => [f.name, f.content])), warnings };
+};
 
 describe("parseJsonc", () => {
   test("注释、多余的逗号、BOM；字符串里的 // 和逗号不动", () => {
@@ -65,7 +80,7 @@ describe("scanSettings", () => {
     expect(sys.files).toEqual(before);
   });
 
-  test("Obsidian：每个笔记库分开；只读设置，不读笔记", async () => {
+  test("Obsidian：没有设置的仓库不算；只读设置，不读笔记", async () => {
     const sys = machine({
       [`${APPDATA}\\obsidian\\obsidian.json`]: JSON.stringify({ vaults: { a: { path: "D:\\笔记\\工作" }, b: { path: "D:\\空的" } } }),
       "D:\\笔记\\工作\\.obsidian\\appearance.json": '{"baseFontSize": 18, "textFontFamily": "Yu Gothic UI, \\"Noto Sans\\""}',
@@ -77,7 +92,17 @@ describe("scanSettings", () => {
     const { readFile } = sys;
     sys.readFile = (path) => (read.push(path), readFile(path));
     const { apps } = await scanSettings(sys);
-    expect(apps).toEqual([expect.objectContaining({ app: "obsidian", vault: "工作", synced: ["baseFontSize", "textFontFamily", "vimMode"], skipped: ["attachmentFolderPath"], fonts: ["Yu Gothic UI", "Noto Sans"] })]);
+    const files = { "appearance.json": { baseFontSize: 18, textFontFamily: 'Yu Gothic UI, "Noto Sans"' }, "app.json": { vimMode: true } };
+    expect(apps).toEqual([
+      {
+        app: "obsidian",
+        vaults: [{ path: "D:\\笔记\\工作", files }],
+        files: Object.entries(files).map(([name, content]) => ({ name, content })),
+        synced: ["baseFontSize", "textFontFamily", "vimMode"],
+        skipped: ["attachmentFolderPath"],
+        fonts: ["Yu Gothic UI", "Noto Sans"],
+      },
+    ]);
     expect(JSON.stringify(apps)).not.toContain("私人");
     expect(read.filter((p) => /\.md$|workspace/.test(p))).toEqual([]);
   });
@@ -101,6 +126,87 @@ describe("scanSettings", () => {
     const rules: SettingsRules = { vscode: { dir: { windows: "%APPDATA%/Code/User" }, files: { "settings.json": { keys: ["editor.*"], fonts: ["editor.fontFamily"] } } } };
     const { apps } = await scanSettings(machine({ [`${APPDATA}\\Code\\User\\settings.json`]: '{"editor.fontFamily": "Fira Code, monospace", "http.proxy": "x"}' }), rules);
     expect(apps[0]).toMatchObject({ app: "vscode", synced: ["editor.fontFamily"], skipped: ["http.proxy"] });
+  });
+});
+
+describe("scanSettings：合并 Obsidian 仓库", () => {
+  test("各仓库独有的都保留，名称不重复；字体只算最后采用的", async () => {
+    const work = { "appearance.json": { textFontFamily: "Font A", baseFontSize: 18 }, "app.json": { vimMode: true, attachmentFolderPath: "x" } };
+    const home = { "appearance.json": { textFontFamily: "Font B", monospaceFontFamily: "Font C" }, "app.json": { vimMode: true, tabSize: 2, attachmentFolderPath: "y" } };
+    // 只有不同步的设置项
+    const other = { "app.json": { userIgnoreFilters: ["z"] } };
+    const { app, files } = await scanVaults(vaultMachine([FRESH, other], [WORK, work], [HOME, home]));
+    expect(files).toEqual({ "appearance.json": { textFontFamily: "Font A", baseFontSize: 18, monospaceFontFamily: "Font C" }, "app.json": { vimMode: true, tabSize: 2 } });
+    expect(app.vaults).toEqual([
+      { path: WORK, files: { "appearance.json": work["appearance.json"], "app.json": { vimMode: true } } },
+      { path: HOME, files: { "appearance.json": home["appearance.json"], "app.json": { vimMode: true, tabSize: 2 } } },
+    ]);
+    expect([...app.synced].sort()).toEqual(["baseFontSize", "monospaceFontFamily", "tabSize", "textFontFamily", "vimMode"]);
+    expect([...app.skipped].sort()).toEqual(["attachmentFolderPath", "userIgnoreFilters"]);
+    expect([...app.fonts].sort()).toEqual(["Font A", "Font C"]);
+    expect(app.conflicts).toEqual(["textFontFamily"]);
+  });
+
+  test("值不同时：同步后改过的 > 和上次同步一样的 > 最近打开的；只有最后一种算冲突", async () => {
+    const recent = { "app.json": { tabSize: 8 } };
+    const older = { "app.json": { tabSize: 2 } };
+    const merge = async (history: Partial<VaultHistory>) => {
+      const { app, files } = await scanVaults(vaultMachine([WORK, recent], [HOME, older]), history);
+      return { value: files["app.json"], conflicts: app.conflicts, hasField: "conflicts" in app };
+    };
+    const seen4 = { "app.json": { tabSize: 4 } };
+    // 较早打开的改过，最近打开的没改，而且和上次同步的一样
+    expect(await merge({ seen: { [WORK]: recent, [HOME]: seen4 }, latest: { obsidian: recent } })).toEqual({ value: { tabSize: 2 }, conflicts: undefined, hasField: false });
+    // 都没改过
+    expect(await merge({ seen: { [WORK]: recent, [HOME]: older }, latest: { obsidian: older } })).toEqual({ value: { tabSize: 2 }, conflicts: undefined, hasField: false });
+    // 上次同步的值现在哪里都没有
+    expect(await merge({ seen: { [WORK]: recent, [HOME]: older }, latest: { obsidian: seen4 } })).toEqual({ value: { tabSize: 8 }, conflicts: ["tabSize"], hasField: true });
+  });
+
+  test("两个仓库都在同步后改过、改得不一样：用最近打开的，算冲突", async () => {
+    const seen = { "app.json": { tabSize: 4 } };
+    const { app, files } = await scanVaults(vaultMachine([WORK, { "app.json": { tabSize: 8 } }], [HOME, { "app.json": { tabSize: 2 } }]), { seen: { [WORK]: seen, [HOME]: seen }, latest: { obsidian: seen } });
+    expect(files["app.json"]).toEqual({ tabSize: 8 });
+    expect(app.conflicts).toEqual(["tabSize"]);
+  });
+
+  test("整份的文件也逐项合并，冲突只写一次文件的名称", async () => {
+    const { app, files } = await scanVaults(
+      vaultMachine(
+        [WORK, { "core-plugins.json": { graph: true, canvas: true, backlink: true }, "hotkeys.json": { "app:a": [{ key: "A" }] } }],
+        [HOME, { "core-plugins.json": { graph: false, canvas: false, outline: true }, "hotkeys.json": { "app:a": [{ key: "A" }], "app:b": [] } }],
+      ),
+    );
+    expect(files).toEqual({ "core-plugins.json": { graph: true, canvas: true, backlink: true, outline: true }, "hotkeys.json": { "app:a": [{ key: "A" }], "app:b": [] } });
+    expect(app.conflicts).toEqual(["核心插件开关"]);
+    expect(app.synced).toEqual(["核心插件开关", "快捷键"]);
+  });
+
+  test("选了不用的仓库完全不读", async () => {
+    const sys = vaultMachine([HOME, { "app.json": "{写坏了" }], [WORK, { "app.json": { tabSize: 2 } }]);
+    const read: string[] = [];
+    const { readFile } = sys;
+    sys.readFile = (path) => (read.push(path), readFile(path));
+    const { app, files, warnings } = await scanVaults(sys, { unused: [HOME] });
+    expect(files).toEqual({ "app.json": { tabSize: 2 } });
+    expect(app.vaults!.map((v) => v.path)).toEqual([WORK]);
+    expect(warnings).toEqual([]);
+    expect(read.filter((p) => p.startsWith(HOME))).toEqual([]);
+  });
+
+  test("刚建的仓库带着默认值、又是最近打开的：不盖掉同步过的值，新的设置项照样加入", async () => {
+    const synced = { "app.json": { tabSize: 2 }, "core-plugins.json": { graph: false } };
+    const fresh = { "app.json": { tabSize: 4, vimMode: false }, "core-plugins.json": { graph: true } };
+    const { app, files } = await scanVaults(vaultMachine([FRESH, fresh], [WORK, synced]), { seen: { [WORK]: synced }, latest: { obsidian: synced } });
+    expect(files).toEqual({ "app.json": { tabSize: 2, vimMode: false }, "core-plugins.json": { graph: false } });
+    expect(app).not.toHaveProperty("conflicts");
+  });
+
+  test("一个仓库的文件写坏了：说明是哪个，不带内容，其他仓库照常合并", async () => {
+    const { app, files, warnings } = await scanVaults(vaultMachine([WORK, { "app.json": '{"tabSize": SECRET', "appearance.json": { baseFontSize: 18 } }], [HOME, { "app.json": { tabSize: 2 } }]));
+    expect(files).toEqual({ "appearance.json": { baseFontSize: 18 }, "app.json": { tabSize: 2 } });
+    expect(app.vaults!.map((v) => v.path)).toEqual([WORK, HOME]);
+    expect(warnings).toEqual([`app.json 读不了，可能格式有误：${WORK}\\.obsidian\\app.json`]);
   });
 });
 

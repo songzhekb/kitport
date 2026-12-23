@@ -1,6 +1,7 @@
 // 各命令共用的画面：勾选列表、逐项进度、等待提示。
 // 每页最多空一行，只用来隔开列表和它下面的结论、说明或提问。
-import { accent, bold, fitLine, gray, green, padTo, red, windowAround, wrapText, yellow, type Screen } from "./screen.ts";
+import { accent, bold, fitLine, gray, green, padTo, red, windowAround, yellow, type Screen } from "./screen.ts";
+import { wrapText } from "./wrap.ts";
 
 export interface Note {
   text: string;
@@ -17,7 +18,12 @@ export function fitPage(header: string[], body: string[], focus: number, footer:
 }
 
 export function noteLines(notes: Note[], columns: number): string[] {
-  return notes.flatMap((n) => wrapText(n.text.replace(/^⚠/, "!"), Math.max(10, columns - 4)).map((l) => `  ${(n.warn ? yellow : gray)(l)}`));
+  // 有几条时用圆点分开；要留意的用 !
+  const many = notes.length > 1;
+  return notes.flatMap(({ text, warn }) => {
+    const lead = text.startsWith("⚠") || (warn && many) ? "! " : many ? "• " : "";
+    return wrapText(text.replace(/^⚠ ?/, ""), Math.max(10, Math.min(76, columns - 4) - lead.length)).map((l, i) => `  ${(warn ? yellow : gray)(`${i === 0 ? lead : " ".repeat(lead.length)}${l}`)}`);
+  });
 }
 
 export interface PickRow {
@@ -38,6 +44,8 @@ export interface PickListOptions<T extends PickRow> {
   notes?: () => Note[];
   /** 列表可能很长：可以搜索（/）和全选（a），也可以一项都不选 */
   long?: boolean;
+  /** 可以一项都不选 */
+  allowEmpty?: boolean;
   /** 默认不显示的行，按 h 显示后也可以勾选；勾选过的一直显示 */
   more?: T[];
 }
@@ -55,6 +63,7 @@ export function createPickList<T extends PickRow>(screen: Screen, options: PickL
   const visible = () => rows.filter((r) => (showMore || !more.includes(r) || picked.has(r)) && `${r.name} ${r.detail ?? ""}`.toLowerCase().includes(query.toLowerCase()));
   return {
     draw(): void {
+      screen.section();
       const body: string[] = [];
       let focus = 0;
       const shown = visible();
@@ -124,12 +133,58 @@ export function createPickList<T extends PickRow>(screen: Screen, options: PickL
         cursor = showMore ? Math.max(0, next.findIndex((r) => more.includes(r))) : Math.min(cursor, Math.max(0, next.length - 1));
       }
       else if (key === "enter") {
-        if (picked.size > 0 || options.long) return "next";
+        if (picked.size > 0 || options.long || options.allowEmpty) return "next";
         hint = "还没有勾选，按空格勾选";
       }
       return undefined;
     },
   };
+}
+
+export interface ChoiceRow {
+  name: string;
+  detail?: string;
+}
+
+export interface ChoiceOptions<T extends ChoiceRow> {
+  title: string;
+  rows: T[];
+  /** 一开始选中哪一行 */
+  selected: T;
+  /** 回车做什么，如「保存」 */
+  enter: (row: T) => string;
+  /** 根据当前选中的行显示的说明 */
+  notes?: (row: T) => Note[];
+}
+
+/** 单选列表：光标移到哪就选中哪。取消时返回 undefined */
+export async function pickOne<T extends ChoiceRow>(screen: Screen, { title, rows, selected, enter, notes }: ChoiceOptions<T>): Promise<T | undefined> {
+  const width = columnWidth(rows.map((r) => r.name));
+  let cursor = Math.max(0, rows.indexOf(selected));
+  const draw = () => {
+    const row = rows[cursor]!;
+    const body = rows.map((r) => {
+      const name = padTo(r.name, width);
+      return r === row ? `${accent("❯ ●")} ${name}${gray(r.detail ?? "")}` : `  ${gray(`○ ${name}${r.detail ?? ""}`)}`;
+    });
+    const lines = noteLines(notes?.(row) ?? [], screen.columns());
+    screen.draw(fitPage([`  ${bold(title)}`], body, cursor, ["", ...lines, `  ${gray(["↑↓ 选择", `回车 ${enter(row)}`, "q 取消"].join("   "))}`], screen.rows()));
+  };
+  try {
+    screen.section();
+    draw();
+    const action = await screen.readKeys<"next" | "cancel">((key) => {
+      if (key === "enter") return "next";
+      if (key.toLowerCase() === "q" || key === "escape" || key === "ctrl-c" || key === "close") return "cancel";
+      if (key === "up") cursor = (cursor + rows.length - 1) % rows.length;
+      else if (key === "down") cursor = (cursor + 1) % rows.length;
+      draw();
+      return undefined;
+    });
+    return action === "next" ? rows[cursor] : undefined;
+  } finally {
+    screen.clear();
+  }
 }
 
 export const columnWidth = (texts: string[]) => Math.max(0, ...texts.map((t) => Bun.stringWidth(t))) + 3;
@@ -191,8 +246,7 @@ export function createProgressView(list: ProgressRow[], screen: Screen, options:
           return `  ${gray(`· ${name}`)}${detail}${final ? gray("没有执行") : ""}`;
       }
     });
-    // 结论接在后面，空一行隔开
-    if (final) return screen.draw([...lines, ""]);
+    if (final) return screen.draw(lines);
     const active = states.findIndex((s) => s.status === "active");
     const focus = active >= 0 ? active : Math.max(0, states.findIndex((s) => s.status === "waiting"));
     const notes = note ? ["", ...noteLines([note], screen.columns())] : [];
@@ -207,6 +261,7 @@ export function createProgressView(list: ProgressRow[], screen: Screen, options:
     timer = undefined;
   };
   const start = () => {
+    if (!timer) screen.section();
     timer ??= setInterval(() => {
       frame++;
       render(false);
@@ -245,6 +300,7 @@ export function createProgressView(list: ProgressRow[], screen: Screen, options:
       screen.clear();
       render(true);
       screen.done();
+      screen.section();
     },
   };
 }

@@ -90,3 +90,53 @@ export function setJsonc(text: string, path: string[], value: unknown): string {
   }
   return text;
 }
+
+/** 删掉 path 这一项，其他文字和注释保留；没有这一项、或删掉后内容不对（如有重复的名称）时原样返回 */
+export function removeJsonc(text: string, path: string[]): string {
+  const root = parseJsonc(text);
+  if (!isObject(root)) return text;
+  const expected = structuredClone(root);
+  let holder: Record<string, unknown> = expected;
+  for (const name of path.slice(0, -1)) {
+    const next = Object.hasOwn(holder, name) ? holder[name] : undefined;
+    if (!isObject(next)) return text;
+    holder = next;
+  }
+  if (!Object.hasOwn(holder, path.at(-1)!)) return text;
+  delete holder[path.at(-1)!];
+
+  const tokens: Token[] = [...text.matchAll(TOKEN)].map((m) => ({ start: m.index, end: m.index + m[0].length, text: m[0] })).filter((t) => !t.text.startsWith("/"));
+  let open = 0;
+  for (const [depth, name] of path.entries()) {
+    const close = lastOf(tokens, open);
+    let found: { key: number; to: number } | undefined;
+    for (let i = open + 1; i < close; i++) {
+      if (tokens[i]!.text === ",") continue;
+      const to = lastOf(tokens, i + 2);
+      if (JSON.parse(tokens[i]!.text) === name) found = { key: i, to };
+      i = to;
+    }
+    if (!found) return text;
+    if (depth < path.length - 1) {
+      open = found.key + 2;
+      continue;
+    }
+    const after = tokens[found.to + 1]!;
+    const before = tokens[found.key - 1]!;
+    let start = tokens[found.key]!.start;
+    let end = tokens[found.to]!.end;
+    if (after.text === ",") end = after.end;
+    // 自己占一行、后面也没有注释：连这一行一起删
+    const line = /(?:\r\n|\n|\r)[ \t]*$/.exec(text.slice(0, start));
+    if (line && /^[ \t]*(?:\r|\n|$)/.test(text.slice(end))) start = line.index;
+    let result = text.slice(0, start) + text.slice(end);
+    // 是最后一项：前面那一项的逗号也不要了
+    if (after.text !== "," && before.text === ",") result = result.slice(0, before.start) + result.slice(before.end);
+    try {
+      return isDeepStrictEqual(parseJsonc(result), expected) ? result : text;
+    } catch {
+      return text;
+    }
+  }
+  return text;
+}

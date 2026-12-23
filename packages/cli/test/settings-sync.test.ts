@@ -1,28 +1,51 @@
 import { describe, expect, test } from "bun:test";
-import { formatStored, type StoredAppSettings } from "@kitport/core";
+import { formatStored, saveLastManifest, saveSyncedSettings, type StoredAppSettings } from "@kitport/core";
 import { simulatedMachine, type FakeRepos } from "../../../scripts/demo.ts";
 import { runCli } from "../src/main.ts";
+import { pendingTodos, prepareSettings } from "../src/settings-sync.ts";
+import { fakeScreen } from "./fake-screen.ts";
 
 const ROAMING = "C:\\Users\\demo\\AppData\\Roaming";
 const ZED = `${ROAMING}\\Zed\\settings.json`;
 const SYNCED = "C:\\Users\\demo\\.kitport\\synced-settings.json";
 const zed = (settings: object, extra: object = {}): StoredAppSettings => ({ app: "zed", platform: "windows", files: { "settings.json": settings, ...extra } });
-const obsidian = (settings: object): StoredAppSettings => ({ app: "obsidian", vault: "笔记", platform: "windows", files: { "appearance.json": settings } });
+const obsidian = (settings: object): StoredAppSettings => ({ app: "obsidian", platform: "windows", files: { "appearance.json": settings } });
 
 type Machine = ReturnType<typeof simulatedMachine>;
-/** 清单里只有 Snipaste，模拟电脑上已经装好，所以不用安装软件 */
+const install = (sys: Machine, id: string) => sys.exec("winget", ["install", "--id", id]);
+/** 装好了 Zed 和 Obsidian 的电脑 */
 async function machine(...stored: StoredAppSettings[]) {
+  const m = await bare(...stored);
+  await install(m.sys, "ZedIndustries.Zed");
+  await install(m.sys, "Obsidian.Obsidian");
+  return m;
+}
+/** 清单里只有 Snipaste，模拟电脑上已经装好，所以不用安装软件 */
+async function bare(...stored: StoredAppSettings[]) {
   const repos: FakeRepos = new Map([["alice/my-kit", { description: "我的开发环境清单（由 kitport 创建）", file: 'schema_version: 1\npackages:\n  snipaste: { winget: "9P1WXPKB68KX" }\n', settings: formatStored(stored) }]]);
   const sys = simulatedMachine("new", 0, repos);
   await sys.exec("winget", ["install", "--id", "GitHub.cli"]);
   await sys.exec("gh", ["auth", "login"]);
   return { sys, repo: repos.get("alice/my-kit")! };
 }
+/** 「清单保存在哪里？」自动选 GitHub，answers 只写后面的回答 */
 async function sync(sys: Machine, args: string[] = [], answers: string[] = []) {
   const lines: string[] = [];
   const say = (t: string) => void lines.push(t);
-  const code = await runCli(["sync", ...args], sys, { out: say, err: say, ask: async (p) => (say(p), answers.shift() ?? ""), isInteractive: () => true });
+  const ask = async (prompt: string) => {
+    const title = lines.at(-1);
+    say(prompt);
+    return title?.startsWith("清单保存在哪里？") ? "2" : (answers.shift() ?? "");
+  };
+  const code = await runCli(["sync", ...args], sys, { out: say, err: say, ask, isInteractive: () => true });
   return { code, text: lines.join("\n") };
+}
+/** 清单在 alice/my-kit，每个画面和提问都直接回车 */
+async function init(sys: Machine) {
+  await saveLastManifest(sys, "github:alice/my-kit");
+  const { screen } = fakeScreen("");
+  screen.readKeys = (onKey) => fakeScreen("\r").screen.readKeys(onKey);
+  expect(await runCli(["init"], sys, { out: () => {}, err: () => {}, screen, isInteractive: () => true, ask: async () => "" })).toBe(0);
 }
 const backups = (sys: Machine) => [...sys.files.keys()].filter((f) => f.includes("kitport-backup"));
 const running = (sys: Machine, name: string) => {
@@ -33,19 +56,31 @@ const running = (sys: Machine, name: string) => {
 describe("kp sync 还原软件设置", () => {
   test("说明改几项，确认后先备份再写；本机独有的设置和注释保留；缺的字体给出下载页", async () => {
     const { sys } = await machine(zed({ theme: "One Dark", buffer_font_family: "JetBrains Mono" }, { "keymap.json": [{ bindings: {} }] }));
-    const old = '{\n  // 我的\n  "theme": "Ayu",\n  "proxy": "本机"\n}\n';
+    const old = '{\n  // 我的\n  "proxy": "本机"\n}\n';
     await sys.writeFile(ZED, old);
     const { code, text } = await sync(sys, [], [""]);
     expect(code).toBe(0);
-    expect(text).toContain("会还原这些软件设置，原来的文件先备份：\nZed：2 项，快捷键\n还原？[Y/n]");
+    expect(text).toContain("会还原这些软件设置，本机原来的设置先备份：\nZed：2 项，快捷键\n还原？回车还原，n 不还原：");
     expect(text).toContain("✓ 已还原设置：Zed");
-    expect(text).toContain("JetBrains Mono  https://www.jetbrains.com/lp/mono/");
+    expect(text).toContain("JetBrains Mono\n  https://www.jetbrains.com/lp/mono/");
     const now = await sys.readFile(ZED);
     for (const part of ["// 我的", '"theme": "One Dark"', '"proxy": "本机"', "JetBrains Mono"]) expect(now).toContain(part);
     expect(backups(sys)).toHaveLength(1);
     expect(sys.files.get(backups(sys)[0]!)).toBe(old);
     // 再运行一次：不再问
     expect((await sync(sys)).text).not.toContain("还原？");
+  });
+
+  test("清单里删掉的设置项：本机没改过的跟着删，注释保留；本机改过的、从来不在清单里的不删", async () => {
+    const run = async (vim: boolean) => {
+      const { sys } = await machine(zed({ theme: "A" }));
+      await saveSyncedSettings(sys, [zed({ theme: "A", vim_mode: true })]);
+      await sys.writeFile(ZED, `{\n  // 主题\n  "theme": "A",\n  "vim_mode": ${vim},\n  "tab_size": 4\n}\n`);
+      await sync(sys, [], [""]);
+      return sys.readFile(ZED);
+    };
+    expect(await run(true)).toBe('{\n  // 主题\n  "theme": "A",\n  "tab_size": 4\n}\n');
+    expect(await run(false)).toContain('"vim_mode": false');
   });
 
   test("先问完再安装：设置在装完软件之后才写", async () => {
@@ -58,19 +93,25 @@ describe("kp sync 还原软件设置", () => {
       return exec(command, args, options);
     };
     const { text } = await sync(sys, [], ["", ""]);
-    expect(text.indexOf("还原？")).toBeLessThan(text.indexOf("jq"));
+    // 先选软件，再确认设置，都在开始安装之前
+    const at = ["回车安装", "还原？", "正在安装 jq"].map((part) => text.indexOf(part));
+    expect(at[0]).toBeGreaterThan(0);
+    expect(text).toContain("还原？回车还原，n 不还原（软件照样安装）：");
+    expect(at).toEqual(at.toSorted((a, b) => a - b));
     expect(atInstall).toBe(false);
     expect(await sys.readFile(ZED)).toContain("One Dark");
   });
 
   test("回答 n、安装时取消、--dry-run：都不写", async () => {
-    const { sys, repo } = await machine(zed({ theme: "One Dark" }));
-    await sync(sys, [], ["n"]);
+    const { sys } = await machine(zed({ theme: "One Dark" }));
+    expect((await sync(sys, [], ["", "n"])).text).toContain("还原？");
     expect((await sync(sys, ["--dry-run"])).text).toContain("Zed：1 项");
-    repo.file = "schema_version: 1\npackages:\n  jq: { winget: jqlang.jq }\n";
-    expect((await sync(sys, [], ["", "n"])).text).toContain("已取消");
-    expect(await sys.exists(ZED)).toBe(false);
-    expect(await sys.exists(SYNCED)).toBe(false);
+    expect([await sys.exists(ZED), await sys.exists(SYNCED)]).toEqual([false, false]);
+
+    const other = await machine(zed({ theme: "One Dark" }));
+    other.repo.file = "schema_version: 1\npackages:\n  jq: { winget: jqlang.jq }\n";
+    expect((await sync(other.sys, [], ["n"])).text).toContain("已取消");
+    expect([await other.sys.exists(ZED), await other.sys.exists(SYNCED)]).toEqual([false, false]);
   });
 
   test("同步后只有本机改过：不问也不改，--yes 也一样", async () => {
@@ -79,7 +120,7 @@ describe("kp sync 还原软件设置", () => {
     await sys.writeFile(ZED, '{"theme": "本机新主题"}');
     for (const args of [[], ["--yes"]]) {
       const { text } = await sync(sys, args);
-      expect(text).toContain("本机改过 Zed 的设置，保持不变。要更新清单，运行 kp init");
+      expect(text).toContain("本机改过 Zed 的设置，没有还原。运行 kp init 可存到清单");
       expect(text).not.toContain("还原？");
     }
     expect(await sys.readFile(ZED)).toContain("本机新主题");
@@ -94,12 +135,24 @@ describe("kp sync 还原软件设置", () => {
 
     await sys.writeFile(ZED, '{"theme": "本机"}');
     repo.settings = formatStored([zed({ theme: "C" })]);
-    expect((await sync(sys, ["--yes"])).text).toContain("--yes 不会替换");
-    const asked = await sync(sys, [], [""]);
-    expect(asked.text).toContain("⚠ 本机也改过 Zed 的设置，还原后会换成清单里的。\n还原？[y/N]");
+    expect((await sync(sys, ["--dry-run"])).text).toContain("不会还原 Zed 的设置：本机也改过。运行 kp sync 可以选择");
+    expect((await sync(sys, ["--yes"])).text).toContain("没有还原 Zed 的设置：本机也改过。运行 kp sync 可以选择");
+    // 这样的终端显示不了勾选页，再运行一次也不能选
+    const { text } = await sync(sys);
+    expect(text).toContain("没有还原 Zed 的设置：本机也改过。在 Windows Terminal 里运行 kp sync 可以选择");
+    expect(text).not.toContain("还原？");
     expect(await sys.readFile(ZED)).toContain("本机");
-    await sync(sys, [], ["y"]);
-    expect(await sys.readFile(ZED)).toContain('"C"');
+  });
+
+  test("从没同步过、和本机现有的不同：--yes、文字提问都不还原，也不记；只新增的照常", async () => {
+    const { sys } = await machine(zed({ theme: "A" }), obsidian({ baseFontSize: 18 }));
+    await sys.writeFile(ZED, '{"theme": "本机"}');
+    for (const args of [["--dry-run"], ["--yes"], []]) {
+      const { text } = await sync(sys, args, [""]);
+      expect(text).toContain("还原 Zed 的设置：和本机现有的不同。");
+      expect(await sys.readFile(ZED)).toBe('{"theme": "本机"}');
+    }
+    expect(JSON.parse(await sys.readFile(SYNCED)).apps.map((a: { app: string }) => a.app)).toEqual(["obsidian"]);
   });
 
   test("本来就一样：不问，记下已经同步过", async () => {
@@ -113,27 +166,344 @@ describe("kp sync 还原软件设置", () => {
   test("Obsidian 正在运行：提醒先关闭；没关就跳过这一个，关闭后重新运行会再问", async () => {
     const { sys } = await machine(zed({ theme: "A" }), obsidian({ baseFontSize: 18 }));
     await sys.writeFile(`${ROAMING}\\obsidian\\obsidian.json`, '{"vaults": {"a": {"path": "D:\\\\笔记"}}}');
-    await sys.writeFile("D:\\笔记\\.obsidian\\appearance.json", '{"baseFontSize": 16}');
+    await sys.writeFile("D:\\笔记\\.obsidian\\appearance.json", '{"showRibbon": false}');
     await sys.writeFile("D:\\笔记", "");
     const { exec } = sys;
     running(sys, "obsidian.exe");
     const { code, text } = await sync(sys, [], [""]);
     expect(code).toBe(1);
     expect(text).toContain("⚠ 请先关闭 Obsidian，否则还原不了。");
-    expect(text).toContain("✗ Obsidian（笔记库 笔记） 正在运行，没有还原设置");
+    expect(text).toContain("✗ Obsidian 正在运行，没有还原设置");
     expect(await sys.readFile(ZED)).toContain('"A"');
-    expect(await sys.readFile("D:\\笔记\\.obsidian\\appearance.json")).toContain("16");
+    expect(await sys.readFile("D:\\笔记\\.obsidian\\appearance.json")).not.toContain("18");
     sys.exec = exec;
     const again = await sync(sys, [], [""]);
-    expect(again.text).toContain("Obsidian（笔记库 笔记）：1 项");
+    expect(again.text).toContain("Obsidian：1 项");
     expect(await sys.readFile("D:\\笔记\\.obsidian\\appearance.json")).toContain("18");
   });
 
-  test("本机没有同名笔记库：说明跳过，不算失败", async () => {
-    const { sys } = await machine(obsidian({ baseFontSize: 18 }));
-    const { code, text } = await sync(sys);
-    expect(code).toBe(0);
-    expect(text).toContain("没有还原：\n· Obsidian（笔记库 笔记）：本机没有这个笔记库");
+  describe("本机还没有 Obsidian 仓库", () => {
+    const DOCS = "C:\\Users\\demo\\Documents";
+    const font = (vault: string) => `${vault}\\.obsidian\\appearance.json`;
+    const OPEN = "• 打开 Obsidian，选「打开本地仓库」→ 文档\\MDFiles，设置就会生效";
+    /** 装好了 Obsidian，没有打开过仓库；picks：在窗口里依次选了什么，写了就当作找不到「文档」 */
+    const fresh = async (picks?: string[]) => {
+      const m = await machine(obsidian({ baseFontSize: 18 }), zed({ theme: "A" }));
+      await m.sys.exec("winget", ["install", "--id", "Obsidian.Obsidian"]);
+      const { exec } = m.sys;
+      if (picks)
+        m.sys.exec = async (command, args = [], options) => {
+          const script = args.join(" ");
+          if (script.includes("MyDocuments")) return { exitCode: 0, stdout: "\r\n", stderr: "" };
+          if (!script.includes("FolderPicker")) return exec(command, args, options);
+          const folder = picks.shift();
+          return { exitCode: folder === undefined ? 1 : 0, stdout: `${folder ?? ""}\r\n`, stderr: "" };
+        };
+      return m;
+    };
+    const madeIn = (sys: Machine) => [...sys.files.keys()].filter((f) => /MDFiles/i.test(f));
+
+    test("和其他设置一起确认，在「文档」里建好；没打开前再运行不重复提醒，也不重复新建", async () => {
+      const { sys, repo } = await fresh();
+      const { code, text } = await sync(sys, [], ["", ""]);
+      expect(code).toBe(0);
+      expect(text).toContain(`\nObsidian：1 项，在「文档」里新建文件夹 MDFiles\nZed：1 项\n还原？回车还原，n 不还原：`);
+      expect(text).toMatch(/✓ 已还原设置：Obsidian、Zed$/m);
+      expect(text.trimEnd().endsWith(OPEN)).toBe(true);
+      expect(await sys.readFile(font(`${DOCS}\\MDFiles`))).toContain("18");
+
+      await sys.writeFile(`${DOCS}\\MDFiles`, "");
+      expect(madeIn(sys).length).toBeGreaterThan(1);
+      const again = (await sync(sys)).text;
+      expect(again).not.toContain("打开本地仓库");
+      expect(again).not.toContain("还原？");
+      expect(await pendingTodos(sys)).toEqual([OPEN]);
+      // 还没打开时清单更新了：写进同一个文件夹
+      repo.settings = formatStored([obsidian({ baseFontSize: 20 })]);
+      expect((await sync(sys, [], [""])).text).not.toContain("新建文件夹");
+      expect(await sys.readFile(font(`${DOCS}\\MDFiles`))).toContain("20");
+      expect(madeIn(sys).some((f) => /MDFiles2/i.test(f))).toBe(false);
+
+      await sys.writeFile(`${ROAMING}\\obsidian\\obsidian.json`, JSON.stringify({ vaults: { a: { path: `${DOCS}\\MDFiles` } } }));
+      const opened = (await sync(sys)).text;
+      for (const part of ["打开本地仓库", "还原？", "选仓库"]) expect(opened).not.toContain(part);
+      expect(await pendingTodos(sys)).toEqual([]);
+    });
+
+    test("已有同名文件夹：建 MDFiles2，不动原来的", async () => {
+      const { sys } = await fresh();
+      await sys.writeFile(`${DOCS}\\MDFiles`, "");
+      expect((await sync(sys, [], ["", ""])).text).toContain("→ 文档\\MDFiles2，");
+      expect(await sys.exists(font(`${DOCS}\\MDFiles`))).toBe(false);
+      expect(await sys.exists(font(`${DOCS}\\MDFiles2`))).toBe(true);
+    });
+
+    test("不还原、只预览时不建文件夹", async () => {
+      const { sys } = await fresh();
+      expect((await sync(sys, ["--dry-run"])).text).toContain("新建文件夹");
+      expect((await sync(sys, [], ["n"])).text).not.toContain("打开本地仓库");
+      expect(madeIn(sys)).toEqual([]);
+    });
+
+    test("安装时跳过了 Obsidian：不提它，也不建文件夹", async () => {
+      const { sys, repo } = await bare(obsidian({ baseFontSize: 18 }), zed({ theme: "A" }));
+      await install(sys, "ZedIndustries.Zed");
+      repo.file = "schema_version: 1\npackages:\n  obsidian: { winget: Obsidian.Obsidian }\n  jq: { winget: jqlang.jq }\n";
+      const { text } = await sync(sys, [], ["", "1", ""]);
+      expect(text).toContain("跳过：obsidian");
+      expect(text).toContain("先备份：\nZed：1 项\n还原？");
+      expect(text).toMatch(/✓ 已还原设置：Zed$/m);
+      expect(text).not.toContain("没有还原");
+      expect(text).not.toContain("没有检测到");
+      expect(madeIn(sys)).toEqual([]);
+    });
+
+    test("安装期间用户自己建了仓库：用那个", async () => {
+      const { sys, repo } = await fresh();
+      repo.file = "schema_version: 1\npackages:\n  jq: { winget: jqlang.jq }\n";
+      const { exec } = sys;
+      sys.exec = async (command, args = [], options) => {
+        if (args[0] === "install" && args.includes("jqlang.jq")) {
+          await sys.writeFile(`${ROAMING}\\obsidian\\obsidian.json`, '{"vaults": {"a": {"path": "D:\\\\mine"}}}');
+          await sys.writeFile("D:\\mine", "");
+        }
+        return exec(command, args, options);
+      };
+      const { text } = await sync(sys, [], ["", "", ""]);
+      expect(text).toContain("✓ 已还原设置：Obsidian");
+      expect(text).not.toContain("打开本地仓库");
+      expect(await sys.readFile(font("D:\\mine"))).toContain("18");
+      expect(madeIn(sys)).toEqual([]);
+    });
+
+    test("找不到「文档」：确认后弹窗选；取消或弹不出来时只跳过 Obsidian，下次再问", async () => {
+      const { sys } = await fresh(["", "D:\\资料"]);
+      const cancelled = await sync(sys, [], ["", ""]);
+      expect(cancelled.code).toBe(0);
+      expect(cancelled.text).toMatch(/新建文件夹 MDFiles\n[^]*还原？回车还原，n 不还原：\n找不到「文档」文件夹，请在弹出的窗口里选择 MDFiles 建在哪里。\n等待选择…/);
+      expect(cancelled.text).toContain("✓ 已还原设置：Zed\n\n没有还原：\n\n• Obsidian：没有选择位置，没有新建仓库");
+      expect(madeIn(sys)).toEqual([]);
+      expect((await sync(sys, [], [""])).text).toContain("→ D:\\资料\\MDFiles，设置就会生效");
+      expect(await sys.exists(font("D:\\资料\\MDFiles"))).toBe(true);
+
+      const { sys: remote } = await fresh([]);
+      expect((await sync(remote, ["--yes"])).text).toContain("• Obsidian：找不到「文档」文件夹，没有新建仓库");
+      expect(await remote.readFile(ZED)).toContain('"A"');
+    });
+
+    test("Obsidian 正开着也能新建：文件夹还没有在里面打开", async () => {
+      const { sys } = await fresh();
+      running(sys, "obsidian.exe");
+      const { code, text } = await sync(sys, [], ["", ""]);
+      expect(code).toBe(0);
+      expect(text).not.toContain("请先关闭");
+      expect(await sys.exists(font(`${DOCS}\\MDFiles`))).toBe(true);
+    });
+  });
+
+  describe("本机有几个 Obsidian 仓库", () => {
+    const fontFile = (vault: string) => `D:\\${vault}\\.obsidian\\appearance.json`;
+    /** 前面的是最近打开的 */
+    const addVaults = async (sys: Machine, ...names: string[]) => {
+      await sys.writeFile(`${ROAMING}\\obsidian\\obsidian.json`, JSON.stringify({ vaults: Object.fromEntries(names.map((n, i) => [n, { path: `D:\\${n}`, ts: names.length - i }])) }));
+      for (const n of names) if (!(await sys.exists(`D:\\${n}`))) await sys.writeFile(`D:\\${n}`, "");
+    };
+    const size = async (sys: Machine, vault: string) => ((await sys.exists(fontFile(vault))) ? JSON.parse(await sys.readFile(fontFile(vault))).baseFontSize : undefined);
+
+    test("和其他设置一起只确认一次，默认全部使用；以后新建的仓库再确认一次", async () => {
+      const { sys } = await machine(obsidian({ baseFontSize: 18 }), zed({ theme: "A" }));
+      await addVaults(sys, "a", "b");
+      const { text } = await sync(sys, [], ["", ""]);
+      expect(text).toContain("\nObsidian：1 项，用到 a、b\nZed：1 项\n回车还原，n 不还原，s 选仓库：");
+      expect(text).toMatch(/✓ 已还原设置：Obsidian、Zed$/m);
+      expect([await size(sys, "a"), await size(sys, "b")]).toEqual([18, 18]);
+      expect((await sync(sys)).text).not.toContain("选仓库");
+
+      await addVaults(sys, "a", "b", "c");
+      expect((await sync(sys, [], [""])).text).toContain("Obsidian：1 项，用到 c\n");
+      expect(await size(sys, "c")).toBe(18);
+    });
+
+    test("按 s 只用其中几个：选完直接还原；没选的以后不问也不改，清单更新后仍然不改", async () => {
+      const { sys, repo } = await machine(obsidian({ baseFontSize: 18 }), zed({ theme: "A" }));
+      await addVaults(sys, "a", "b");
+      const { text } = await sync(sys, [], ["", "s", "2"]);
+      expect(text).toContain("s 选仓库：\n  1. a  D:\\a\n  2. b  D:\\b\n输入要用的编号，回车全部使用，n 都不用：");
+      expect([await size(sys, "a"), await size(sys, "b")]).toEqual([undefined, 18]);
+      expect((await sync(sys)).text).not.toContain("选仓库");
+      repo.settings = formatStored([obsidian({ baseFontSize: 20 }), zed({ theme: "A" })]);
+      expect((await sync(sys, [], [""])).text).toContain("用到 b\n");
+      expect([await size(sys, "a"), await size(sys, "b")]).toEqual([undefined, 20]);
+    });
+
+    test("s 之后都不用：其他软件照样还原；n 不还原时什么都不记，下次再问", async () => {
+      const { sys } = await machine(obsidian({ baseFontSize: 18 }), zed({ theme: "A" }));
+      await addVaults(sys, "a", "b");
+      await sync(sys, [], ["", "n"]);
+      expect(await sys.exists(ZED)).toBe(false);
+      expect((await sync(sys, [], ["s", "n"])).text).toMatch(/✓ 已还原设置：Zed$/m);
+      expect([await size(sys, "a"), await size(sys, "b")]).toEqual([undefined, undefined]);
+      expect((await sync(sys)).text).not.toContain("选仓库");
+    });
+
+    test("两边都改过：不问，不还原，其他仓库照常", async () => {
+      const { sys, repo } = await machine(obsidian({ baseFontSize: 18 }));
+      await addVaults(sys, "a", "b");
+      await sync(sys, [], ["", ""]);
+      await sys.writeFile(fontFile("a"), '{"baseFontSize": 30}');
+      repo.settings = formatStored([obsidian({ baseFontSize: 20 })]);
+      const { text } = await sync(sys, [], [""]);
+      expect(text).toContain("用到 b\n没有还原 Obsidian（仓库 a）的设置：本机也改过。");
+      expect([await size(sys, "a"), await size(sys, "b")]).toEqual([30, 20]);
+      // 在选仓库里去掉的只有列出来的，a 还没有选过不用
+      expect((await sync(sys)).text).toContain("Obsidian（仓库 a）");
+    });
+
+    test("--dry-run 只说明；--yes 和直接回车一样，全部使用", async () => {
+      const { sys } = await machine(obsidian({ baseFontSize: 18 }));
+      await addVaults(sys, "a", "b");
+      expect((await sync(sys, ["--dry-run"])).text).toContain("用到 a、b");
+      expect([await size(sys, "a"), await size(sys, "b")]).toEqual([undefined, undefined]);
+      await sync(sys, ["--yes"]);
+      expect([await size(sys, "a"), await size(sys, "b")]).toEqual([18, 18]);
+    });
+
+    test("设置本来就一样的仓库不问；以后在本机改了也不当成新的", async () => {
+      const { sys } = await machine(obsidian({ baseFontSize: 18 }));
+      await addVaults(sys, "a", "b");
+      for (const v of ["a", "b"]) await sys.writeFile(fontFile(v), '{"baseFontSize": 18}');
+      expect((await sync(sys)).text).not.toContain("选仓库");
+      await sys.writeFile(fontFile("a"), '{"baseFontSize": 30}');
+      const { text } = await sync(sys);
+      expect(text).toContain("本机改过 Obsidian 的设置");
+      expect(text).not.toContain("选仓库");
+      expect(await size(sys, "a")).toBe(30);
+    });
+
+    describe("kp init 合并之后", () => {
+      const appearance = async (sys: Machine, vault: string) => JSON.parse(await sys.readFile(fontFile(vault)));
+      const setAppearance = (sys: Machine, vault: string, settings: object) => sys.writeFile(fontFile(vault), JSON.stringify(settings));
+      const A = { baseFontSize: 18, showRibbon: false };
+      const B = { accentColor: "#112233" };
+      const MERGED = { ...B, ...A };
+      const KEPT = "本机改过 Obsidian 的设置，没有还原。运行 kp init 可存到清单";
+      /** 两个仓库各有独有的设置，已经合并存进清单 */
+      const merged = async () => {
+        const m = await machine();
+        await addVaults(m.sys, "a", "b");
+        await setAppearance(m.sys, "a", A);
+        await setAppearance(m.sys, "b", B);
+        await init(m.sys);
+        return { ...m, saved: () => JSON.parse(m.repo.settings!).apps[0].files["appearance.json"] };
+      };
+
+      test("同一台电脑同步：确认一次，各仓库补齐成一样的；再运行不问，也不提示改过", async () => {
+        const { sys, saved } = await merged();
+        expect(saved()).toEqual(MERGED);
+        const { text } = await sync(sys, [], [""]);
+        expect(text).toContain("用到 a、b\n回车还原，n 不还原，s 选仓库：");
+        expect(text).not.toContain("改过");
+        expect([await appearance(sys, "a"), await appearance(sys, "b")]).toEqual([MERGED, MERGED]);
+        const again = (await sync(sys)).text;
+        for (const part of ["选仓库", "还原", "改过"]) expect(again).not.toContain(part);
+      });
+
+      test("设置不一样的仓库不改，下次还说；没有设置的照常", async () => {
+        const { sys } = await machine();
+        await addVaults(sys, "a", "b", "c");
+        await setAppearance(sys, "a", A);
+        await setAppearance(sys, "b", { baseFontSize: 11 });
+        await init(sys);
+        const { text } = await sync(sys, [], [""]);
+        expect(text).toContain("用到 c\n没有还原 Obsidian（仓库 b）的设置：和清单不同。");
+        expect([await appearance(sys, "b"), await appearance(sys, "c")]).toEqual([{ baseFontSize: 11 }, A]);
+        expect((await sync(sys)).text).toContain("没有还原 Obsidian（仓库 b）");
+      });
+
+      test("同步前又改了其中一个：不覆盖它，其他仓库照常补齐", async () => {
+        const { sys } = await merged();
+        const edited = { ...B, baseFontSize: 30 };
+        await setAppearance(sys, "b", edited);
+        const { text } = await sync(sys, [], [""]);
+        expect(text).toContain(KEPT);
+        expect(text).toContain("用到 a\n");
+        expect([await appearance(sys, "a"), await appearance(sys, "b")]).toEqual([MERGED, edited]);
+      });
+
+      test("改过后 kp init 没有保存就退出：仍然认得出改过，不会被旧的盖掉", async () => {
+        const { sys, saved } = await merged();
+        await sync(sys, [], [""]);
+        const edited = { ...MERGED, baseFontSize: 30 };
+        await setAppearance(sys, "b", edited);
+        const quit = async () => {
+          const { screen, frames } = fakeScreen("");
+          screen.readKeys = (onKey) => fakeScreen(frames.at(-1)!.includes("保存到哪里？") ? "q" : "\r").screen.readKeys(onKey);
+          await runCli(["init"], sys, { out: () => {}, err: () => {}, ask: async (p) => (p.includes("接着保存") ? "n" : ""), isInteractive: () => true, screen });
+          expect(frames.at(-1)).toContain("保存到哪里？");
+        };
+        await quit();
+        expect((await sync(sys)).text).toContain(KEPT);
+        expect(await appearance(sys, "b")).toEqual(edited);
+        // 重新选择，再接着保存
+        await quit();
+        await init(sys);
+        expect(saved()).toEqual(edited);
+        expect((await sync(sys, [], [""])).text).toContain("用到 a\n");
+        expect(await appearance(sys, "b")).toEqual(edited);
+      });
+
+      test("同步后只改了不是最近打开的那个：再 kp init 存新值，没改过的仓库跟着更新；自己又改过的不换", async () => {
+        const { sys, saved } = await merged();
+        await sync(sys, [], [""]);
+        const edited = { ...MERGED, baseFontSize: 30 };
+        await setAppearance(sys, "b", edited);
+        await init(sys);
+        expect(saved()).toEqual(edited);
+        // a 在 init 之后自己又改过：不换
+        const own = { ...MERGED, baseFontSize: 7 };
+        await setAppearance(sys, "a", own);
+        await sync(sys);
+        expect(await appearance(sys, "a")).toEqual(own);
+        // 没有改过：跟着更新
+        await setAppearance(sys, "a", MERGED);
+        expect((await sync(sys, [], [""])).text).toContain("用到 a\n");
+        expect([await appearance(sys, "a"), await appearance(sys, "b")]).toEqual([edited, edited]);
+      });
+
+      test("按 s 去掉的仓库不合并，之后也不改它", async () => {
+        const { sys, saved } = await merged();
+        // 1 是 a
+        await sync(sys, [], ["s", "1"]);
+        const own = { baseFontSize: 9, translucency: true };
+        await setAppearance(sys, "b", own);
+        await setAppearance(sys, "a", { ...MERGED, baseFontSize: 30 });
+        await init(sys);
+        expect(saved()).toEqual({ ...MERGED, baseFontSize: 30 });
+        expect((await sync(sys)).text).not.toContain("选仓库");
+        expect(await appearance(sys, "b")).toEqual(own);
+      });
+
+      test("改过之后清单又被别的电脑更新：都不改", async () => {
+        const { sys, repo } = await merged();
+        const edited = { ...B, baseFontSize: 30 };
+        await setAppearance(sys, "b", edited);
+        repo.settings = formatStored([obsidian({ baseFontSize: 20 })]);
+        const { text } = await sync(sys, [], [""]);
+        expect(text).toContain("没有还原 Obsidian（仓库 a）的设置：和清单不同。");
+        expect(text).toContain("没有还原 Obsidian（仓库 b）的设置：本机也改过。");
+        expect([await appearance(sys, "a"), await appearance(sys, "b")]).toEqual([A, edited]);
+      });
+    });
+  });
+
+  test("0.2.1 按仓库分开存了几份：用第一份", async () => {
+    const { sys, repo } = await machine();
+    const old = [{ ...obsidian({ baseFontSize: 18 }), vault: "x" }, { ...obsidian({ baseFontSize: 9 }), vault: "y" }];
+    repo.settings = JSON.stringify({ ...JSON.parse(formatStored([])), apps: old });
+    await sys.writeFile(`${ROAMING}\\obsidian\\obsidian.json`, '{"vaults": {"a": {"path": "D:\\\\n"}}}');
+    await sys.writeFile("D:\\n", "");
+    await sync(sys, [], ["", ""]);
+    expect(await sys.readFile("D:\\n\\.obsidian\\appearance.json")).toContain("18");
   });
 
   test("仓库里的设置看不懂：说明原因，软件照常装", async () => {
@@ -142,18 +512,443 @@ describe("kp sync 还原软件设置", () => {
     const { code, text } = await sync(sys);
     expect(code).toBe(0);
     expect(text).toContain("运行 kp update 升级后再试");
-    expect(text).toContain("本机和清单一致");
+    expect(text).toContain("软件和开发环境都已装好");
+  });
+});
+
+describe("在勾选页里选要还原哪些设置", () => {
+  const DOCS = "C:\\Users\\demo\\Documents";
+  const fontFile = (vault: string) => `D:\\${vault}\\.obsidian\\appearance.json`;
+  const setSize = (sys: Machine, vault: string, baseFontSize: number) => sys.writeFile(fontFile(vault), JSON.stringify({ baseFontSize }));
+  const size = async (sys: Machine, vault: string) => ((await sys.exists(fontFile(vault))) ? JSON.parse(await sys.readFile(fontFile(vault))).baseFontSize : undefined);
+  const addVaults = async (sys: Machine, ...names: string[]) => {
+    await sys.writeFile(`${ROAMING}\\obsidian\\obsidian.json`, JSON.stringify({ vaults: Object.fromEntries(names.map((n, i) => [n, { path: `D:\\${n}`, ts: names.length - i }])) }));
+    for (const n of names) if (!(await sys.exists(`D:\\${n}`))) await sys.writeFile(`D:\\${n}`, "");
+  };
+  const DOWN = "\x1b[B";
+  /** keys 是勾选页里的按键；page 是最后的画面，没有出现时为 undefined。during：确认后、写入前发生的事 */
+  async function restore(sys: Machine, keys = "\r", { yes = false, dryRun = false, installing = [] as string[], skipped = [] as string[], notReady = [] as string[], during = async () => {} } = {}) {
+    const lines: string[] = [];
+    const say = (t: string) => void lines.push(t);
+    const { screen, frames } = fakeScreen(keys);
+    const noText = async (): Promise<never> => {
+      throw new Error("有画面时不应该用文字提问");
+    };
+    const io = { out: say, err: say, busy: <T>(t: string, run: () => Promise<T>) => (say(t), run()), confirm: noText, ask: noText, canPrompt: true, screen };
+    const run = await (await prepareSettings(sys, "alice/my-kit", { yes, dryRun }, io))!({ skipped, installing });
+    await during();
+    const cancelled = run === "cancel";
+    const failed = run === "cancel" ? undefined : await run?.(notReady);
+    return { cancelled, failed, text: lines.join("\n"), page: frames.at(-1), first: frames[0] };
+  }
+
+  test("默认全部勾选，回车就还原；没有要替换的文件时不提备份", async () => {
+    const { sys } = await machine(zed({ theme: "A", tab_size: 2 }), obsidian({ baseFontSize: 18 }));
+    await addVaults(sys, "docs", "work");
+    const { page, text } = await restore(sys);
+    expect(page).toBe(
+      ["  还原哪些软件的设置？", "  软件设置", "❯ ● Zed                     2 项", "  ● Obsidian（仓库 docs）   1 项", "  ● Obsidian（仓库 work）   1 项", "", "  已选 3 项", "  ↑↓ 移动   空格 勾选   a 全选   / 搜索   回车 下一步   q 取消"].join("\n"),
+    );
+    expect(text).toContain("✓ 已还原设置：Zed、Obsidian");
+    expect(await sys.readFile(ZED)).toContain('"A"');
+    expect([await size(sys, "docs"), await size(sys, "work")]).toEqual([18, 18]);
+    expect((await restore(sys)).page).toBeUndefined();
+  });
+
+  test("从没同步过：和本机现有的不同时默认不勾，下次还列出；只新增的默认勾选", async () => {
+    const { sys } = await machine(zed({ theme: "A" }, { "keymap.json": [{ bindings: {} }] }), obsidian({ baseFontSize: 18 }));
+    await addVaults(sys, "a", "b");
+    await setSize(sys, "a", 9);
+    await sys.writeFile(fontFile("b"), '{"showRibbon": false}');
+    await sys.writeFile(ZED.replace("settings.json", "keymap.json"), '[{"context": "我的"}]');
+    const { first } = await restore(sys);
+    expect(first).toContain("○ Zed                  1 项，快捷键（整份替换），和本机现有的设置不同\n");
+    expect(first).toContain("○ Obsidian（仓库 a）   1 项，和本机现有的设置不同\n");
+    expect(first).toContain("● Obsidian（仓库 b）   1 项\n");
+    expect([await size(sys, "a"), await size(sys, "b"), await sys.exists(ZED)]).toEqual([9, 18, false]);
+    // b 已经同步：以后在本机改了不会被换掉；a 没动过，还列出来
+    await setSize(sys, "b", 30);
+    const again = await restore(sys);
+    expect(again.text).toContain("本机改过 Obsidian 的设置，没有还原");
+    expect(again.page).toContain("○ Obsidian（仓库 a）");
+    expect(again.page).not.toContain("仓库 b");
+    expect([await size(sys, "a"), await size(sys, "b")]).toEqual([9, 30]);
+    // 勾上就换掉
+    await restore(sys, "a\r");
+    expect([await size(sys, "a"), await sys.exists(ZED)]).toEqual([18, true]);
+  });
+
+  test("清单新加的项，本机早就设成别的：算本机也改过", async () => {
+    const { sys, repo } = await machine(zed({ theme: "A" }));
+    await sys.writeFile(ZED, '{"tab_size": 4}');
+    await restore(sys);
+    repo.settings = formatStored([zed({ theme: "A", tab_size: 2 })]);
+    expect((await restore(sys)).page).toContain("○ Zed   1 项，本机也改过\n");
+    expect(await sys.readFile(ZED)).toContain("4");
+  });
+
+  test("没装成功的软件：不写、不新建仓库、不记，下次再列出；其他照常", async () => {
+    const { sys } = await bare(zed({ theme: "A" }), obsidian({ baseFontSize: 18 }));
+    const both = { installing: ["zed", "obsidian"] };
+    const { text, failed } = await restore(sys, "\r", { ...both, notReady: ["obsidian"] });
+    expect(text).toContain("✓ 已还原设置：Zed\n");
+    expect(text).toContain("Obsidian 没有装好，设置下次再还原");
+    expect(failed).toBe(false);
+    expect([...sys.files.keys()].filter((f) => f.includes("MDFiles"))).toEqual([]);
+    const again = await restore(sys, "\r", both);
+    expect(again.page).not.toContain("Zed");
+    expect(again.page).toContain("● Obsidian   1 项");
+    expect(await sys.exists(`${DOCS}\\MDFiles\\.obsidian\\appearance.json`)).toBe(true);
+  });
+
+  test("没装成功的软件，本来就一样也不记", async () => {
+    const { sys } = await machine(zed({ theme: "A" }));
+    await sys.writeFile(ZED, '{"theme": "A"}');
+    await restore(sys, "", { notReady: ["zed"] });
+    expect(await sys.exists(SYNCED)).toBe(false);
+  });
+
+  test("取消勾选一个软件：只还原其他的，下次还会列出；只有一个仓库时不写仓库名", async () => {
+    const { sys } = await machine(zed({ theme: "A" }), obsidian({ baseFontSize: 18 }));
+    await addVaults(sys, "docs");
+    await sys.writeFile(ZED, '{"tab_size": 2}');
+    const { first, page } = await restore(sys, " \r");
+    expect(first).toContain("● Obsidian   1 项\n");
+    // 要替换的只有 Zed，取消勾选后不用再提
+    expect(first).toContain("本机原来的设置会先备份");
+    expect(page).not.toContain("备份");
+    expect(await sys.readFile(ZED)).toBe('{"tab_size": 2}');
+    expect(await size(sys, "docs")).toBe(18);
+    const again = await restore(sys);
+    expect(again.page).toContain("● Zed   1 项\n");
+    expect(again.page).not.toContain("Obsidian");
+    expect(await sys.readFile(ZED)).toContain('"A"');
+  });
+
+  test("本机也改过的默认不勾，下次还列出；手动勾选后还原", async () => {
+    const { sys, repo } = await machine(zed({ theme: "A" }), obsidian({ baseFontSize: 18 }));
+    await addVaults(sys, "a", "b");
+    await restore(sys);
+    await setSize(sys, "a", 30);
+    await sys.writeFile(ZED, '{"theme": "本机"}');
+    repo.settings = formatStored([zed({ theme: "C" }), obsidian({ baseFontSize: 20 })]);
+    const { page } = await restore(sys);
+    expect(page).toContain("○ Zed                  1 项，本机也改过\n");
+    expect(page).toContain("○ Obsidian（仓库 a）   1 项，本机也改过\n");
+    expect(page).toContain("● Obsidian（仓库 b）   1 项\n");
+    expect([await size(sys, "a"), await size(sys, "b")]).toEqual([30, 20]);
+    expect(await sys.readFile(ZED)).toContain("本机");
+    const again = await restore(sys, "a\r");
+    expect(again.first).toContain("○ Obsidian（仓库 a）   1 项，本机也改过\n");
+    expect(again.first).not.toContain("仓库 b");
+    expect(await size(sys, "a")).toBe(20);
+    expect(await sys.readFile(ZED)).toContain('"C"');
+    expect((await restore(sys)).page).toBeUndefined();
+  });
+
+  test("去掉一个仓库：以后不列出，清单更新后也不改它", async () => {
+    const { sys, repo } = await machine(obsidian({ baseFontSize: 18 }));
+    await addVaults(sys, "a", "b");
+    await restore(sys, " \r");
+    expect([await size(sys, "a"), await size(sys, "b")]).toEqual([undefined, 18]);
+    expect((await restore(sys)).page).toBeUndefined();
+    repo.settings = formatStored([obsidian({ baseFontSize: 20 })]);
+    const { page } = await restore(sys);
+    expect(page).toContain("仓库 b");
+    expect(page).not.toContain("仓库 a");
+    expect([await size(sys, "a"), await size(sys, "b")]).toEqual([undefined, 20]);
+  });
+
+  test("仓库全部取消勾选：其他软件照常还原，仓库下次还会列出", async () => {
+    const { sys } = await machine(obsidian({ baseFontSize: 18 }), zed({ theme: "A" }));
+    await addVaults(sys, "a", "b");
+    await restore(sys, ` ${DOWN} \r`);
+    expect(await sys.readFile(ZED)).toContain('"A"');
+    expect([await size(sys, "a"), await size(sys, "b")]).toEqual([undefined, undefined]);
+    const { page } = await restore(sys);
+    expect(page).toContain("● Obsidian（仓库 a）");
+    expect(page).toContain("● Obsidian（仓库 b）");
+  });
+
+  test("别的仓库已经在用，只列出一个新仓库：取消勾选后以后不再列出，也不改它；按 q 下次还列出", async () => {
+    const { sys, repo } = await machine(obsidian({ baseFontSize: 18 }));
+    await addVaults(sys, "a");
+    await restore(sys);
+    await addVaults(sys, "a", "b");
+    expect((await restore(sys, "q")).page).toContain("● Obsidian（仓库 b）");
+    expect((await restore(sys, " \r")).page).toContain("○ Obsidian（仓库 b）");
+    expect((await restore(sys)).page).toBeUndefined();
+    repo.settings = formatStored([obsidian({ baseFontSize: 20 })]);
+    expect((await restore(sys)).page).not.toContain("仓库 b");
+    expect([await size(sys, "a"), await size(sys, "b")]).toEqual([20, undefined]);
+  });
+
+  test("在用的仓库全部取消勾选：只是这次不还原，下次还会列出", async () => {
+    const { sys, repo } = await machine(obsidian({ baseFontSize: 18 }));
+    await addVaults(sys, "a", "b");
+    await restore(sys);
+    repo.settings = formatStored([obsidian({ baseFontSize: 20 })]);
+    await restore(sys, "a\r");
+    expect([await size(sys, "a"), await size(sys, "b")]).toEqual([18, 18]);
+    const { page } = await restore(sys);
+    expect(page).toContain("● Obsidian（仓库 a）");
+    expect(page).toContain("● Obsidian（仓库 b）");
+  });
+
+  describe("本机还没有仓库", () => {
+    const fresh = async (noDocuments = false) => {
+      const { sys } = await machine(obsidian({ baseFontSize: 18 }), zed({ theme: "A" }));
+      await sys.exec("winget", ["install", "--id", "Obsidian.Obsidian"]);
+      const { exec } = sys;
+      if (noDocuments)
+        sys.exec = async (command, args = [], options) => {
+          const script = args.join(" ");
+          if (script.includes("MyDocuments")) return { exitCode: 0, stdout: "\r\n", stderr: "" };
+          return script.includes("FolderPicker") ? { exitCode: 0, stdout: "D:\\资料\r\n", stderr: "" } : exec(command, args, options);
+        };
+      return sys;
+    };
+    const made = (sys: Machine) => [...sys.files.keys()].filter((f) => f.includes("MDFiles")).map((f) => f.replaceAll("/", "\\"));
+
+    test("取消勾选：不新建，不弹窗，下次还列出；勾选时才新建", async () => {
+      const sys = await fresh();
+      const { first, text } = await restore(sys, " \r");
+      expect(first).toContain("● Obsidian   1 项，在「文档」里新建文件夹 MDFiles\n");
+      expect(text).toContain("✓ 已还原设置：Zed");
+      expect(text).not.toContain("Obsidian");
+      expect(made(sys)).toEqual([]);
+      await restore(sys);
+      expect(made(sys)).toEqual([`${DOCS}\\MDFiles\\.obsidian\\appearance.json`]);
+
+      const lost = await fresh(true);
+      expect((await restore(lost, " \r")).text).not.toContain("找不到「文档」");
+      expect(made(lost)).toEqual([]);
+      expect((await restore(lost)).text).toContain("找不到「文档」");
+      expect(made(lost)).toEqual(["D:\\资料\\MDFiles\\.obsidian\\appearance.json"]);
+    });
+
+    test("安装期间用户自己建了仓库：勾选了就用那个，没勾选就不改", async () => {
+      for (const [keys, expected] of [["\r", 18], [" \r", undefined]] as const) {
+        const sys = await fresh();
+        await restore(sys, keys, { during: () => addVaults(sys, "mine") });
+        expect(await size(sys, "mine")).toBe(expected);
+        expect(made(sys)).toEqual([]);
+        // 没勾选的不能记成已经在用
+        expect((await restore(sys, "q")).page !== undefined).toBe(expected === undefined);
+      }
+    });
+  });
+
+  test("按 q 整个停下，一项都不选只是不还原：都不记，下次照样列出", async () => {
+    const { sys } = await machine(zed({ theme: "A" }), obsidian({ baseFontSize: 18 }));
+    await addVaults(sys, "a", "b");
+    for (const keys of ["q", "a\r"]) {
+      const { cancelled, failed, first } = await restore(sys, keys);
+      expect([cancelled, failed]).toEqual(keys === "q" ? [true, undefined] : [false, false]);
+      expect(first).toContain("已选 3 项");
+      expect(await sys.exists(ZED)).toBe(false);
+      expect([await size(sys, "a"), await size(sys, "b")]).toEqual([undefined, undefined]);
+      expect(await sys.exists(SYNCED)).toBe(false);
+    }
+  });
+
+  test("正在运行的软件：勾选时才提醒关闭", async () => {
+    const { sys } = await machine(obsidian({ baseFontSize: 18 }), zed({ theme: "A" }));
+    await addVaults(sys, "a");
+    running(sys, "obsidian.exe");
+    const { first, page, failed } = await restore(sys, " \r");
+    expect(first).toContain("  请先关闭 Obsidian，否则还原不了\n");
+    expect(page).not.toContain("请先关闭");
+    expect(failed).toBe(false);
+  });
+
+  test("确认之后才出现的改动：不写，下次再列出", async () => {
+    const { sys } = await machine(zed({ theme: "A" }), obsidian({ baseFontSize: 18 }));
+    await addVaults(sys, "a");
+    await sys.writeFile(ZED, '{"theme": "A"}');
+    const { page } = await restore(sys, "\r", { during: () => sys.writeFile(ZED, '{"theme": "刚改的"}') });
+    expect(page).not.toContain("Zed");
+    expect(await sys.readFile(ZED)).toContain("刚改的");
+    expect(await size(sys, "a")).toBe(18);
+    expect((await restore(sys)).page).toContain("Zed");
+  });
+
+  test("仓库同名时写出位置；仓库套着仓库时各算各的", async () => {
+    const { sys } = await machine(obsidian({ baseFontSize: 18 }));
+    await addVaults(sys, "x", "x\\x");
+    const { page } = await restore(sys, " \r");
+    expect(page).toContain("1 项，D:\\x\n");
+    expect(page).toContain("1 项，D:\\x\\x\n");
+    expect([await size(sys, "x"), await size(sys, "x\\x")]).toEqual([undefined, 18]);
+  });
+
+  describe("本机没装的软件", () => {
+    const VAULT = `${DOCS}\\MDFiles\\.obsidian\\appearance.json`;
+    const scans = (sys: Machine) => sys.execCalls.filter((c) => c.command === "winget" && c.args[0] === "export").length;
+
+    test("默认不勾选；装好后再运行会列出并默认勾选", async () => {
+      const { sys } = await bare(zed({ theme: "A" }), obsidian({ baseFontSize: 18 }));
+      const { first, text, failed } = await restore(sys);
+      expect(first).toContain("○ Zed        1 项，没有检测到 Zed，装好后才生效\n");
+      expect(first).toContain("○ Obsidian   1 项，在「文档」里新建文件夹 MDFiles，没有检测到 Obsidian，装好后才生效\n");
+      // 两个软件只扫描一次
+      expect(scans(sys)).toBe(1);
+      expect([failed, await sys.exists(ZED), await sys.exists(VAULT)]).toEqual([false, false, false]);
+      expect(text).not.toContain("还原");
+
+      await install(sys, "ZedIndustries.Zed");
+      await install(sys, "Obsidian.Obsidian");
+      const { first: again } = await restore(sys);
+      expect(again).toContain("● Zed        1 项\n");
+      expect(again).toContain("● Obsidian   1 项，在「文档」里新建文件夹 MDFiles\n");
+      expect([await sys.exists(ZED), await sys.exists(VAULT)]).toEqual([true, true]);
+    });
+
+    test("勾上就先把文件放好，之后当作已经同步", async () => {
+      const { sys } = await bare(zed({ theme: "A" }), obsidian({ baseFontSize: 18 }));
+      const { text } = await restore(sys, "a\r");
+      expect(text).toContain("✓ 已还原设置：Zed、Obsidian");
+      expect(await sys.readFile(ZED)).toContain('"A"');
+      expect(await sys.readFile(VAULT)).toContain("18");
+      expect((await restore(sys)).page).toBeUndefined();
+    });
+
+    test("这次要装的、本机有设置文件的算装了，不用扫描；只有别的设置文件也算", async () => {
+      const { sys } = await bare(zed({ theme: "A" }), obsidian({ baseFontSize: 18 }));
+      const { first } = await restore(sys, "q", { installing: ["zed", "obsidian"] });
+      expect(first).toContain("● Zed        1 项\n");
+      expect(first).toContain("● Obsidian   1 项，在「文档」里新建文件夹 MDFiles\n");
+      await sys.writeFile(ZED.replace("settings.json", "keymap.json"), "[]");
+      await addVaults(sys, "a");
+      const { first: again } = await restore(sys, "q");
+      expect(again).toContain("● Zed        1 项\n");
+      expect(again).toContain("● Obsidian   1 项\n");
+      expect(scans(sys)).toBe(0);
+    });
+
+    test("扫描出错（如没有 winget）：当作没有检测到；有设置文件的算装了", async () => {
+      const { sys } = await bare(zed({ theme: "A" }));
+      const { exec } = sys;
+      sys.exec = (command, args = [], options) => (args[0] === "export" ? Promise.resolve({ exitCode: 1, stdout: "", stderr: "x" }) : exec(command, args, options));
+      expect((await restore(sys)).first).toContain("○ Zed   1 项，没有检测到 Zed，装好后才生效\n");
+      await sys.writeFile(ZED, "{}");
+      expect((await restore(sys)).first).toContain("● Zed   1 项\n");
+    });
+
+    test("--yes、--dry-run、文字提问：不还原也不记，列一行；装了的照常", async () => {
+      const LINE = "没有检测到 Zed、Obsidian，没有还原它们的设置";
+      const { sys } = await bare(zed({ theme: "A" }), obsidian({ baseFontSize: 18 }));
+      for (const args of [["--yes"], ["--dry-run"], []]) {
+        const { code, text } = await sync(sys, args);
+        expect(code).toBe(0);
+        expect(text).toContain(LINE);
+        for (const part of ["还原？", "会还原", "已还原"]) expect(text).not.toContain(part);
+      }
+      expect([await sys.exists(ZED), await sys.exists(VAULT), await sys.exists(SYNCED)]).toEqual([false, false, false]);
+      await install(sys, "ZedIndustries.Zed");
+      const { text } = await sync(sys, [], [""]);
+      expect(text).toContain("没有检测到 Obsidian，没有还原它的设置\n会还原这些软件设置，本机原来的设置先备份：\nZed：1 项\n还原？回车还原，n 不还原：");
+      expect(await sys.readFile(ZED)).toContain('"A"');
+      await install(sys, "Obsidian.Obsidian");
+      expect((await sync(sys, ["--yes"])).text).toContain("✓ 已还原设置：Obsidian");
+    });
+
+    test("--yes 和 --dry-run 时，清单里这次要装的照常还原", async () => {
+      const { sys, repo } = await bare(zed({ theme: "A" }));
+      repo.file = "schema_version: 1\npackages:\n  zed: { winget: ZedIndustries.Zed }\n";
+      const preview = (await sync(sys, ["--dry-run"])).text;
+      expect(preview).toContain("Zed：1 项");
+      expect(preview).not.toContain("没有检测到");
+      await sync(sys, ["--yes"]);
+      expect(await sys.readFile(ZED)).toContain('"A"');
+    });
+
+    test("没装的一直不还原时，其他本来就一样的仍记成已同步：以后本机改了不会被覆盖", async () => {
+      for (const options of [{}, { yes: true }]) {
+        const { sys } = await bare(zed({ theme: "A" }), obsidian({ baseFontSize: 18 }));
+        await sys.writeFile(ZED, '{"theme": "A"}');
+        await restore(sys, "\r", options);
+        await sys.writeFile(ZED, '{"theme": "本机"}');
+        await restore(sys, "\r", options);
+        expect(await sys.readFile(ZED)).toContain("本机");
+      }
+    });
+  });
+
+  describe("要用户自己做的事", () => {
+    const MONO = "• 安装设置用到的字体 JetBrains Mono\n  https://www.jetbrains.com/lp/mono/";
+    const withFont = (font: string) => zed({ buffer_font_family: font });
+    const addFonts = (sys: Machine, ...names: string[]) => {
+      const { exec } = sys;
+      sys.exec = (command, args = [], options) => (args.join(" ").includes("SystemFontFamilies") ? Promise.resolve({ exitCode: 0, stdout: names.join("\r\n"), stderr: "" }) : exec(command, args, options));
+    };
+
+    test("每个字体只说一次，新的字体再说；pendingTodos 一直返回，装好后不返回", async () => {
+      const { sys, repo } = await machine(withFont("JetBrains Mono"));
+      expect(await pendingTodos(sys)).toEqual([]);
+      expect((await restore(sys)).text).toContain(MONO);
+      expect((await restore(sys)).text).not.toContain("安装设置用到的字体");
+      expect(await pendingTodos(sys)).toEqual([MONO]);
+
+      repo.settings = formatStored([zed({ buffer_font_family: "JetBrains Mono", ui_font_family: "Example Sans" })]);
+      expect((await restore(sys)).text).toContain("安装设置用到的字体 Example Sans");
+      expect(await pendingTodos(sys)).toEqual([`${MONO}\n\n• 安装设置用到的字体 Example Sans`]);
+      addFonts(sys, "JetBrains Mono", "Example Sans");
+      expect(await pendingTodos(sys)).toEqual([]);
+    });
+
+    test("没有还原的软件，不提它的字体；还原后才提", async () => {
+      const { sys } = await machine(withFont("JetBrains Mono"));
+      expect((await restore(sys, " \r")).text).not.toContain("字体");
+      expect(await pendingTodos(sys)).toEqual([]);
+      expect((await restore(sys)).text).toContain(MONO);
+    });
+
+    test("没有新的可说：不画分割线", async () => {
+      const { sys } = await machine(withFont("JetBrains Mono"));
+      const drawn = async () => {
+        const { screen } = fakeScreen("\r");
+        let lines = 0;
+        screen.section = () => void lines++;
+        const io = { out: () => {}, err: () => {}, busy: <T>(_: string, run: () => Promise<T>) => run(), confirm: async () => true, ask: async () => undefined, canPrompt: true, screen };
+        const run = await (await prepareSettings(sys, "alice/my-kit", { yes: false, dryRun: false }, io))!({ skipped: [], installing: [] });
+        if (typeof run === "function") await run([]);
+        return lines;
+      };
+      expect(await drawn()).toBeGreaterThan(0);
+      expect(await drawn()).toBe(0);
+    });
+
+    test("查不出本机的字体：pendingTodos 不当成都没装", async () => {
+      const { sys } = await machine(withFont("JetBrains Mono"));
+      await restore(sys);
+      addFonts(sys);
+      expect(await pendingTodos(sys)).toEqual([]);
+    });
+  });
+
+  test("--yes 只跳过本机也改过的，其他照常还原；--dry-run 不出现勾选页", async () => {
+    const { sys, repo } = await machine(zed({ theme: "A" }), obsidian({ baseFontSize: 18 }));
+    await addVaults(sys, "a", "b");
+    await restore(sys, "", { yes: true });
+    await setSize(sys, "a", 30);
+    repo.settings = formatStored([zed({ theme: "C" }), obsidian({ baseFontSize: 20 })]);
+    const preview = await restore(sys, "", { dryRun: true });
+    expect(preview.page).toBeUndefined();
+    expect(preview.text).toContain("Zed：1 项\nObsidian：1 项，用到 b\n不会还原 Obsidian（仓库 a）的设置：本机也改过。运行 kp sync 可以选择");
+    const { page, text } = await restore(sys, "", { yes: true });
+    expect(page).toBeUndefined();
+    expect(text).toContain("Zed：1 项\nObsidian：1 项，用到 b\n没有还原 Obsidian（仓库 a）的设置：本机也改过。运行 kp sync 可以选择");
+    expect(await sys.readFile(ZED)).toContain('"C"');
+    expect([await size(sys, "a"), await size(sys, "b")]).toEqual([30, 20]);
+    expect((await restore(sys)).page).toContain("○ Obsidian（仓库 a）   1 项，本机也改过");
   });
 });
 
 test("kp init 保存后，在同一台电脑改设置再 kp sync：不会被换回去", async () => {
   const { sys } = await machine();
   await sys.writeFile(ZED, '{"theme": "旧"}');
-  const { fakeScreen } = await import("./fake-screen.ts");
-  const { screen } = fakeScreen("");
-  screen.readKeys = (onKey) => fakeScreen("\r").screen.readKeys(onKey);
-  const answers = ["", "y"];
-  await runCli(["init"], sys, { out: () => {}, err: () => {}, screen, isInteractive: () => true, ask: async () => answers.shift() ?? "" });
+  await init(sys);
   await sys.writeFile(ZED, '{"theme": "新"}');
   expect((await sync(sys)).text).toContain("本机改过 Zed");
   expect(await sys.readFile(ZED)).toContain("新");

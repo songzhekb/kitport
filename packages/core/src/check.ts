@@ -113,6 +113,10 @@ export interface CheckReport {
   packages: PackagePlanItem[];
   runtimes: RuntimeCheckItem[];
   tools: ToolCheckItem[];
+  /** 用户没有在本机选的（显示用的名称），不算不一致。见 onlySelected */
+  unselected?: string[];
+  /** 处理时运行的命令；没有时是 kp apply */
+  fixCommand?: string;
 }
 
 /** Java 8 的 `java -version` 显示 1.8.0_432，清单和 mise 都写 8.0.432 */
@@ -497,7 +501,7 @@ export async function checkMachine(
   await markPathScopes(sys, foreignOrigins);
 
   return {
-    ok: packages.every((p) => p.status !== "install") && [...runtimes, ...tools].every((i) => i.ok),
+    ok: isOk({ packages, runtimes, tools }),
     platform: state.platform,
     sources: manifest.sources,
     miseInstalled: state.miseInstalled,
@@ -507,6 +511,28 @@ export async function checkMachine(
     tools,
   };
 }
+
+/**
+ * 本机用 kp sync 选过要装什么：没装的当作没有选，不算不一致。failed 是上次选了但没装成功的，写法如 packages:jq，仍然算。
+ */
+export function onlySelected(report: CheckReport, failed: string[]): CheckReport {
+  const skipped = (key: string) => !failed.includes(key);
+  const packages = report.packages.filter((p) => p.status === "install" && skipped(`packages:${p.id}`));
+  // 用着自己装的其他版本、kitport 没装清单的版本，也是没有选
+  const items = allItems(report).filter((i) => !i.ok && (i.failure === "missing" || (isShadowed(i) && !hasWanted(i))) && skipped(`${i.kind}s:${i.name}`));
+  const kept = (kind: AnyItem["kind"]) => (item: { name: string }) => !items.some((i) => i.kind === kind && i.name === item.name);
+  const next: CheckReport = {
+    ...report,
+    packages: report.packages.filter((p) => !packages.includes(p)),
+    runtimes: report.runtimes.filter(kept("runtime")),
+    tools: report.tools.filter(kept("tool")),
+    unselected: [...packages.map((p) => p.id), ...items.map((i) => i.displayName)],
+    fixCommand: "kp sync",
+  };
+  return { ...next, ok: isOk(next) };
+}
+
+const isOk = ({ packages, runtimes, tools }: Pick<CheckReport, "packages" | "runtimes" | "tools">) => packages.every((p) => p.status !== "install") && [...runtimes, ...tools].every((i) => i.ok);
 
 /** 来自哪里；界面上不出现 mise，统一说 kitport */
 function originText(origin: ExecutableOrigin | undefined): string {
@@ -689,6 +715,8 @@ export interface CheckDetails {
   source: string;
   warnings: string[];
   rows: CheckRow[];
+  /** 本机没有选的，如「本机没有选：jq、zed」 */
+  unselectedText?: string;
   /** 正常的数量，如「其余 2 项正常」 */
   okText?: string;
   /** 没有可检查的内容时的说明 */
@@ -711,8 +739,28 @@ function failureDetail(i: AnyItem): string {
   }
 }
 
+const MAX_UNSELECTED = 8;
+
+/** 一行写完，太多时只写前几个 */
+function unselectedText({ unselected = [] }: CheckReport): string | undefined {
+  if (unselected.length === 0) return undefined;
+  const more = unselected.length > MAX_UNSELECTED;
+  return `本机没有选：${unselected.slice(0, MAX_UNSELECTED).join("、")}${more ? ` 等 ${unselected.length} 项` : ""}`;
+}
+
+/** 软件设置和清单比较的结果；没有设置可比时没有 */
+export type SettingsState = "same" | "differ";
+
+/** 只说检查过的：没有比较设置时不能说都一致 */
+function okText(report: CheckReport, others: boolean, settings: SettingsState | undefined): string | undefined {
+  const count = countOk(report);
+  if (count === 0) return !others && settings === "same" ? "设置和清单一致" : undefined;
+  if (others) return `其余 ${count} 项正常`;
+  return settings === "same" ? "软件、开发环境和设置都和清单一致" : `软件和开发环境都和清单一致（${count} 项）`;
+}
+
 /** 检查结果的各个部分，供终端画面分列显示 */
-export function checkDetails(report: CheckReport): CheckDetails {
+export function checkDetails(report: CheckReport, settings?: SettingsState): CheckDetails {
   const items = allItems(report);
   const missing = report.packages.filter((p) => p.status === "install");
   const failed = items.filter((i) => !i.ok);
@@ -732,14 +780,18 @@ export function checkDetails(report: CheckReport): CheckDetails {
   const fixes = fixSteps(report);
   // 全是没装的才说「安装」，其他情况还包括设默认版本等
   const onlyMissing = failed.every((i) => i.failure === "missing" || i.failure === undefined);
-  const okCount = countOk(report);
+  const command = commandOf(report);
+  const unselected = unselectedText(report);
+  const others = rows.length > 0 || unselected !== undefined;
+  const ok = okText(report, others, settings);
   return {
     source: report.sources.map(shortSource).join(" → "),
     warnings: report.warnings.length > 0 ? [...report.warnings, "以下结果可能不准确。"] : [],
     rows,
-    okText: okCount === 0 ? undefined : rows.length > 0 ? `其余 ${okCount} 项正常` : `和清单一致（${okCount} 项）`,
-    emptyText: okCount + rows.length === 0 ? emptyText(report) : undefined,
-    fixes: fixes.length === 1 && fixes[0] === "运行 kp apply" ? [`运行 kp apply ${onlyMissing ? "安装" : "处理"}`] : fixes,
+    unselectedText: unselected,
+    okText: ok,
+    emptyText: !ok && !others ? emptyText(report, settings) : undefined,
+    fixes: fixes.length === 1 && fixes[0] === `运行 ${command}` ? [`运行 ${command} ${onlyMissing ? "安装" : "处理"}`] : fixes,
   };
 }
 
@@ -750,12 +802,16 @@ function countOk(report: CheckReport): number {
   );
 }
 
-function emptyText(report: CheckReport): string {
+const commandOf = (report: CheckReport) => report.fixCommand ?? "kp apply";
+
+function emptyText(report: CheckReport, settings: SettingsState | undefined): string {
+  if (report.packages.length === 0 && settings !== undefined) return "清单里只有软件设置。";
   return report.packages.length > 0 ? `清单里的内容都不适用于 ${platformLabel(report.platform)}。` : "清单是空的，没有需要检查的内容。";
 }
 
 /** 怎么修，按顺序：先安装，再处理 PATH */
 function fixSteps(report: CheckReport): string[] {
+  const command = commandOf(report);
   const failed = allItems(report).filter((i) => !i.ok);
   // 原因都是 PATH 还没更新，合成一条
   const unseen = failed.filter((i) => i.failure === "not-found" && (!i.storeAlias || i.storeAlias === "terminal"));
@@ -763,7 +819,7 @@ function fixSteps(report: CheckReport): string[] {
   const others = [
     ...pathSteps(failed),
     ...aliasSteps(failed.filter((i) => i.storeAlias === "manual")),
-    ...(unseen.length > 0 ? [`打开新终端再试 ${unseen.map((i) => i.displayName).join("、")}；还不行就运行 kp apply`] : []),
+    ...(unseen.length > 0 ? [`打开新终端再试 ${unseen.map((i) => i.displayName).join("、")}；还不行就运行 ${command}`] : []),
     ...failed
       .filter((i) => i.failure === "timeout")
       .map((i) => {
@@ -771,18 +827,17 @@ function fixSteps(report: CheckReport): string[] {
         return `在终端里运行 ${spec.command} ${spec.args.join(" ")}，看看卡在哪里`;
       }),
   ];
-  return [...(byApply.length > 0 ? [`运行 kp apply${others.length > 0 ? `，处理 ${byApply.join("、")}` : ""}`] : []), ...others];
+  return [...(byApply.length > 0 ? [`运行 ${command}${others.length > 0 ? `，处理 ${byApply.join("、")}` : ""}`] : []), ...others];
 }
 
 /**
  * 检查结果：✗ 不一致的和怎么修 → ⚠ 只需知道的 → ✓ 其余数量。
  * 原因写在每一项后面，修法里不重复；正常的只写数量。
  */
-export function formatCheckReport(report: CheckReport): string {
+export function formatCheckReport(report: CheckReport, settings?: SettingsState): string {
   const items = allItems(report);
   const missingPkgs = report.packages.filter((p) => p.status === "install");
   const failed = items.filter((i) => !i.ok);
-  const okCount = countOk(report);
 
   const blocks: string[] = [`清单：${report.sources.map(shortSource).join(" → ")}`];
   if (report.warnings.length > 0) blocks.push([...report.warnings.map((w) => `⚠ ${w}`), "以下结果可能不准确。"].join("\n"));
@@ -792,7 +847,7 @@ export function formatCheckReport(report: CheckReport): string {
     ...failed.map((i): [string, string] => [i.displayName, failureText(i)]),
   ];
   if (rows.length > 0) {
-    blocks.push([`✗ ${rows.length} 项和清单不一致`, ...rows.map(([name, text]) => `· ${name}：${text}`)].join("\n"));
+    blocks.push([`✗ ${rows.length} 项和清单不一致`, ...rows.map(([name, text]) => `• ${name}：${text}`)].join("\n"));
 
     const steps = fixSteps(report);
     blocks.push(steps.length === 1 ? `怎么修：${steps[0]}` : ["怎么修：", ...steps.map((t, n) => `${n + 1}. ${t}`)].join("\n"));
@@ -804,9 +859,12 @@ export function formatCheckReport(report: CheckReport): string {
   ];
   if (notices.length > 0) blocks.push(notices.join("\n"));
 
-  if (okCount > 0) blocks.push(rows.length + notices.length > 0 ? `✓ 其余 ${okCount} 项正常` : `✓ 和清单一致（${okCount} 项）`);
-  else if (rows.length + notices.length === 0) {
-    blocks.push(emptyText(report));
-  }
+  const unselected = unselectedText(report);
+  if (unselected !== undefined) blocks.push(unselected);
+
+  const others = rows.length + notices.length > 0 || unselected !== undefined;
+  const ok = okText(report, others, settings);
+  if (ok !== undefined) blocks.push(`✓ ${ok}`);
+  else if (!others) blocks.push(emptyText(report, settings));
   return blocks.join("\n");
 }

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createFakeSys } from "../src/fake-sys.ts";
 import type { StoredAppSettings } from "../src/settings-file.ts";
-import { applyRestore, planRestore } from "../src/settings-restore.ts";
+import { applyRestore, hasLocalSettings, planRestore } from "../src/settings-restore.ts";
 
 const APPDATA = "C:\\Users\\test\\AppData\\Roaming";
 const ZED = `${APPDATA}\\Zed\\settings.json`;
@@ -12,7 +12,7 @@ const BACKUP = `${ZED}.kitport-backup-20261221-093005`;
 
 const machine = (files: Record<string, string> = {}, extra: { platform?: "windows" | "macos"; links?: string[] } = {}) => createFakeSys({ env: { APPDATA }, files, ...extra });
 const zed = (files: Record<string, unknown>, extra: Partial<StoredAppSettings> = {}): StoredAppSettings => ({ app: "zed", platform: "windows", files, ...extra });
-const note = (vault: string, files: Record<string, unknown> = { "app.json": { vimMode: true } }): StoredAppSettings => ({ app: "obsidian", vault, platform: "windows", files });
+const note = (files: Record<string, unknown> = { "app.json": { vimMode: true } }): StoredAppSettings => ({ app: "obsidian", platform: "windows", files });
 const vaults = (...paths: string[]) => JSON.stringify({ vaults: Object.fromEntries(paths.map((path, i) => [i, { path }])) });
 const reasons = (plan: { skipped: { reason: string }[] }) => plan.skipped.map((s) => s.reason);
 
@@ -24,10 +24,20 @@ describe("planRestore", () => {
     const plan = await planRestore(sys, [zed({ "settings.json": { theme: "新", vim_mode: true, terminal: { dock: "right" } } })]);
     expect(plan.skipped).toEqual([]);
     expect(plan.changes).toEqual([{
-      app: "zed", file: "settings.json", path: ZED, settings: ["theme", "terminal > dock"], before: text,
+      app: "zed", file: "settings.json", path: ZED, settings: ["theme", "terminal > dock"], replaced: ["theme"], before: text,
       after: text.replace("旧", "新").replace('"zsh" }', '"zsh", "dock": "right" }'),
     }]);
     expect(sys.files).toEqual(before);
+  });
+
+  test("replaced：本机已有不同的值才算；整份的文件有内容才算；外层不是对象时会整个换掉", async () => {
+    const replaced = async (local: string, keymap: string) => {
+      const sys = machine({ [ZED]: local, [KEYMAP]: keymap });
+      return (await planRestore(sys, [zed({ "settings.json": { theme: "新", terminal: { dock: "right" } }, "keymap.json": [{ bindings: {} }] })])).changes.map((c) => c.replaced);
+    };
+    expect(await replaced('{"terminal": {"dock": "left"}}', "// 空的\n[]")).toEqual([["terminal > dock"], undefined]);
+    expect(await replaced('{"terminal": 1, "theme": null}', '[{"context": "x"}]')).toEqual([["theme", "terminal > dock"], ["快捷键"]]);
+    expect(await replaced('{"vim_mode": true, "terminal": {"shell": "zsh"}}', "[]")).toEqual([undefined, undefined]);
   });
 
   test("内容相同的不列", async () => {
@@ -57,24 +67,20 @@ describe("planRestore", () => {
     expect(plan.skipped.filter((s) => s.reason.includes("不认识")).map((s) => s.app)).toEqual(["../evil", "__proto__", "constructor[2J", "constructor"]);
   });
 
-  test("笔记库名称只用来对应本机已有的，不拼路径", async () => {
-    const sys = machine({ [VAULTS]: vaults("D:\\工作", "D:\\删掉的"), "D:\\工作\\a.md": "", "D:\\evil\\a.md": "" });
-    const plan = await planRestore(sys, [note("工作"), note("删掉的"), note("..\\evil"), note(""), note("别的")]);
-    expect(plan.changes).toEqual([expect.objectContaining({ vault: "工作", path: "D:\\工作\\.obsidian\\app.json", settings: ["vimMode"] })]);
-    expect(reasons(plan)).toEqual(Array(4).fill("本机没有这个笔记库"));
+  test("Obsidian：同一份设置用到本机的几个仓库，不看名称；删掉的不管，写了两遍的只算一个", async () => {
+    const sys = machine({ [VAULTS]: vaults("D:\\工作", "D:\\删掉的", "D:\\b", "D:/b/"), "D:\\工作\\a.md": "", "D:\\b\\x.md": "" });
+    const { changes, skipped } = await planRestore(sys, [note()]);
+    expect(changes.map((c) => [c.vault, c.path])).toEqual([["工作", "D:\\工作\\.obsidian\\app.json"], ["b", "D:\\b\\.obsidian\\app.json"]]);
+    expect(skipped).toEqual([]);
+    // 只用到选中的
+    expect((await planRestore(sys, [note()], undefined, { use: (path) => path === "D:\\b" })).changes.map((c) => c.vault)).toEqual(["b"]);
+    expect(await planRestore(sys, [note()], undefined, { use: () => false })).toEqual({ changes: [], skipped: [] });
   });
 
-  test("同名的笔记库有几个、或保存了几份时不猜", async () => {
-    const sys = machine({ [VAULTS]: vaults("D:\\a\\笔记", "E:\\笔记", "D:\\b", "D:/b/"), "D:\\a\\笔记\\x.md": "", "E:\\笔记\\x.md": "", "D:\\b\\x.md": "" });
-    expect(await planRestore(sys, [note("笔记")])).toMatchObject({ changes: [], skipped: [{ vault: "笔记", reason: "本机有几个同名的笔记库，不知道该用哪个" }] });
-    expect(await planRestore(sys, [note("b"), note("b")])).toMatchObject({ changes: [], skipped: [{ vault: "b", reason: "保存了几份同名的设置，不知道该用哪份" }] });
-    // 同一个位置写了两遍不算两个
-    expect((await planRestore(sys, [note("b")])).changes).toHaveLength(1);
-  });
-
-  test("笔记库列表写坏了、或没有写笔记库名称时跳过", async () => {
-    expect(reasons(await planRestore(machine({ [VAULTS]: "{" }), [note("a")]))).toEqual(["找不到本机笔记库的位置"]);
-    expect(reasons(await planRestore(machine(), [{ app: "obsidian", platform: "windows", files: {} }, zed({}, { vault: "a" })]))).toEqual(["保存的内容有误", "保存的内容有误"]);
+  test("还没有仓库、仓库列表写坏了、保存了几份时跳过", async () => {
+    expect(reasons(await planRestore(machine(), [note()]))).toEqual(["本机还没有仓库。先在 Obsidian 里打开一个文件夹，再运行 kp sync"]);
+    expect(reasons(await planRestore(machine({ [VAULTS]: "{" }), [note()]))).toEqual(["找不到本机 Obsidian 仓库的位置"]);
+    expect(await planRestore(machine(), [note(), note()])).toMatchObject({ changes: [], skipped: [{ reason: "保存了几份同名的设置，不知道该用哪份" }] });
   });
 
   test("别的系统的快捷键不还原，其他设置照常；这个系统没有规则时跳过", async () => {
@@ -134,6 +140,53 @@ describe("applyRestore", () => {
     expect(result!.backup).toBe(`${BACKUP}-3`);
     expect(await sys.readFile(BACKUP)).toBe("更早的");
     expect(await sys.readFile(`${BACKUP}-3`)).toBe(old);
+  });
+
+  describe("只留最近 3 份和最早的一份备份", () => {
+    const at = (suffix: string) => `${ZED}.kitport-backup-${suffix}`;
+    const names = (sys: ReturnType<typeof machine>) => [...sys.files.keys()].map((k) => k.split("/").at(-1)!).sort();
+
+    test("删掉更早的，同一秒的按编号；名称相似的、文件夹、链接、别的文件的备份都不碰", async () => {
+      const others = [`${at("20200101-000000")}.txt`, at("20200101"), at("20200101-000000-x"), `${ZED}.bak`, `${KEYMAP}.kitport-backup-20200101-000000`, `${APPDATA}\\Zed\\my-settings.json.kitport-backup-20200101-000000`, at("20200102-000000")];
+      const keep = [at("20261220-000000-10"), at("20261220-000000-9")];
+      const drop = [at("20261220-000000-2"), at("20261220-000000")];
+      const oldest = at("20250101-000000");
+      const folder = `${at("20200103-000000")}\\a.txt`;
+      const sys = machine(Object.fromEntries([[ZED, old], ...[...others, ...keep, ...drop, oldest, folder].map((f) => [f, "x"])]), { links: [at("20200102-000000")] });
+      const [result] = await applyRestore(sys, await planRestore(sys, [zed({ "settings.json": { theme: "新" } })]), { now });
+      expect(result).toMatchObject({ ok: true, backup: BACKUP });
+      expect(names(sys)).toEqual([ZED, BACKUP, folder, oldest, ...others, ...keep].map((f) => f.split("\\").at(-1)!).sort());
+    });
+
+    test("电脑时间往回调过：这次的备份仍然留下", async () => {
+      const later = ["20270101-000000", "20270102-000000", "20270103-000000", "20270104-000000"].map(at);
+      const sys = machine(Object.fromEntries([[ZED, old], ...later.map((f) => [f, "x"])]));
+      await applyRestore(sys, await planRestore(sys, stored), { now });
+      expect(await Promise.all([BACKUP, ...later].map((f) => sys.exists(f)))).toEqual([true, true, false, true, true]);
+    });
+
+    test("删不掉、读不了文件夹：仍然算成功", async () => {
+      const early = ["20250101-000000", "20250102-000000", "20250103-000000"].map(at);
+      for (const broken of ["removeFile", "readDir"] as const) {
+        const sys = machine(Object.fromEntries([[ZED, old], ...early.map((f) => [f, "x"])]));
+        sys[broken] = async () => {
+          throw new Error("EPERM");
+        };
+        expect((await applyRestore(sys, await planRestore(sys, stored), { now })).map((r) => r.ok)).toEqual([true, true]);
+        expect(await sys.exists(early[0]!)).toBe(true);
+      }
+    });
+
+    test("没有写成功时不删", async () => {
+      const early = ["20250101-000000", "20250102-000000", "20250103-000000"].map(at);
+      const sys = machine(Object.fromEntries([[ZED, old], ...early.map((f) => [f, "x"])]));
+      const plan = await planRestore(sys, stored);
+      sys.renameFile = async () => {
+        throw new Error("EBUSY");
+      };
+      await applyRestore(sys, plan, { now });
+      for (const f of early) expect(await sys.exists(f)).toBe(true);
+    });
   });
 
   test("计划之后文件被改过、被删掉、新出现时都不写，其他文件照常", async () => {
@@ -210,4 +263,15 @@ describe("applyRestore", () => {
     expect(result).toMatchObject({ ok: false, reason: "写入后内容不对，也没能恢复，请用备份手动恢复", backup: BACKUP });
     expect(await sys.readFile(BACKUP)).toBe(old);
   });
+});
+
+test("hasLocalSettings：有任意一个设置文件、或有仓库才算", async () => {
+  const has = (files: Record<string, string>, app: string) => hasLocalSettings(machine(files), app);
+  expect(await has({}, "zed")).toBe(false);
+  expect(await has({ [`${APPDATA}\\Zed\\other.json`]: "{}" }, "zed")).toBe(false);
+  expect(await has({ [KEYMAP]: "[]" }, "zed")).toBe(true);
+  expect(await has({}, "obsidian")).toBe(false);
+  expect(await has({ [VAULTS]: vaults("D:\\已删除") }, "obsidian")).toBe(false);
+  expect(await has({ [VAULTS]: vaults("D:\\n"), "D:\\n\\a.md": "" }, "obsidian")).toBe(true);
+  expect(await has({}, "unknown")).toBe(false);
 });

@@ -7,6 +7,7 @@
 // - Windows 上装前面几项时就开始下载后面的软件（prefetch.ts）
 // 暂未做：Windows 只授权一次。
 import type { ApplyPlan } from "./apply.ts";
+import { appName, findApp } from "./apps.ts";
 import { backupStamp, failureReason, joinFor, platformLabel, shortSource, wingetFailure, wingetInstall, wingetInstallOk } from "./common.ts";
 import { proxyEnvFor } from "./network.ts";
 import { startPrefetch } from "./prefetch.ts";
@@ -330,23 +331,37 @@ export interface SummaryOptions {
   retryCommand?: string;
 }
 
+/** 只装了 Obsidian 这样的图形软件时，不用提终端；不认识的软件可能有命令，照样提 */
+const needsNewTerminal = (results: InstallStepResult[]) =>
+  results.length === 0 ||
+  results.some(({ step, status }) => {
+    if (status !== "done") return false;
+    const [kind, id] = step.detail.split(": ");
+    const category = step.kind === "package" ? findApp(kind as "winget" | "brew" | "cask", id ?? "")?.category : undefined;
+    return category === undefined || category === "dev";
+  });
+
+const nameOf = ({ step }: InstallStepResult) => (step.kind === "package" ? appName(step.name) : step.name);
+
 /** 安装完成页：结论 → 要用户留意的 → 下一步。装了什么在前面的清单和进度里已经有，不重复 */
 export function formatInstallSummary(result: Pick<InstallResult, "results">, options: SummaryOptions = {}): string {
   const usable = result.results.length === 0 && options.usable?.length ? `可以使用：${options.usable.join("、")}` : undefined;
   const failed = result.results.filter((r) => r.status === "failed");
   const blocks: string[] = [];
   if (failed.length === 0) {
-    blocks.push(`✓ 完成${usable ? `，${usable}` : ""}`);
+    blocks.push(result.results.length > 0 ? "✓ 安装完成" : `✓ 完成${usable ? `，${usable}` : ""}`);
   } else {
     blocks.push(
       [
         `✗ ${failed.length} 项没装好${failed.length < result.results.length ? `，其余 ${result.results.length - failed.length} 项成功` : ""}`,
-        ...failed.map((f) => `· ${f.step.name}：${f.error ?? "失败"}`),
+        "",
+        ...failed.map((f) => `• ${nameOf(f)}：${f.error ?? "失败"}`),
+        "",
         `处理好后重新运行 ${options.retryCommand ?? "kp apply"}，已经装好的会自动跳过。`,
       ].join("\n"),
     );
   }
-  const elsewhere = result.results.filter((r) => r.status === "done" && r.defaultLocation).map((r) => r.step.name);
+  const elsewhere = result.results.filter((r) => r.status === "done" && r.defaultLocation).map(nameOf);
   if (elsewhere.length > 0) blocks.push(`这些软件没能换盘，装在默认位置：${elsewhere.join("、")}`);
   if (options.notice) blocks.push(options.notice);
 
@@ -354,15 +369,14 @@ export function formatInstallSummary(result: Pick<InstallResult, "results">, opt
   if (failed.length < result.results.length || result.results.length === 0) {
     const { working } = options;
     // 有的没有生效时只写真正能用的，不笼统地说「就能用」
-    const open = working === undefined ? "打开新终端就能用" : working.length > 0 ? `打开新终端，就能用 ${working.join("、")}` : undefined;
-    if (open) {
-      const text = `${open}${options.confirmed ? "。" : "，再运行 kp check 确认。"}`;
-      // 没有别的要说时，和「完成」写成一行
-      if (blocks.length === 1 && blocks[0] === "✓ 完成") blocks[0] = `✓ 完成，${text}`;
-      else next.push(text);
+    const commands = working === undefined ? (result.results.length > 0 ? "新装的命令" : "这些命令") : working.join("、");
+    if (commands !== "" && needsNewTerminal(result.results)) {
+      const unsure = !options.confirmed && result.results.some((r) => r.step.kind !== "package");
+      next.push(`请重新打开终端，再使用${working === undefined ? "" : " "}${commands}。${unsure ? "运行 kp check 可以确认是否正常。" : ""}`);
     }
   }
-  if (options.backupDir) next.push(`改动前的设置备份在 ${options.backupDir}`);
+  if (next.length > 0) blocks.push(next.splice(0).join("\n"));
+  if (options.backupDir) next.push(`改动前的 PATH 备份在 ${options.backupDir}`);
   if (next.length > 0) blocks.push(next.join("\n"));
-  return blocks.join("\n");
+  return blocks.join("\n\n");
 }

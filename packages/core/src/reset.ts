@@ -266,6 +266,6 @@ export function formatResetResult(results: ResetResult[], retry: string, listed 
   for (const r of failed) lines.push(`✗ ${r.item.label} 没有成功：${r.error}`);
   lines.push(failed.length > 0 ? "处理好后重新运行 kp reset，会继续处理剩下的。" : `打开新终端，运行 ${retry} 就可以重新测试。`);
   const backup = results.find((r) => r.backupPath)?.backupPath;
-  if (backup) lines.push(`改动前的设置备份在 ${backup.replace(/[\\/][^\\/]+$/, "")}`);
+  if (backup) lines.push(`改动前的 PATH 备份在 ${backup.replace(/[\\/][^\\/]+$/, "")}`);
   return lines.join("\n");
 }

@@ -23,7 +23,7 @@ describe("软件装到哪个盘", () => {
     expect(text).toContain("软件装到 D:\\Apps\n开发环境装到 D:\\Dev\n");
     expect(code).toBe(0);
     expect(locations(sys).sort()).toEqual(["D:\\Apps\\jq", "D:\\Apps\\zed"]);
-    expect(text).toContain("这些软件没能换盘，装在默认位置：zed");
+    expect(text).toContain("这些软件没能换盘，装在默认位置：Zed");
     expect((await sys.readUserEnv("MISE_DATA_DIR")).value).toBe(DATA);
     expect((await sys.readUserEnv("Path")).value).toContain(`${DATA}\\shims`);
     expect(await savedDir(sys)).toBe("D:");
@@ -35,7 +35,7 @@ describe("软件装到哪个盘", () => {
 
   test("选 C 盘：文件夹和 D 盘一样，也不再问", async () => {
     const sys = simulatedMachine("two-drives", 0);
-    const { text } = await run(sys, ["apply"], ["C:\\", ""]);
+    const { text } = await run(sys, ["apply"], ["", "C:\\"]);
     expect(text).toContain("\n软件装到 C:\\Apps\n开发环境装到 C:\\Dev\n");
     expect(locations(sys).sort()).toEqual(["C:\\Apps\\jq", "C:\\Apps\\zed"]);
     expect((await sys.readUserEnv("MISE_DATA_DIR")).value).toBe("C:\\Dev\\mise");
@@ -82,6 +82,14 @@ describe("软件装到哪个盘", () => {
     expect(locations(sys).sort()).toEqual(["D:\\Tools\\Apps\\jq", "D:\\Tools\\Apps\\zed"]);
   });
 
+  test("先勾选再选位置：不安装时不弹窗口；只装的内容决定说明里写什么", async () => {
+    const sys = simulatedMachine("two-drives", 0);
+    expect((await run(sys, ["apply"], ["n"])).text).not.toContain("选择安装位置");
+    expect(reads(sys)).toBe(0);
+    // 跳过全部开发工具
+    expect((await run(sys, ["apply"], ["1-3", ""])).text).toContain("例如选 D:\\，软件装到 D:\\Apps。\n");
+  });
+
   test("在窗口里点取消：不安装，下次再选", async () => {
     const sys = simulatedMachine("pick-cancel", 0);
     const { code, text } = await run(sys, ["apply"]);
@@ -93,7 +101,7 @@ describe("软件装到哪个盘", () => {
 
   test("窗口弹不出来时改成输入：写错时说明并重新问，软件和开发环境都装到里面", async () => {
     const sys = simulatedMachine("two-drives", 0);
-    const { code, text } = await run(sys, ["apply"], ["Tools", "D:\\My Tools", "d:/Tools/", ""]);
+    const { code, text } = await run(sys, ["apply"], ["", "Tools", "D:\\My Tools", "d:/Tools/"]);
     expect(code).toBe(0);
     expect(text).toContain("✗ 请写完整的位置，如 D:\\Tools。");
     expect(text).toContain("✗ 文件夹名里不能有空格和特殊符号。");
@@ -106,11 +114,11 @@ describe("软件装到哪个盘", () => {
 
   test("三次都写错：取消，不安装，下次再问", async () => {
     const sys = simulatedMachine("two-drives", 0);
-    const { code, text } = await run(sys, ["apply"], ["x", "x", "x"]);
+    const { code, text } = await run(sys, ["apply"], ["", "x", "x", "x"]);
     expect(code).toBe(1);
     expect(text).toContain("已取消，本机没有改动。");
     expect(sys.execCalls.some((c) => c.args[0] === "install")).toBe(false);
-    expect((await run(sys, ["apply"], ["C:", "n"])).text).toContain("选择安装位置");
+    expect((await run(sys, ["apply"], ["", "C:"])).text).toContain("选择安装位置");
   });
 
   test("只有 C 盘也能用 --dir 换文件夹；都装好以后再写，只记住位置", async () => {

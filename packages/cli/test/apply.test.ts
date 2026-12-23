@@ -123,10 +123,10 @@ describe("CLI kp apply", () => {
     const miseCalls = sys.execCalls.filter((c) => c.command === "mise" && ["install", "use"].includes(c.args[0]!)).map((c) => c.args.join(" "));
     expect(miseCalls).toEqual(["install node@22.11.0", "use --global node@22.11.0"]);
     const text = out.join("\n");
-    expect(text).toContain("改动前的设置备份在");
-    expect(text).toContain("✓ 完成");
-    expect(text).toContain("打开新终端就能用");
-    expect(text).toContain("再运行 kp check 确认");
+    expect(text).toContain("改动前的 PATH 备份在");
+    expect(text).toContain("✓ 安装完成");
+    expect(text).toContain("请重新打开终端");
+    expect(text).toContain("运行 kp check 可以确认是否正常");
   });
 
   test("新电脑运行 kp apply github:... 且未装 gh 时：装好后刷新 PATH 仍找不到 gh，提示打开新终端并登录", async () => {
@@ -159,10 +159,10 @@ describe("CLI kp apply", () => {
     expect(prompts).toHaveLength(1);
     expect(sys.execCalls.some((c) => c.args.includes("jdx.mise"))).toBe(false);
     const text = out.join("\n");
-    expect(text).toContain("私有仓库要先登录 GitHub，需要安装：gh（");
+    expect(text).toContain("私有仓库要先登录 GitHub，要先安装 gh（");
     expect(text).toContain("然后运行：\ngh auth login\nkp apply github:acme/team-env");
     // 不重复显示通用的「打开新终端」提示，也不误报「未安装 gh」
-    expect(text).not.toContain("打开新终端就能用");
+    expect(text).not.toContain("请重新打开终端");
     expect(err.join("\n")).not.toContain("未安装 GitHub CLI");
     // GitHub 连通性只检查了一次（3 个地址）
     expect(sys.httpCalls.filter((c) => !c.url.includes("/repos/"))).toHaveLength(3);
@@ -251,7 +251,7 @@ describe("CLI kp apply", () => {
     expect(await sys.readFile(backups[0]!)).toBe('[tools]\nnode = "20"\n');
     const text = out.join("\n");
     expect(text).toContain("不适用于 Windows，跳过：mac-only");
-    expect(text).toContain("改动前的设置备份在");
+    expect(text).toContain("改动前的 PATH 备份在");
     expect(err.join("\n")).toContain("[1/3] 正在安装 java zulu-21, zulu-17…");
   });
 
@@ -283,7 +283,7 @@ describe("CLI kp apply", () => {
     expect(sys.execCalls.some((c) => c.args[0] === "install" && c.args.includes("Git.Git"))).toBe(true);
     const text = out.join("\n");
     expect(text).toContain("✗ 1 项没装好，其余 1 项成功");
-    expect(text).toContain("· zed：安装程序哈希不匹配（退出码 1）");
+    expect(text).toContain("• Zed：安装程序哈希不匹配（退出码 1）");
     expect(text).toContain("处理好后重新运行 kp apply，已经装好的会自动跳过");
   });
 
@@ -309,7 +309,7 @@ describe("CLI kp apply", () => {
     expect(sys.httpCalls).toEqual([]);
     expect(prompts).toEqual(["继续？[Y/n] "]);
     const text = out.join("\n");
-    expect(text).toContain("打开新终端就能用");
+    expect(text).toContain("请重新打开终端");
     expect(text).not.toContain("不需要安装任何东西");
   });
 
@@ -371,7 +371,7 @@ describe("CLI kp apply", () => {
     expect(code).toBe(1);
     expect(sys.execCalls.some((c) => c.args.includes("ZedIndustries.Zed"))).toBe(true);
     const text = out.join("\n");
-    expect(text).toContain("· node：mise 没装成功（见上方），这一项没有安装");
+    expect(text).toContain("• node：mise 没装成功（见上方），这一项没有安装");
     expect(text).not.toContain("如果刚装好");
   });
 
@@ -394,7 +394,7 @@ describe("CLI kp apply", () => {
     expect(code).toBe(0);
     expect(err.join("\n")).not.toContain("未检测到 winget");
     expect(sys.execCalls.some((c) => c.args.includes("GitHub.cli"))).toBe(false);
-    expect(out.join("\n")).toContain("✓ 完成");
+    expect(out.join("\n")).toContain("✓ 安装完成");
   });
 
   test("本地清单 --dry-run 输出安装计划并返回 0", async () => {
@@ -610,10 +610,10 @@ describe("CLI kp apply：计划与提示", () => {
     const { out, io } = captureIO();
     expect(await runCli(["apply", "./team.kit.yaml"], nvmSys(false), io)).toBe(0);
     const text = out.join("\n");
-    expect(text).toContain("✓ 完成");
+    expect(text).toContain("✓ 安装完成");
     expect(text).toContain("⚠ node 正在用 nvm 的 24.22.1，清单的 22.11.0 没有生效");
     expect(text).not.toContain("卸载");
-    expect(text).not.toContain("打开新终端");
+    expect(text).not.toContain("重新打开终端");
   });
 
   test("再次运行时不说「已经和清单一致」，与 kp check 的结论相同", async () => {

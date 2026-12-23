@@ -1,5 +1,6 @@
 // 清单读取器：支持本地文件路径和 github:<owner>/<repo>[/<路径>]（通过 gh CLI 读取）。
 // 所有系统访问都通过 Sys 接口完成，方便单元测试。
+import { parseBundle } from "./kit-file.ts";
 import { dirname, posix, resolve } from "node:path";
 import type { ManifestReader } from "./manifest.ts";
 import { maskProxyCredentials, proxyEnvFor } from "./network.ts";
@@ -132,11 +133,16 @@ export function createManifestReader(sys: Sys, options: CreateManifestReaderOpti
           : `文件不存在：${resolvedPath}`,
       );
     }
+    let text: string;
     try {
-      return { text: await sys.readFile(resolvedPath), source: resolvedPath };
+      text = await sys.readFile(resolvedPath);
     } catch (e) {
       if ((e as NodeJS.ErrnoException)?.code === "EISDIR") throw new Error("这是一个文件夹，请写清单文件的路径，如 team.kit.yaml");
       throw e;
     }
+    // kp init 存成的文件里，软件清单和软件设置放在一起
+    const bundle = parseBundle(text);
+    if (bundle === "newer") throw new Error("这个文件是新版 kp 保存的，运行 kp update 升级后再试");
+    return { text: bundle?.kit ?? text, source: resolvedPath };
   };
 }

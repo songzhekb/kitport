@@ -232,6 +232,7 @@ export function simulatedMachine(name: string, delay = 120, repos: FakeRepos = n
         return folder === undefined ? { exitCode: 1, stdout: "", stderr: "" } : ok(`${folder}\r\n`);
       }
       if (command === "powershell" && args.join(" ").includes("Win32_LogicalDisk")) return ok(["C: 120", ...(s.drives ?? [])].join("\r\n"));
+      if (command === "powershell" && args.join(" ").includes("MyDocuments")) return ok(`${HOME}\\Documents\r\n`);
       if (command === "powershell") return ok(args.join(" ").includes("SystemFontFamilies") ? "Consolas\r\nSegoe UI\r\n" : STORE_PACKAGES);
       if (command === "where") {
         const found = await resolveCommand(args[0]!);

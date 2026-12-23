@@ -57,7 +57,7 @@ describe("没有写版本读取方法的工具", () => {
       [
         "清单：team.kit.yaml",
         "✗ 1 项和清单不一致",
-        "· ruby：要求 3.3，现在用的是本机原来的版本（C:\\Ruby31\\bin\\ruby.exe）",
+        "• ruby：要求 3.3，现在用的是本机原来的版本（C:\\Ruby31\\bin\\ruby.exe）",
         "怎么修：ruby：卸载原来那份，或把 C:\\Ruby31\\bin 移到 PATH 的最后",
       ].join("\n"),
     );

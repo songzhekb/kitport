@@ -1,6 +1,7 @@
 // 把扫描后选好的软件和版本整理成清单内容，并补上另一个系统的安装方式。
 import { versionMatches } from "./apply.ts";
 import { findApp, packageKeyFor, type AppCategory } from "./apps.ts";
+import { actualVersionMatches } from "./check.ts";
 import type { ManifestContent } from "./manifest-writer.ts";
 import type { PackageSpec, ResolvedManifest } from "./manifest.ts";
 import type { ScannedApp } from "./scan-apps.ts";
@@ -36,6 +37,18 @@ export function composeManifest(apps: ScannedApp[], runtimes: ScannedRuntime[], 
     runtimes: Object.fromEntries(runtimes.map((r) => [r.name, [r.version]])),
     tools: Object.fromEntries(tools.map((t) => [t.name, t.version])),
   };
+}
+
+/**
+ * 本机在用自己装的（nvm、安装包等），而且不是清单要的版本：返回在用的是哪个，接在「本机在用」后面，如「 nvm 的 20.11.0」。
+ * 清单要的版本由 withoutCurrent 处理
+ */
+export function foreignInUse(env: RuntimeScan, name: string, wanted: string[]): string | undefined {
+  const current = env.runtimes.find((r) => r.name === name);
+  if (!current || current.origin === "mise") return undefined;
+  const version = current.actual ?? current.version;
+  if (wanted.some((w) => [current.version, version].some((v) => actualVersionMatches(w, v)))) return undefined;
+  return `${current.origin ? ` ${current.origin} 的` : "自己装的"} ${version}`;
 }
 
 /**

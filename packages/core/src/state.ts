@@ -1,8 +1,9 @@
 // kitport 自己的记录：~/.kitport/state.json。
 // 只记上次使用的清单地址、上次检查新版本的结果，以及 kitport 装过什么（kp reset 靠它区分「kitport 装的」和「本来就有的」）；不含凭据。
-import type { ManifestContent } from "./manifest-writer.ts";
+import { isDeepStrictEqual } from "node:util";
 import { joinFor } from "./common.ts";
 import { formatStored, parseSettings, type StoredAppSettings } from "./settings-file.ts";
+import { isObject, settingsRules, type SettingsRules, type VaultHistory, type VaultSettings } from "./settings.ts";
 import type { Sys } from "./sys.ts";
 
 export type InstalledKind = "runtime" | "tool" | "package" | "mise" | "gh" | "mise-dir" | "shims" | "login" | "path-order";
@@ -25,10 +26,28 @@ export interface UpdateCheck {
 
 interface KitportState {
   lastManifest?: string;
+  /** kp init 时选没选：如 app:winget:git.git → true。没见过的不在里面 */
+  initChoices?: Record<string, boolean>;
+  /** 上次在哪个文件夹里选的清单文件 */
+  kitFileDir?: string;
   updateCheck?: UpdateCheck;
   /** 软件装到哪里，如 D: 或 D:\\Tools；记下后不再问。只存在本机：每台电脑的硬盘不一样 */
   installDir?: string;
+  /** Obsidian 仓库的位置 → 要不要用清单里的设置；没选过的不在里面 */
+  vaults?: Record<string, boolean>;
+  /** Obsidian 仓库的位置 → 上次 kp init 时的设置，只含允许同步的项；用来看出后来有没有改过 */
+  vaultsSeen?: VaultHistory["seen"];
+  /** 见 VaultHistory.following */
+  vaultsFollowing?: string[];
+  /** 替用户建好、放了设置的 Obsidian 仓库文件夹；要用户自己在 Obsidian 里打开 */
+  newVault?: string;
+  /** kp sync 里已经提醒过的事，不再说第二次，如 font:jetbrains mono */
+  reminded?: string[];
   installed: InstalledRecord[];
+}
+
+function parseChoices(data: unknown): Record<string, boolean> | undefined {
+  return isObject(data) ? Object.fromEntries(Object.entries(data).filter((e): e is [string, boolean] => typeof e[1] === "boolean")) : undefined;
 }
 
 function statePath(sys: Sys): string {
@@ -38,12 +57,19 @@ function statePath(sys: Sys): string {
 /** 没有记录或记录损坏时返回空 */
 async function readState(sys: Sys): Promise<KitportState> {
   try {
-    const data = JSON.parse(await sys.readFile(statePath(sys))) as { lastManifest?: unknown; installed?: unknown; installDir?: unknown; updateCheck?: { at?: unknown; latest?: unknown } };
+    const data = JSON.parse(await sys.readFile(statePath(sys))) as { lastManifest?: unknown; initChoices?: unknown; kitFileDir?: unknown; installed?: unknown; installDir?: unknown; vaults?: unknown; vaultsSeen?: unknown; vaultsFollowing?: unknown; newVault?: unknown; reminded?: unknown; updateCheck?: { at?: unknown; latest?: unknown } };
     const check = data?.updateCheck;
     return {
       lastManifest: typeof data?.lastManifest === "string" && data.lastManifest !== "" ? data.lastManifest : undefined,
       updateCheck: typeof check?.at === "number" ? { at: check.at, latest: typeof check.latest === "string" ? check.latest : undefined } : undefined,
+      initChoices: parseChoices(data?.initChoices),
+      kitFileDir: typeof data?.kitFileDir === "string" ? data.kitFileDir : undefined,
       installDir: typeof data?.installDir === "string" && /^[A-Z]:/.test(data.installDir) ? data.installDir : undefined,
+      vaults: isObject(data?.vaults) ? Object.fromEntries(Object.entries(data.vaults).filter((e): e is [string, boolean] => typeof e[1] === "boolean")) : undefined,
+      vaultsSeen: isObject(data?.vaultsSeen) ? Object.fromEntries(Object.entries(data.vaultsSeen).filter((e): e is [string, Record<string, unknown>] => isObject(e[1]))) : undefined,
+      vaultsFollowing: Array.isArray(data?.vaultsFollowing) ? data.vaultsFollowing.filter((v) => typeof v === "string") : undefined,
+      newVault: typeof data?.newVault === "string" ? data.newVault : undefined,
+      reminded: Array.isArray(data?.reminded) ? data.reminded.filter((r) => typeof r === "string") : undefined,
       installed: Array.isArray(data?.installed) ? data.installed.filter((r) => typeof r?.kind === "string") : [],
     };
   } catch {
@@ -76,6 +102,23 @@ export async function saveLastManifest(sys: Sys, ref: string | undefined): Promi
   await writeState(sys, { ...(await readState(sys)), lastManifest: ref });
 }
 
+/** 没有保存过时为 undefined */
+export async function readInitChoices(sys: Sys): Promise<Record<string, boolean> | undefined> {
+  return (await readState(sys)).initChoices;
+}
+
+export async function saveInitChoices(sys: Sys, initChoices: Record<string, boolean>): Promise<void> {
+  await writeState(sys, { ...(await readState(sys)), initChoices });
+}
+
+export async function readKitFileDir(sys: Sys): Promise<string | undefined> {
+  return (await readState(sys)).kitFileDir;
+}
+
+export async function saveKitFileDir(sys: Sys, kitFileDir: string): Promise<void> {
+  await writeState(sys, { ...(await readState(sys)), kitFileDir });
+}
+
 export async function readUpdateCheck(sys: Sys): Promise<UpdateCheck | undefined> {
   return (await readState(sys)).updateCheck;
 }
@@ -90,6 +133,55 @@ export async function readInstallDir(sys: Sys): Promise<string | undefined> {
 
 export async function saveInstallDir(sys: Sys, installDir: string): Promise<void> {
   await writeState(sys, { ...(await readState(sys)), installDir });
+}
+
+export async function readVaultChoices(sys: Sys): Promise<Record<string, boolean>> {
+  return (await readState(sys)).vaults ?? {};
+}
+
+export async function saveVaultChoices(sys: Sys, paths: string[], use: boolean): Promise<void> {
+  if (paths.length === 0) return;
+  const state = await readState(sys);
+  await writeState(sys, { ...state, vaults: { ...state.vaults, ...Object.fromEntries(paths.map((p) => [p, use])) }, vaultsSeen: Object.fromEntries(Object.entries(state.vaultsSeen ?? {}).filter(([p]) => !paths.includes(p))) });
+}
+
+export async function readNewVault(sys: Sys): Promise<string | undefined> {
+  return (await readState(sys)).newVault;
+}
+
+export async function saveNewVault(sys: Sys, newVault: string): Promise<void> {
+  await writeState(sys, { ...(await readState(sys)), newVault });
+}
+
+export async function readReminded(sys: Sys): Promise<string[]> {
+  return (await readState(sys)).reminded ?? [];
+}
+
+export async function addReminded(sys: Sys, keys: string[]): Promise<void> {
+  if (keys.length === 0) return;
+  const state = await readState(sys);
+  await writeState(sys, { ...state, reminded: [...new Set([...(state.reminded ?? []), ...keys])] });
+}
+
+/** 刚把这些仓库的设置合成了一份：记下各自原来的样子。下次同步时重新比较，选过不用的仍然不用 */
+export async function saveVaultsSeen(sys: Sys, vaults: VaultSettings[]): Promise<void> {
+  if (vaults.length === 0) return;
+  const state = await readState(sys);
+  const unused = Object.fromEntries(Object.entries(state.vaults ?? {}).filter(([, use]) => !use));
+  // 和上次写进去的一样，就是本机没有改过
+  const { seen, following = [] } = await readVaultHistory(sys);
+  const vaultsFollowing = vaults.filter((v) => (state.vaults?.[v.path] || following.includes(v.path)) && isDeepStrictEqual(v.files, seen[v.path])).map((v) => v.path);
+  await writeState(sys, { ...state, vaults: unused, vaultsSeen: Object.fromEntries(vaults.map((v) => [v.path, v.files])), vaultsFollowing });
+}
+
+export async function readVaultHistory(sys: Sys, rules: SettingsRules = settingsRules): Promise<VaultHistory> {
+  const { vaults = {}, vaultsSeen = {}, vaultsFollowing = [] } = await readState(sys);
+  const synced = await readSyncedSettings(sys);
+  const latest = Object.fromEntries(synced.filter((s) => Object.hasOwn(rules, s.app) && rules[s.app]!.vaults).map((s) => [s.app, s.files]));
+  const used = Object.keys(vaults).filter((path) => vaults[path]);
+  // 用着清单设置的仓库，上次写入的就是同步的那一份。现在只有 Obsidian 分仓库
+  const files = Object.values(latest)[0];
+  return { following: vaultsFollowing, unused: Object.keys(vaults).filter((path) => !vaults[path]), latest, seen: { ...(files && Object.fromEntries(used.map((path) => [path, files]))), ...vaultsSeen } };
 }
 
 export async function readInstalled(sys: Sys): Promise<InstalledRecord[]> {
@@ -108,55 +200,86 @@ export async function removeInstalled(sys: Sys, records: InstalledRecord[]): Pro
   await writeState(sys, { ...state, installed: state.installed.filter((r) => !records.some((x) => sameRecord(x, r))) });
 }
 
-/** kp init 里取消勾选的：仓库里有时要删除 */
-export interface DroppedItems {
-  kit: ManifestContent;
-  settings: { app: string; vault?: string }[];
-}
-
-/** kp init 选好但还没保存到 GitHub 的内容：中断后重新运行时接着保存 */
+/** kp init 选好但还没保存的：只记选了什么，内容在保存时重新扫描 */
 export interface InitDraft {
-  kit: string;
-  /** settings.json 的内容；没有选软件设置时为空 */
-  settings?: string;
-  dropped?: DroppedItems;
+  /** 每一项选没选 */
+  choices: Record<string, boolean>;
+  /** 其他电脑从清单里删掉、用户又勾上的 */
+  addBack?: string[];
 }
 
-const draftPath = (sys: Sys) => joinFor(sys.platform, sys.homeDir, ".kitport", "init-draft.yaml");
-const settingsDraftPath = (sys: Sys) => joinFor(sys.platform, sys.homeDir, ".kitport", "init-draft-settings.json");
+const draftPath = (sys: Sys) => joinFor(sys.platform, sys.homeDir, ".kitport", "init-draft.json");
+/** 0.2.1 及以前存的是内容，可能已经过时：不再使用，看到就删掉 */
+const OLD_DRAFTS = ["init-draft.yaml", "init-draft-settings.json", "init-draft-dropped.json", "init-draft-vaults.json", "init-draft-choices.json"];
 
-const droppedDraftPath = (sys: Sys) => joinFor(sys.platform, sys.homeDir, ".kitport", "init-draft-dropped.json");
-
-/** 看不懂时当作没有取消勾选：最多是没有删除，不会误删 */
-function parseDropped(text: string | undefined): DroppedItems | undefined {
+/** 没有草稿或看不懂时为 undefined */
+export async function readInitDraft(sys: Sys): Promise<InitDraft | undefined> {
+  for (const name of OLD_DRAFTS) await sys.removeFile(joinFor(sys.platform, sys.homeDir, ".kitport", name)).catch(() => {});
   try {
-    const data = JSON.parse(text ?? "") as DroppedItems;
-    return data.kit.packages && data.kit.runtimes && data.kit.tools && Array.isArray(data.settings) ? data : undefined;
+    const data = JSON.parse(await sys.readFile(draftPath(sys))) as { choices?: unknown; addBack?: unknown };
+    const choices = parseChoices(data?.choices);
+    return choices && { choices, ...(Array.isArray(data.addBack) && { addBack: data.addBack.filter((k) => typeof k === "string") }) };
   } catch {
     return undefined;
   }
 }
 
-/** 有没有草稿以清单为准：旧版本只留下清单 */
-export async function readInitDraft(sys: Sys): Promise<InitDraft | undefined> {
-  const read = (path: string) => sys.readFile(path).catch(() => undefined);
-  const kit = await read(draftPath(sys));
-  if (kit === undefined) return undefined;
-  const settings = await read(settingsDraftPath(sys));
-  const dropped = parseDropped(await read(droppedDraftPath(sys)));
-  return { kit, ...(settings !== undefined && { settings }), ...(dropped && { dropped }) };
-}
-
 /** draft 为 undefined 时删除。写不进去时只是中断后要重新选 */
 export async function saveInitDraft(sys: Sys, draft: InitDraft | undefined): Promise<void> {
   try {
-    // 先删旧清单、最后写新清单：中途失败时等于没有草稿，不会把新旧两次的清单和设置配在一起
-    await sys.removeFile(draftPath(sys));
-    await (draft?.settings === undefined ? sys.removeFile(settingsDraftPath(sys)) : sys.writeFile(settingsDraftPath(sys), draft.settings));
-    await (draft?.dropped === undefined ? sys.removeFile(droppedDraftPath(sys)) : sys.writeFile(droppedDraftPath(sys), JSON.stringify(draft.dropped)));
-    if (draft) await sys.writeFile(draftPath(sys), draft.kit);
+    if (!draft) return await sys.removeFile(draftPath(sys));
+    const temp = `${draftPath(sys)}.tmp`;
+    await sys.writeFile(temp, `${JSON.stringify(draft, null, 2)}\n`);
+    await sys.renameFile(temp, draftPath(sys));
   } catch {
     // 最坏情况：中断后要重新选
+  }
+}
+
+/** 本机上次保存或同步完成时的清单；用来看出后来是哪边改的 */
+export interface SyncedKit {
+  /** 哪一份清单：github:owner/repo，或 file:清单文件的编号 */
+  place: string;
+  /** 那时整份清单的内容，可以交给 parseManifest */
+  kit: string;
+  /** 其中由本机 kp init 存进去的部分；没有运行过 init 时没有 */
+  mine?: string;
+  /** 本机运行过 kp sync。只运行过 init 时没有：第一次同步要默认全部安装 */
+  synced?: boolean;
+  /** 上次没装成功的，下次默认再装：写法和清单一致，如 packages:jq、runtimes:node */
+  failed?: string[];
+  /** init 时发现本机卸载了、清单里还保留着的，写法同上 */
+  gone?: string[];
+}
+
+const syncedKitPath = (sys: Sys) => joinFor(sys.platform, sys.homeDir, ".kitport", "synced-kit.json");
+
+/** 没有记录，或换了存放的地方时为 undefined */
+export async function readSyncedKit(sys: Sys, place: string): Promise<SyncedKit | undefined> {
+  try {
+    const data = JSON.parse(await sys.readFile(syncedKitPath(sys))) as SyncedKit;
+    if (data.place.toLowerCase() !== place.toLowerCase() || typeof data.kit !== "string") return undefined;
+    return {
+      place: data.place,
+      kit: data.kit,
+      ...(typeof data.mine === "string" && { mine: data.mine }),
+      ...(data.synced === true && { synced: true }),
+      ...(Array.isArray(data.gone) && { gone: data.gone.filter((g) => typeof g === "string") }),
+      ...(Array.isArray(data.failed) && { failed: data.failed.filter((f) => typeof f === "string") }),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/** 写不进去不影响命令本身：下次当作第一次同步 */
+export async function saveSyncedKit(sys: Sys, synced: SyncedKit): Promise<void> {
+  try {
+    const temp = `${syncedKitPath(sys)}.tmp`;
+    await sys.writeFile(temp, `${JSON.stringify(synced, null, 2)}\n`);
+    await sys.renameFile(temp, syncedKitPath(sys));
+  } catch {
+    // 最坏情况见上
   }
 }
 

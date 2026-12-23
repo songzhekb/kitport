@@ -1,4 +1,5 @@
 // 终端里可以重画的区域和按键读取。只在真正的终端里用；输出到文件、CI 等情况没有 Screen，改用纯文字。
+import { wrapText } from "./wrap.ts";
 
 export interface Screen {
   columns(): number;
@@ -11,6 +12,10 @@ export interface Screen {
   done(): void;
   /** 输出已经排好版的文字，之后不再重画 */
   print(lines: string[]): void;
+  /** 开始新的一段：前面有文字时画一条分割线，已经有线时不重复画。first：从头开始，不画线 */
+  section(first?: boolean): void;
+  /** 别处输出了文字，下一段开始时要画线 */
+  wrote(): void;
   /** 逐个读按键，直到 onKey 返回结果。名称见 parseKeys；输入被关闭时收到 "close" */
   readKeys<T>(onKey: (key: string) => T | undefined): Promise<T>;
 }
@@ -58,27 +63,12 @@ export function fitLine(line: string, width: number): string {
   return out;
 }
 
-/** 按显示宽度折行，用于不能截断的说明 */
-export function wrapText(text: string, width: number): string[] {
-  const lines = [""];
-  for (const ch of text) {
-    if (Bun.stringWidth(lines.at(-1)! + ch, { ambiguousIsNarrow: false }) > width) {
-      lines.push("");
-      // 折行处的空格不留到下一行开头
-      if (ch === " ") continue;
-    }
-    if (ch === " " && lines.length > 1 && lines.at(-1) === "") continue;
-    lines[lines.length - 1] += ch;
-  }
-  return lines;
-}
-
 /** 提到的命令，如 kp apply owner/repo */
 const COMMAND = /(?<![\w-])(?:kp (?:init|sync|apply|check|update|reset|help)|gh auth login)(?: [\w.:/\\"@-]+)*/g;
 
 /** 一行文字上色：行首标记用对应的颜色，次要信息用灰色，要运行的命令用强调色 */
 export function paintLine(line: string): string {
-  const secondary = line.match(/^(?:改动前的设置(备份)在 |(预览，不会改动本机。)?(清单)：)(.*)$/);
+  const secondary = line.match(/^(?:改动前的 (PATH 备份)在 |(预览，不会改动本机。)?(清单)：)(.*)$/);
   if (secondary) return gray(`${secondary[2] ?? ""}${secondary[1] ?? secondary[3]}  ${secondary[4]}`);
   return line
     .replace(COMMAND, (c) => accent(c))
@@ -89,13 +79,26 @@ export function paintLine(line: string): string {
     .replace(/^⚠/, yellow("!"));
 }
 
-/** 终端里的结果文字：和勾选、进度画面一样缩进两格 */
-export function paint(text: string): string {
+/** 太宽时一行太长，不好读 */
+const MAX_TEXT = 76;
+
+/** 终端里的结果文字：和勾选、进度画面一样缩进两格；太长的按词和标点折行，圆点后面的几行对齐 */
+export function paint(text: string, columns = Infinity): string {
+  const width = Math.max(20, Math.min(MAX_TEXT, columns - 4));
   return text
     .split("\n")
-    .map((l) => (l === "" ? "" : `  ${paintLine(l)}`))
+    .flatMap((line) => {
+      if (line === "") return [""];
+      const [, lead = "", rest = ""] = /^( *(?:[•✓✗⚠] )?)(.*)$/.exec(line)!;
+      const indent = " ".repeat(Bun.stringWidth(lead));
+      // 先折行再上色；命令和网址不会被拆开
+      return wrapText(rest, width - indent.length).map((l, i) => `  ${paintLine(`${i === 0 ? lead : indent}${l}`)}`);
+    })
     .join("\n");
 }
+
+/** ─ 在部分终端里占两格，按两格算也不会换行 */
+export const rule = (columns: number) => `  ${gray("─".repeat(Math.max(1, Math.min(48, Math.floor((columns - 4) / 2)))))}`;
 
 export const stripColor = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
 
@@ -135,6 +138,8 @@ const HIDE_CURSOR = "\x1b[?25l";
 export function createScreen(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream, noColor: boolean): Screen {
   let drawn: string[] = [];
   let live = false;
+  /** 上次画分割线之后有没有输出过文字 */
+  let written = false;
   const columns = () => stdout.columns || 80;
   const restoreCursor = () => stdout.write(SHOW_CURSOR);
   const interrupted = () => {
@@ -164,6 +169,11 @@ export function createScreen(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStrea
     return height > 1 ? `\r\x1b[${height - 1}A` : "\r";
   };
 
+  const print = (lines: string[]) => {
+    stdout.write(`${lines.map((l) => (noColor ? stripColor(l) : l)).join("\n")}\n`);
+    written = true;
+  };
+
   return {
     columns,
     rows: () => stdout.rows || 24,
@@ -178,10 +188,20 @@ export function createScreen(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStrea
       end();
     },
     done() {
-      if (live) stdout.write("\n");
+      if (live) {
+        stdout.write("\n");
+        written = true;
+      }
       end();
     },
-    print: (lines) => void stdout.write(`${lines.map((l) => (noColor ? stripColor(l) : l)).join("\n")}\n`),
+    print,
+    section(first = false) {
+      // 画面还在重画时不能插进去
+      if (live) return;
+      if (written && !first) print([rule(columns())]);
+      written = false;
+    },
+    wrote: () => void (written = true),
     readKeys(onKey) {
       return new Promise((resolve, reject) => {
         const finish = (settle: () => void) => {

@@ -1,5 +1,6 @@
 // 读取本机的软件设置（只读，不改动电脑）。规则在 catalog/settings.yaml：只取里面列出的设置项，
 // 其余的只记名称，不记内容——用户可能在设置文件里填了密钥。
+import { isDeepStrictEqual } from "node:util";
 import rawRules from "../../../catalog/settings.yaml";
 import { joinFor } from "./common.ts";
 import type { Platform, Sys } from "./sys.ts";
@@ -36,11 +37,33 @@ export interface SettingsFile {
   content: unknown;
 }
 
+type Files = Record<string, unknown>;
+
+export interface VaultSettings {
+  path: string;
+  /** 文件名 → 允许同步的内容 */
+  files: Files;
+}
+
+/** 以前同步的情况，用来看出哪个仓库的设置是后来改的 */
+export interface VaultHistory {
+  /** 用户选了不用清单设置的仓库：也不拿来合并 */
+  unused: string[];
+  /** 仓库的位置 → kp 上次看到或写入的设置；没见过的不在里面 */
+  seen: Record<string, Files>;
+  /** 软件 → 上次同步的设置 */
+  latest: Record<string, Files>;
+  /** kp init 之前一直用着清单设置、本机没有改过的仓库：清单更新后照常跟着更新 */
+  following?: string[];
+}
+
 export interface AppSettings {
   /** 软件 ID，和 apps.yaml 一致 */
   app: string;
-  /** 笔记库名称；设置不分笔记库的软件没有 */
-  vault?: string;
+  /** 合并自哪些仓库（Obsidian 每个仓库各有一份设置），最近打开的在前；其他软件没有 */
+  vaults?: VaultSettings[];
+  /** 各仓库不一样、只能以最近打开的为准的设置项 */
+  conflicts?: string[];
   files: SettingsFile[];
   /** 会同步的设置项名称，子项写成「terminal > dock」 */
   synced: string[];
@@ -122,19 +145,22 @@ export function fontsIn(stored: { app: string; files: Record<string, unknown> }[
 export const expandDir = (path: string, sys: Sys) =>
   path.replace(/^%APPDATA%/, () => sys.env("APPDATA") ?? joinFor("windows", sys.homeDir, "AppData", "Roaming"));
 
-/** 文件夹名就是笔记库名称 */
+/** 文件夹名就是仓库名称 */
 export const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
 
-/** 笔记库的位置；没装或没有打开过笔记库时为空 */
+/** 仓库的位置，最近打开的在前；没装或没有打开过仓库时为空 */
 export async function vaultDirs(listFile: string, sys: Sys): Promise<string[]> {
   if (!(await sys.exists(listFile))) return [];
   const list = parseJsonc(await sys.readFile(listFile));
   const vaults = isObject(list) && isObject(list.vaults) ? Object.values(list.vaults) : [];
-  return vaults.flatMap((v) => (isObject(v) && typeof v.path === "string" ? [v.path] : []));
+  const opened = (v: unknown) => (isObject(v) && typeof v.ts === "number" ? v.ts : 0);
+  // 同一个位置可能写法不同（末尾的斜杠）
+  const paths = vaults.sort((a, b) => opened(b) - opened(a)).flatMap((v) => (isObject(v) && typeof v.path === "string" ? [joinFor(sys.platform, v.path).replace(/(?<=[^:\\/])[\\/]+$/, "")] : []));
+  return [...new Set(paths)];
 }
 
-async function readApp(app: string, rule: AppSettingsRule, dir: string, vault: string | undefined, sys: Sys, warnings: string[]): Promise<AppSettings | undefined> {
-  const result: AppSettings = { app, ...(vault !== undefined && { vault }), files: [], synced: [], skipped: [], fonts: [] };
+async function readApp(app: string, rule: AppSettingsRule, dir: string, sys: Sys, warnings: string[]): Promise<AppSettings | undefined> {
+  const result: AppSettings = { app, files: [], synced: [], skipped: [], fonts: [] };
   const fonts = new Set<string>();
   for (const [name, file] of Object.entries(rule.files)) {
     const path = joinFor(sys.platform, dir, name);
@@ -166,27 +192,83 @@ async function readApp(app: string, rule: AppSettingsRule, dir: string, vault: s
   return result.synced.length + result.skipped.length > 0 ? result : undefined;
 }
 
+const filesOf = (settings: AppSettings): Files => Object.fromEntries(settings.files.map((f) => [f.name, f.content]));
+
+/** 一个仓库里允许同步的设置；读不了时为空 */
+export async function readVault(app: string, path: string, sys: Sys, rules: SettingsRules = settingsRules): Promise<Files> {
+  const rule = rules[app]!;
+  const found = await readApp(app, rule, joinFor(sys.platform, path, rule.dir[sys.platform]!), sys, []);
+  return found ? filesOf(found) : {};
+}
+
+/**
+ * 把几个仓库的设置合成一份，每项都要。同一项不一样时：上次同步后改过的优先，其次是和上次同步一样的，再其次是最近打开的。
+ * 只合并最外层的设置项：现在分仓库的只有 Obsidian，它的设置没有嵌套。
+ */
+function mergeVaults(app: string, rule: AppSettingsRule, found: { path: string; settings: AppSettings }[], history: VaultHistory): AppSettings {
+  const vaults = found.filter((f) => f.settings.synced.length > 0).map((f) => ({ path: f.path, files: filesOf(f.settings) }));
+  const conflicts = new Set<string>();
+  const files: SettingsFile[] = [];
+  for (const [name, file] of Object.entries(rule.files)) {
+    const sources = vaults.filter((v) => Object.hasOwn(v.files, name)).map((v) => ({ content: v.files[name], known: Object.hasOwn(history.seen, v.path), seen: history.seen[v.path]?.[name] }));
+    if (sources.length === 0) continue;
+    const latest = history.latest[app]?.[name];
+    const pick = (options: { value: unknown; known: boolean; seen: unknown }[], last: unknown, label: string) => {
+      const edited = options.filter((o) => o.known && !isDeepStrictEqual(o.value, o.seen));
+      const same = options.filter((o) => isDeepStrictEqual(o.value, last));
+      const best = [edited, same, options].find((list) => list.length > 0)!;
+      if (best.some((o) => !isDeepStrictEqual(o.value, best[0]!.value))) conflicts.add(label);
+      return best[0]!.value;
+    };
+    const at = (value: unknown, key: string) => (isObject(value) && Object.hasOwn(value, key) ? value[key] : undefined);
+    const content = sources.every((s) => isObject(s.content))
+      ? Object.fromEntries(
+          [...new Set(sources.flatMap((s) => Object.keys(s.content as Json)))].map((key) => {
+            const options = sources.filter((s) => Object.hasOwn(s.content as Json, key)).map((s) => ({ value: at(s.content, key), known: s.known, seen: at(s.seen, key) }));
+            return [key, pick(options, at(latest, key), file.whole ? (file.label ?? name) : key)];
+          }),
+        )
+      : pick(sources.map((s) => ({ value: s.content, known: s.known, seen: s.seen })), latest, file.label ?? name);
+    files.push({ name, content });
+  }
+  const union = (list: (s: AppSettings) => string[]) => [...new Set(found.flatMap((f) => list(f.settings)))];
+  const merged: AppSettings = { app, vaults, files, synced: union((s) => s.synced), skipped: union((s) => s.skipped), fonts: fontsIn([{ app, files: Object.fromEntries(files.map((f) => [f.name, f.content])) }], { [app]: rule }) };
+  return conflicts.size > 0 ? { ...merged, conflicts: [...conflicts] } : merged;
+}
+
+/** 这个软件在本机的仓库；设置不分仓库的软件为 undefined。列表里可能还留着已经删掉的 */
+export async function listVaults(app: string, sys: Sys, rules: SettingsRules = settingsRules): Promise<string[] | undefined> {
+  const listFile = Object.hasOwn(rules, app) ? rules[app]!.vaults?.[sys.platform] : undefined;
+  if (listFile === undefined) return undefined;
+  const all = await vaultDirs(expandDir(listFile, sys), sys);
+  const exists = await Promise.all(all.map((v) => sys.exists(v)));
+  return all.filter((_, i) => exists[i]);
+}
+
 /** 读出本机各软件的设置；没有设置文件的软件不列出 */
-export async function scanSettings(sys: Sys, rules: SettingsRules = settingsRules): Promise<SettingsScan> {
+export async function scanSettings(sys: Sys, rules: SettingsRules = settingsRules, history: VaultHistory = { unused: [], seen: {}, latest: {} }): Promise<SettingsScan> {
   const warnings: string[] = [];
   const apps: AppSettings[] = [];
   for (const [app, rule] of Object.entries(rules)) {
     const dir = rule.dir[sys.platform];
     if (dir === undefined) continue;
-    const add = async (path: string, vault?: string) => {
-      const found = await readApp(app, rule, path, vault, sys, warnings);
-      if (found) apps.push(found);
-    };
     const listFile = rule.vaults?.[sys.platform];
     if (listFile === undefined) {
-      await add(expandDir(dir, sys));
+      const found = await readApp(app, rule, expandDir(dir, sys), sys, warnings);
+      if (found) apps.push(found);
       continue;
     }
     const path = expandDir(listFile, sys);
     try {
-      for (const vault of await vaultDirs(path, sys)) await add(joinFor(sys.platform, vault, dir), baseName(vault));
+      const found: { path: string; settings: AppSettings }[] = [];
+      for (const vault of await vaultDirs(path, sys)) {
+        if (history.unused.includes(vault)) continue;
+        const settings = await readApp(app, rule, joinFor(sys.platform, vault, dir), sys, warnings);
+        if (settings) found.push({ path: vault, settings });
+      }
+      if (found.length > 0) apps.push(mergeVaults(app, rule, found, history));
     } catch {
-      warnings.push(`找不到笔记库的位置，${baseName(path)} 可能格式有误：${path}`);
+      warnings.push(`找不到 Obsidian 仓库的位置，${baseName(path)} 可能格式有误：${path}`);
     }
   }
   return { apps, warnings };

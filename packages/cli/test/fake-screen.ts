@@ -18,6 +18,8 @@ export function fakeScreen(input: string, rows = 40) {
     },
     clear: () => void events.push("clear"),
     done: () => void kept.push(frames.at(-1)!),
+    section: () => {},
+    wrote: () => {},
     print: (lines) => void printed.push(Bun.stripANSI(lines.join("\n"))),
     readKeys: async (onKey) => {
       for (const key of [...parseKeys(input), "close"]) {

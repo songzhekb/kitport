@@ -1,9 +1,13 @@
 // 安装前的审阅清单：把要装的全部列出来并编号，用户可以按编号跳过；确认后才改动电脑。
-import type { ApplyPlan, DefaultFix } from "./apply.ts";
+import { versionMatches, type ApplyPlan, type DefaultFix } from "./apply.ts";
+import { appName } from "./apps.ts";
 import { platformLabel, shortSource, VERSION_MANAGER_PATTERNS } from "./common.ts";
+import { foreignInUse } from "./compose.ts";
 import type { DepsPlan } from "./deps.ts";
 import { listInstallSteps, type InstallStep } from "./install.ts";
-import type { ResolvedManifest } from "./manifest.ts";
+import { parseManifest, type Manifest, type ResolvedManifest } from "./manifest.ts";
+import type { RuntimeScan } from "./scan-runtimes.ts";
+import type { SyncedKit } from "./state.ts";
 
 const DEP_NAMES: Record<string, string> = { "install-brew": "Homebrew", "install-gh": "gh", "install-mise": "mise" };
 
@@ -43,7 +47,7 @@ const sourceLine = (plan: ApplyPlan) => `清单：${plan.sources.map(shortSource
 function groupTitles(plan: ApplyPlan, steps: InstallStep[]): { dev: string; packages: string } {
   return {
     dev: steps.some((s) => s.kind === "package") ? "开发工具" : "要安装",
-    packages: plan.platform === "windows" ? "软件（较慢；可能会弹出管理员授权窗口，请选「是」）" : "软件（较慢）",
+    packages: plan.platform === "windows" ? "软件（弹出管理员授权时请选「是」）" : "软件（较慢）",
   };
 }
 
@@ -71,8 +75,72 @@ function unsupportedNote(plan: ApplyPlan): string[] {
   return unsupported.length > 0 ? [`不适用于 ${platformLabel(plan.platform)}，跳过：${unsupported.join("、")}`] : [];
 }
 
+/** 默认不勾选的一项和原因 */
+export interface OffStep {
+  step: InstallStep;
+  reason: string;
+}
+
+const sameStep = (a: InstallStep, b: InstallStep) => a.kind === b.kind && a.name === b.name;
+/** npm:pnpm 只显示 pnpm */
+const displayName = (step: InstallStep) => (step.kind === "package" ? appName(step.name) : step.name.replace(/^[^:]+:/, ""));
+
+/** 没装成功的记录里的写法，如 packages:jq */
+export const failedKey = (step: InstallStep): string => `${step.kind}s:${step.name}`;
+
+const ADDED = "其他电脑新加";
+const GONE = "上次没有装或已经卸载";
+
+/** 上次同步后清单新加的、本机卸载过的：说明原因。清单换了新版本、本机装着旧的，照常更新 */
+function offSinceSynced(step: InstallStep, plan: ApplyPlan, synced: Manifest, env: RuntimeScan): string | undefined {
+  // 记录里只有最外面这份清单，它引用的清单里的内容无从比较
+  const entry = plan.sources.at(-1);
+  if (step.kind === "package") {
+    const { from, installer } = plan.packages.find((p) => p.id === step.name)!;
+    if (from !== entry) return undefined;
+    const known = Object.hasOwn(synced.packages, step.name) || Object.values(synced.packages).some((p) => p[installer!.kind]?.toLowerCase() === installer!.name.toLowerCase());
+    return known ? GONE : ADDED;
+  }
+  const [items, record, current] = step.kind === "runtime" ? [plan.runtimes, synced.runtimes, env.runtimes] : [plan.tools, synced.tools, env.tools];
+  const item = items.find((i) => i.name === step.name)!;
+  // 已经装好、只差设为默认的不算卸载过
+  if (item.from !== entry || item.defaultFix) return undefined;
+  const before = Object.hasOwn(record, step.name) ? [record[step.name]!].flat() : [];
+  if (before.length === 0) return ADDED;
+  const wanted = [item.wanted].flat();
+  const local = [...item.installed, ...current.filter((c) => c.name === step.name).map((c) => c.version)];
+  const has = (v: string) => local.some((version) => versionMatches(v, { version, installed: true, active: true }));
+  const installed = before.some(has);
+  const changed = before.length !== wanted.length || before.some((v) => !wanted.includes(v));
+  if (installed && changed) return undefined;
+  return local.length > 0 && !installed ? "本机用的是其他版本" : GONE;
+}
+
+/** 哪些默认不勾选。synced 是本机上次同步的记录，没有同步过时只看本机自己存过的 */
+export function defaultsOff(plan: ApplyPlan, env: RuntimeScan, synced?: SyncedKit): OffStep[] {
+  const record = synced?.synced ? synced.kit : synced?.mine;
+  const before = record !== undefined ? parseManifest(record, "清单").manifest : undefined;
+  return listInstallSteps(plan).flatMap((step) => {
+    // 上次选了、没装成功：再装
+    if (synced?.failed?.includes(failedKey(step))) return [];
+    // macOS 上 kitport 的目录排在最前面，装了就会生效
+    const foreign = step.kind === "runtime" && plan.platform === "windows" ? foreignInUse(env, step.name, plan.runtimes.find((r) => r.name === step.name)!.wanted) : undefined;
+    const reason = foreign ? `本机在用${foreign}，装了也不会生效` : synced?.gone?.includes(failedKey(step)) ? GONE : before && offSinceSynced(step, plan, before, env);
+    // 第一次同步：其他电脑存的都是要装的
+    if (reason === ADDED && !synced?.synced) return [];
+    return reason ? [{ step, reason }] : [];
+  });
+}
+
+/** 不能勾选时，用一行说明哪些没有装 */
+export function formatOff(off: OffStep[], dryRun = false): string {
+  return `${dryRun ? "默认不安装" : "没有安装"}：${off.map((o) => `${displayName(o.step)}（${o.reason}）`).join("、")}。要安装，运行 kp sync 选择`;
+}
+
 /** 勾选列表里的一行 */
 export interface ReviewRow {
+  /** 默认不勾选 */
+  off?: boolean;
   step: InstallStep;
   name: string;
   detail: string;
@@ -80,13 +148,13 @@ export interface ReviewRow {
 }
 
 /** 勾选列表的内容，顺序与 listInstallSteps 一致 */
-export function reviewRows(plan: ApplyPlan): { source: string; rows: ReviewRow[] } {
+export function reviewRows(plan: ApplyPlan, off: OffStep[] = []): { source: string; rows: ReviewRow[] } {
   const steps = listInstallSteps(plan);
   const titles = groupTitles(plan, steps);
   const rows = steps.map((step) => {
-    const { name, detail } = describeStep(step, plan);
-    // npm:pnpm 只显示 pnpm
-    return { step, name: name.replace(/^[^:]+:/, ""), detail, group: step.kind === "package" ? titles.packages : titles.dev };
+    const reason = off.find((o) => sameStep(o.step, step))?.reason;
+    const { detail } = describeStep(step, plan);
+    return { step, name: displayName(step), detail: reason ? `${detail}，${reason}` : detail, ...(reason && { off: true }), group: step.kind === "package" ? titles.packages : titles.dev };
   });
   return { source: sourceLine(plan), rows };
 }
@@ -103,12 +171,13 @@ export function reviewNotes(plan: ApplyPlan, deps: DepsPlan): string[] {
 }
 
 /** 审阅清单。编号与 listInstallSteps 的顺序一致，从 1 开始 */
-export function formatReview(plan: ApplyPlan, deps: DepsPlan, options: { dryRun?: boolean } = {}): string {
+export function formatReview(plan: ApplyPlan, deps: DepsPlan, options: { dryRun?: boolean; hideSource?: boolean } = {}): string {
   const steps = listInstallSteps(plan);
-  const blocks: string[][] = [[`${options.dryRun ? "预览，不会改动本机。" : ""}${sourceLine(plan)}`], scanWarnings(plan)];
+  const head = `${options.dryRun ? "预览，不会改动本机。" : ""}${options.hideSource ? "" : sourceLine(plan)}`;
+  const blocks: string[][] = [head === "" ? [] : [head], scanWarnings(plan)];
 
   const installs = deps.actions.filter((a) => a.kind.startsWith("install-"));
-  if (installs.length > 0) blocks.push(["先安装需要用到的：", ...installs.map((a) => `· ${a.label}（${a.detail}）`)]);
+  if (installs.length > 0) blocks.push(["先安装需要用到的：", ...installs.map((a) => `• ${a.label}（${a.detail}）`)]);
 
   const label = (s: InstallStep) => {
     const { name, detail } = describeStep(s, plan);

@@ -1,6 +1,7 @@
 // kp check 在终端里的结果：分列对齐，先说哪里不一致，再说怎么处理。
 import type { CheckDetails } from "@kitport/core";
-import { bold, gray, green, padTo, paintLine, red, wrapText, yellow } from "./screen.ts";
+import { bold, gray, green, padTo, paintLine, red, yellow } from "./screen.ts";
+import { wrapText } from "./wrap.ts";
 import { columnWidth } from "./views.ts";
 
 export function checkLines(details: CheckDetails, columns: number): string[] {
@@ -25,6 +26,7 @@ export function checkLines(details: CheckDetails, columns: number): string[] {
     `  ${gray(`清单  ${details.source}`)}`,
     ...details.warnings.map((w) => `  ${yellow("!")} ${w}`),
     ...table,
+    ...(details.unselectedText ? wrapText(details.unselectedText, columns - 5).map((l) => `    ${gray(l)}`) : []),
     ...(details.okText ? [`  ${green("✓")} ${details.okText}`] : []),
     ...(details.emptyText ? [`  ${details.emptyText}`] : []),
     ...(fixes.length > 0 ? ["", ...fixes] : []),
