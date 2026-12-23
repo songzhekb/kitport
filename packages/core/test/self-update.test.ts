@@ -112,6 +112,7 @@ describe("发布用的 install.ps1", () => {
   });
 
   test("仓库里的 install/install.ps1 能生成纯 ASCII 文件", () => {
+    expect(asciiPowerShell(readFileSync("install/uninstall.ps1", "utf8"))).toMatch(/^[\x00-\x7f]+$/);
     const out = asciiPowerShell(readFileSync("install/install.ps1", "utf8"));
     expect(out).not.toMatch(/[^\x00-\x7f]/);
     expect(out).toContain("function D(");

@@ -14,7 +14,9 @@ describe("CLI 命令入口", () => {
     const { out, io } = capture();
     expect(await runCli(["help"], createFakeSys(), io)).toBe(0);
     const text = out.join("\n");
-    for (const cmd of ["init", "sync", "apply", "check", "update", "reset"]) expect(text).toContain(`kp ${cmd}`);
+    for (const cmd of ["init", "sync", "apply", "check", "update", "uninstall"]) expect(text).toContain(`kp ${cmd}`);
+    // 只给测试用，用户分不清它和 uninstall
+    expect(text).not.toContain("kp reset");
   });
 
   test("未知命令退出码 1", async () => {

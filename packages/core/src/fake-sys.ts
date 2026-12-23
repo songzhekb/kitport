@@ -11,6 +11,7 @@ import type {
   UserEnvKind,
   UserEnvValue,
 } from "./sys.ts";
+import { assertWritableKey } from "./sys.ts";
 
 export type CommandHandler = (command: string, args: string[], options: ExecOptions) => ExecResult | Promise<ExecResult>;
 export type HttpHandler = (url: string, options: HttpOptions) => HttpResponse | Promise<HttpResponse>;
@@ -146,6 +147,11 @@ export function createFakeSys(options: FakeSysOptions = {}): FakeSys {
     files.delete(normalizePath(path));
   };
 
+  const removeDir = async (path: string): Promise<void> => {
+    const target = normalizePath(path);
+    for (const key of [...files.keys()]) if (key === target || key.startsWith(`${target}/`)) files.delete(key);
+  };
+
   const renameFile = async (from: string, to: string): Promise<void> => {
     const key = normalizePath(from);
     const content = files.get(key);
@@ -214,6 +220,13 @@ export function createFakeSys(options: FakeSysOptions = {}): FakeSys {
     return registry.get(registryKey(keyPath, valueName));
   };
 
+  const writeRegistryDword = async (keyPath: string, valueName: string, value: number | undefined): Promise<void> => {
+    if (platform !== "windows") throw new Error("只有 Windows 有注册表");
+    assertWritableKey(keyPath);
+    if (value === undefined) registry.delete(registryKey(keyPath, valueName));
+    else registry.set(registryKey(keyPath, valueName), value);
+  };
+
   const httpRequest = async (url: string, httpOpts: HttpOptions = {}): Promise<HttpResponse> => {
     httpCalls.push({ url, options: httpOpts });
     if (typeof options.http === "function") {
@@ -243,11 +256,15 @@ export function createFakeSys(options: FakeSysOptions = {}): FakeSys {
     readFile,
     writeFile,
     removeFile,
+    removeDir,
+    // 模拟里进程马上就算退出了
+    removeAfterExit: (path) => void files.delete(normalizePath(path)),
     renameFile,
     exists,
     readDir,
     isLink: async (path) => (options.links ?? []).some((l) => normalizePath(l) === normalizePath(path)),
     readRegistryValue,
+    writeRegistryDword,
     readUserEnv,
     writeUserEnv,
     removeUserEnv,

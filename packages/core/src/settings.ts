@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import rawRules from "../../../catalog/settings.yaml";
 import { joinFor } from "./common.ts";
 import { type Ini, isIniValue, parseIni } from "./ini.ts";
+import { readRegistrySettings } from "./registry-settings.ts";
 import { readInstallDir } from "./state.ts";
 import type { Platform, Sys } from "./sys.ts";
 
@@ -12,12 +13,14 @@ export type KeyRule = string | Record<string, KeyRule[]>;
 
 export interface FileRule {
   /** 不写就是 JSON */
-  format?: "ini";
+  format?: "ini" | "registry";
   keys?: KeyRule[];
   /** 不同步、也不用告诉用户的（软件自己的运行记录），写法和 keys 一样 */
   ignored?: KeyRule[];
   whole?: boolean;
   label?: string;
+  /** 设置项给用户看的名称 */
+  names?: Record<string, string>;
   os_specific?: boolean;
   fonts?: KeyRule[];
 }
@@ -172,6 +175,12 @@ export async function settingsDir(rule: AppSettingsRule, sys: Sys): Promise<{ di
   return { dir: dirs[0]!, found: false };
 }
 
+/** 读出一份设置的文字，没有时为 undefined；存在注册表里的读成 JSON */
+export async function readSource(sys: Sys, rule: FileRule, path: string): Promise<string | undefined> {
+  if (rule.format === "registry") return readRegistrySettings(sys, path, (rule.keys ?? []).filter((k) => typeof k === "string"));
+  return (await sys.exists(path)) ? sys.readFile(path) : undefined;
+}
+
 /** 本机一项允许同步的设置都没有：还没装、刚重装过，或从没改过。分仓库的软件不算 */
 export async function isBlank(sys: Sys, app: string, rules: SettingsRules = settingsRules): Promise<boolean> {
   const rule = Object.hasOwn(rules, app) ? rules[app]! : undefined;
@@ -209,10 +218,11 @@ async function readApp(app: string, rule: AppSettingsRule, dir: string, sys: Sys
   const fonts = new Set<string>();
   for (const [name, file] of Object.entries(rule.files)) {
     const path = joinFor(sys.platform, dir, name);
-    if (!(await sys.exists(path))) continue;
     let content: unknown;
     try {
-      content = parseFile(file, await sys.readFile(path));
+      const text = await readSource(sys, file, path);
+      if (text === undefined) continue;
+      content = parseFile(file, text);
     } catch {
       // 不带出错的原文：里面可能有用户的内容
       warnings.push(`${name} 读不了，可能格式有误：${path}`);

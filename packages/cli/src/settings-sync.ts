@@ -558,6 +558,7 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
       const bad = results.filter((r) => !r.ok);
       const good = results.filter((r) => r.ok && !bad.some((b) => sameTarget(b, r)));
       const backups = results.flatMap((r) => (r.backup ? [r.backup] : []));
+      const regBackups = backups.filter((b) => b.endsWith(".reg"));
       failed = bad.length + open.length > 0;
       restored = good.map((r) => r.app);
       const skips = describeSkips(now);
@@ -568,7 +569,8 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
         ...(open.length > 0 ? [`✗ ${uniqueNames(open)} 正在运行，没有还原设置。关闭后重新运行 kp sync`] : []),
         ...(notOpened.length > 0 ? [`没能重新打开 ${notOpened.join("、")}，请手动打开`] : []),
         ...(skips.length > 0 ? [["", "没有还原：", "", ...skips].join("\n")] : []),
-        ...(backups.length > 0 ? ["\n本机原来的设置已备份，和设置文件在同一文件夹，文件名带 kitport-backup。"] : []),
+        ...(backups.length > regBackups.length ? ["\n本机原来的设置已备份，和设置文件在同一文件夹，文件名带 kitport-backup。"] : []),
+        ...(regBackups.length > 0 ? [`\n${uniqueNames(results.filter((r) => r.backup?.endsWith(".reg")))} 原来的设置备份在 ${regBackups.join("、")}，双击就能换回去。`] : []),
       ]);
       const problems = [...bad, ...open, ...now.skipped];
       const done = incoming.filter((s) => !pending.includes(s.app) && !problems.some((p) => p.app === s.app));

@@ -49,8 +49,10 @@ export function asciiPowerShell(source: string): string {
 export async function writeInstallers(outDir: string): Promise<{ ps1: string; sh: string }> {
   await mkdir(outDir, { recursive: true });
   const ps1 = asciiPowerShell(await readFile("install/install.ps1", "utf8"));
+  const uninstall = asciiPowerShell(await readFile("install/uninstall.ps1", "utf8"));
   const sh = (await readFile("install/install.sh", "utf8")).replace(/\r\n/g, "\n");
   await writeFile(`${outDir}/install.ps1`, ps1, "ascii");
+  await writeFile(`${outDir}/uninstall.ps1`, uninstall, "ascii");
   await writeFile(`${outDir}/install.sh`, sh, "utf8");
   return { ps1, sh };
 }

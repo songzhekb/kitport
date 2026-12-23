@@ -621,6 +621,31 @@ export async function removeShimsFromPath(
   }
 }
 
+/** 从 PATH 里去掉 kp 自己的那一条（安装脚本加的），改动前先备份；mise 的和其他内容原样保留 */
+export async function removeKpFromPath(sys: Sys, binDir: string, backupDir: string, stamp: string): Promise<{ error?: string }> {
+  if (sys.platform === "windows") {
+    const { error } = await updateUserPath(sys, backupDir, stamp, (current) =>
+      current.split(";").filter((entry) => !pathContainsDir(entry, binDir, (n) => sys.env(n))).join(";"),
+    );
+    return error ? { error } : {};
+  }
+  try {
+    const zshrc = joinFor(sys.platform, sys.env("ZDOTDIR") || sys.homeDir, ".zshrc");
+    if (await sys.exists(zshrc)) {
+      const current = await sys.readFile(zshrc);
+      const next = current.split("\n").filter((l) => !(l.includes(`"${binDir}:`) && l.includes("# added by kitport"))).join("\n");
+      if (next !== current) {
+        await sys.writeFile(joinFor(sys.platform, backupDir, `zshrc-${stamp}.bak`), current);
+        await sys.writeFile(zshrc, next);
+      }
+    }
+    await sys.removeFile(joinFor(sys.platform, sys.homeDir, ".config", "fish", "conf.d", "kitport.fish"));
+    return {};
+  } catch (e) {
+    return { error: errorText(e) };
+  }
+}
+
 /** 准备工作里没成功的项目；都成功时为空（安装结果在进度里已经显示过） */
 export function formatDepsProblems(execResult: DepsExecutionResult): string {
   return execResult.results

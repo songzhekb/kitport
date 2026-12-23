@@ -250,7 +250,7 @@ function mergeValue(mine: unknown, theirs: unknown, base: unknown, depth: number
 /** 如「terminal > dock」；整份同步的文件写成「快捷键」 */
 function itemLabel(app: string, [file, ...keys]: string[]): string {
   const rule = own(own(settingsRules, app)?.files, file!);
-  return rule?.whole || keys.length === 0 ? (rule?.label ?? file!) : keys.join(" > ");
+  return rule?.whole || keys.length === 0 ? (rule?.label ?? file!) : keys.map((k) => rule?.names?.[k] ?? k).join(" > ");
 }
 
 /** 本机的放进 into，按软件对应 */

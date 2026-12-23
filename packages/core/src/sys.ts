@@ -133,6 +133,10 @@ export interface Sys {
   writeFile(path: string, content: string): Promise<void>;
   /** 删除文件；文件不存在时不报错 */
   removeFile(path: string): Promise<void>;
+  /** 删除文件夹和里面的全部内容；不存在时不报错。只用于 kp 自己建的 */
+  removeDir(path: string): Promise<void>;
+  /** 这个进程退出后再删除文件（正在运行的程序不能删自己）；删不掉不报错 */
+  removeAfterExit(path: string): void;
   /** 改名（目标已存在时覆盖），用于「先写临时文件再替换」 */
   renameFile(from: string, to: string): Promise<void>;
   exists(path: string): Promise<boolean>;
@@ -141,6 +145,8 @@ export interface Sys {
   isLink(path: string): Promise<boolean>;
   /** 读取 Windows 注册表单个键值；键/值不存在或非 Windows 时返回 undefined */
   readRegistryValue(keyPath: string, valueName: string): Promise<RegistryValue | undefined>;
+  /** 写入当前用户的一个数字（REG_DWORD），value 为 undefined 时删除；只能写 HKCU\\Software 下面，失败时抛异常 */
+  writeRegistryDword(keyPath: string, valueName: string, value: number | undefined): Promise<void>;
   /** 读取 Windows 用户环境变量的原始文字和注册表类型（非 Windows 时返回空） */
   readUserEnv(name: string): Promise<UserEnvValue>;
   /** 写入 Windows 用户环境变量并保留指定类型，写完通知系统；失败时抛异常 */
@@ -160,6 +166,11 @@ export function detectPlatform(raw: string = process.platform): Platform {
   if (raw === "win32") return "windows";
   if (raw === "darwin") return "macos";
   return "linux";
+}
+
+/** 只允许改当前用户的软件设置，不能写开机启动等系统位置 */
+export function assertWritableKey(keyPath: string): void {
+  if (!/^HKCU\\Software\\[^\\]/i.test(keyPath) || /^HKCU\\Software\\(?:Microsoft|Classes|Policies)(?:\\|$)/i.test(keyPath)) throw new Error("不能写这个注册表位置");
 }
 
 /**
@@ -353,6 +364,15 @@ export function createRealSys(): Sys {
     return parseRegQueryOutput(res.stdout, valueName);
   };
 
+  const writeRegistryDword = async (keyPath: string, valueName: string, value: number | undefined): Promise<void> => {
+    if (platform !== "windows") throw new Error("只有 Windows 有注册表");
+    assertWritableKey(keyPath);
+    if (value === undefined && (await readRegistryValue(keyPath, valueName)) === undefined) return;
+    const args = value === undefined ? ["delete", keyPath, "/v", valueName, "/f"] : ["add", keyPath, "/v", valueName, "/t", "REG_DWORD", "/d", String(value), "/f"];
+    const res = await exec("reg", args, { timeoutMs: 5000 });
+    if (res.exitCode !== 0) throw new Error("写入注册表失败");
+  };
+
   const httpRequest = async (url: string, options: HttpOptions = {}): Promise<HttpResponse> => {
     const method = options.method ?? "GET";
     const timeoutMs = options.timeoutMs ?? 5000;
@@ -403,6 +423,24 @@ export function createRealSys(): Sys {
     removeFile: async (path) => {
       await rm(path, { force: true });
     },
+    removeDir: (path) => rm(path, { recursive: true, force: true }),
+    removeAfterExit: (path) => {
+      try {
+        // 每秒试一次，最多 20 次。不用 PowerShell：没有控制台时它启动不了（实测）
+        const script = 'for /l %i in (1,1,20) do @if exist "%KITPORT_FILE%" (ping -n 2 127.0.0.1 >nul & del /f /q "%KITPORT_FILE%")';
+        Bun.spawn(["cmd", "/d", "/c", script], {
+          env: { ...process.env, KITPORT_FILE: path },
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
+          windowsHide: true,
+          windowsVerbatimArguments: true,
+          detached: true,
+        }).unref();
+      } catch {
+        // 只是在临时文件夹里多留一个文件
+      }
+    },
     exists: async (path) => {
       try {
         await access(path);
@@ -414,6 +452,7 @@ export function createRealSys(): Sys {
     readDir: (path) => readdir(path),
     isLink: (path) => lstat(path).then((s) => s.isSymbolicLink(), () => false),
     readRegistryValue,
+    writeRegistryDword,
     readUserEnv: async (name) => {
       if (platform !== "windows") return { value: "" };
       const res = await exec("powershell", ["-NoProfile", "-NonInteractive", "-Command", READ_USER_ENV_PS], {
