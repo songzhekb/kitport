@@ -26,7 +26,7 @@ curl -fsSL https://kitport.kelvoid.com/install.sh | sh
   runtime/bun(.exe)             Bun 运行时（官方签名），版本由发布文件决定
   lib/kp.js                     kp 本体
   bin/kp.cmd 或 bin/kp          启动脚本：bun --use-system-ca kp.js 参数…
-  backups/                      改用户 PATH / shell 配置前的备份（永不自动删除）；换掉清单文件前的备份 kitport-日期-时间.json（只留最近 1 份，0.4.5 起）
+  backups/                      改用户 PATH / shell 配置前的备份（平时不自动删除，kp uninstall 时删除）；换掉清单文件前的备份 kitport-日期-时间.json（只留最近 1 份，0.4.5 起）
   init-draft.json               kp sync 勾选好但还没保存时，记着勾了哪些（保存后删除）
   synced-kit.json               上次保存或同步时的清单，用来分清是哪台电脑改的，只存在本机；清单存成文件时，还记着最近 10 个版本（0.4.0 起）
   logs/                         最近 10 次安装每一项的用时，只存在本机
