@@ -80,6 +80,35 @@
     }
   }
 
+  # 用 Windows 自带的 XPRESS16K 压缩减少硬盘占用（约 155 MB → 91 MB；LZX 能到 76 MB，但要多等约 3 秒），文件内容和签名不变，运行时由系统在内存里解压。
+  # 已经压缩过的会很快跳过；压缩不了（不是 NTFS、文件被独占打开等）不影响安装
+  # 两个函数都把 $LASTEXITCODE 恢复成 0：脚本在用户的会话里运行，这里失败不算安装失败
+  function Compress-Exe([string]$path) {
+    $ErrorActionPreference = 'Continue'
+    Status '正在压缩 Bun，减少硬盘占用…'
+    try { & (Join-Path $env:SystemRoot 'System32\compact.exe') /c /exe:xpress16k /q $path 2>$null | Out-Null } catch {}
+    $global:LASTEXITCODE = 0
+  }
+
+  # 解压出 bun.exe 并返回它的路径。先用 Windows 自带的 tar（比 Expand-Archive 快约 1 秒）；老系统没有 tar 或解压失败时用 Expand-Archive
+  function Expand-Bun([string]$zip, [string]$dir) {
+    $tarDir = Join-Path $dir 'tar'
+    New-Item -ItemType Directory -Force -Path $tarDir | Out-Null
+    # 5.1 在 Stop 下会把 tar 的普通警告当成错误，只在运行 tar 时改成 Continue
+    $code = & {
+      $ErrorActionPreference = 'Continue'
+      try { & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $zip -C $tarDir 2>$null | Out-Null; $LASTEXITCODE } catch { 1 }
+    }
+    $global:LASTEXITCODE = 0
+    $exe = if ($code -eq 0) { Get-ChildItem -Path $tarDir -Recurse -Filter 'bun.exe' | Select-Object -First 1 } else { $null }
+    if (-not $exe) {
+      $zipDir = Join-Path $dir 'zip'
+      Expand-Archive -Path $zip -DestinationPath $zipDir -Force
+      $exe = Get-ChildItem -Path $zipDir -Recurse -Filter 'bun.exe' | Select-Object -First 1
+    }
+    $exe
+  }
+
   try {
     New-Item -ItemType Directory -Force -Path $tmp, $binDir, $libDir, $runtimeDir | Out-Null
 
@@ -100,23 +129,23 @@
       try { $haveBun = (& $bunExe --version 2>$null | Select-Object -First 1) } catch { $haveBun = $null }
     }
     if ($haveBun -eq $bunVersion) {
+      Compress-Exe $bunExe
       Done ('Bun       {0}' -f (Gray $bunVersion))
     } else {
       $zipName = 'bun-windows-x64-baseline.zip'
       $zipPath = Join-Path $tmp $zipName
-      Status ('正在下载 Bun {0}（运行 kp 需要，约 40 MB）…' -f $bunVersion)
+      Status ('正在下载 Bun {0}（运行 kp 需要）…' -f $bunVersion)
       $sums = Get-Text "$bunBase/bun-v$bunVersion/SHASUMS256.txt"
       Get-File "$bunBase/bun-v$bunVersion/$zipName" $zipPath
       Assert-Hash $zipPath (Find-Hash $sums $zipName) $zipName
-      $extractDir = Join-Path $tmp 'bun'
-      Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
-      $found = Get-ChildItem -Path $extractDir -Recurse -Filter 'bun.exe' | Select-Object -First 1
+      $found = Expand-Bun $zipPath (Join-Path $tmp 'bun')
       if (-not $found) { Fail ('{0} 里没有 bun.exe' -f $zipName) }
       try {
         Copy-Item -Path $found.FullName -Destination $bunExe -Force
       } catch {
         Fail ('无法替换 {0}：kp 可能正在运行，请关掉正在运行的 kp 后重试' -f $bunExe)
       }
+      Compress-Exe $bunExe
       Done ('Bun       {0}' -f (Gray $bunVersion))
     }
 
