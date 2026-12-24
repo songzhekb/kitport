@@ -7,18 +7,25 @@ export function fakeScreen(input: string, rows = 40) {
   const kept: string[] = [];
   const printed: string[] = [];
   const events: string[] = [];
+  /** 每一步和最后结果的标题 */
+  const steps: string[] = [];
   const screen: Screen = {
     columns: () => 80,
     rows: () => rows,
     draw(lines) {
       const text = Bun.stripANSI(lines.join("\n"));
-      if (lines.length === 1 && /^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] /.test(text)) busy.push(text.slice(2));
+      // 等待提示：动画后面空两格再写文字
+      const [, waiting] = /^ {2}\S+ *? {2}((?:正在|等待).*)$/.exec(text) ?? [];
+      if (lines.length === 1 && waiting !== undefined) busy.push(waiting);
       else frames.push(text);
       events.push("draw");
     },
     clear: () => void events.push("clear"),
     done: () => void kept.push(frames.at(-1)!),
     section: () => {},
+    step: (title, detail = "") => void steps.push(`${title} ${detail}`.trim()),
+    end: (title, detail = "") => void steps.push(`${title} ${detail}`.trim()),
+    indent: (text) => text,
     wrote: () => {},
     print: (lines) => void printed.push(Bun.stripANSI(lines.join("\n"))),
     readKeys: async (onKey) => {
@@ -29,5 +36,5 @@ export function fakeScreen(input: string, rows = 40) {
       throw new Error("没有结束");
     },
   };
-  return { screen, printed, frames, busy, kept, events };
+  return { screen, printed, frames, busy, kept, events, steps };
 }

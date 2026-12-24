@@ -11,13 +11,15 @@ export interface Note {
   value?: string;
 }
 
-/** 头尾固定、中间跟着 focus 滚动；窗口太矮时先去掉头部，再去掉尾部靠前的说明，保证不超过窗口高度 */
-export function fitPage(header: string[], body: string[], focus: number, footer: string[], rows: number): string[] {
+/** 头尾固定、中间跟着 focus 滚动；窗口太矮时先去掉头部，再去掉尾部靠前的说明，保证不超过窗口高度。title：focus 所在组的标题，滚动后看不到时放在第一行 */
+export function fitPage(header: string[], body: string[], focus: number, footer: string[], rows: number, title?: string): string[] {
   const room = Math.max(2, rows - 1);
   const minBody = Math.min(3, body.length);
   const head = header.length + footer.length + minBody > room ? [] : header;
   const foot = footer.slice(Math.max(0, footer.length - Math.max(1, room - head.length - minBody)));
-  return [...head, ...windowAround(body, focus, room - head.length - foot.length), ...foot];
+  const shown = windowAround(body, focus, room - head.length - foot.length);
+  if (title !== undefined && shown.length > 1 && !shown.includes(title)) shown[0] = title;
+  return [...head, ...shown, ...foot];
 }
 
 export function noteLines(notes: Note[], columns: number): string[] {
@@ -39,8 +41,8 @@ export function noteLines(notes: Note[], columns: number): string[] {
 export interface PickRow {
   name: string;
   detail?: string;
-  /** 和上一行不同时，先显示一行小标题 */
-  group: string;
+  /** 和上一行不同时，先显示一行小标题；都不写时没有标题 */
+  group?: string;
 }
 
 export interface PickListOptions<T extends PickRow> {
@@ -48,22 +50,35 @@ export interface PickListOptions<T extends PickRow> {
   subtitle?: string;
   rows: T[];
   picked: Set<T>;
-  /** 回车做什么，如「下一步」 */
-  enter: string;
+  /** 回车做什么，如「下一步」；随勾选变化时写成函数 */
+  enter: string | (() => string);
+  /** q 做什么，默认「取消」 */
+  quit?: string;
   /** 根据当前勾选显示的说明 */
   notes?: () => Note[];
   /** 列表可能很长：可以搜索（/）和全选（a），也可以一项都不选 */
   long?: boolean;
+  /** long 时能不能搜索，默认能 */
+  search?: boolean;
   /** 可以一项都不选 */
   allowEmpty?: boolean;
   /** 默认不显示的行，按 h 显示后也可以勾选；勾选过的一直显示 */
   more?: T[];
+  /** 按空格切换某一行之后：可以接着改 picked，如二选一、跟着软件一起取消 */
+  onToggle?: (row: T) => void;
+  /** 按 a 时怎么改 picked；shown 是现在看得到的行。不写时全部勾选，已经全勾时全部取消 */
+  onToggleAll?: (shown: T[]) => void;
+  /** 全部行（包括 more）的顺序，more 可以排在自己的组里；这时滚动后仍显示当前组的标题。不写时 more 在最后 */
+  order?: T[];
+  /** 操作提示一行放不下时，回车和 q 另起一行，不会被截掉 */
+  wrapKeys?: boolean;
 }
 
 /** 勾选列表。onKey 返回 next（已勾选至少一项，long 时可以不选）或 cancel；其他按键在里面处理，由调用方重画 */
 export function createPickList<T extends PickRow>(screen: Screen, options: PickListOptions<T>) {
-  const { picked, more = [] } = options;
-  const rows = [...options.rows, ...more];
+  const { picked, more = [], order } = options;
+  const rows = order ?? [...options.rows, ...more];
+  const search = options.long && options.search !== false;
   const width = columnWidth(rows.map((r) => r.name));
   let cursor = 0;
   let hint = "";
@@ -71,14 +86,28 @@ export function createPickList<T extends PickRow>(screen: Screen, options: PickL
   let typing = false;
   let showMore = false;
   const visible = () => rows.filter((r) => (showMore || !more.includes(r) || picked.has(r)) && `${r.name} ${r.detail ?? ""}`.toLowerCase().includes(query.toLowerCase()));
+  /** more 排在中间时，前面的行出现或消失后，光标还在原来那一行 */
+  const stay = (row: T | undefined) => {
+    if (!order) return;
+    const next = visible();
+    const index = row ? next.indexOf(row) : -1;
+    cursor = index >= 0 ? index : Math.min(cursor, Math.max(0, next.length - 1));
+  };
   return {
     draw(): void {
       screen.section();
       const body: string[] = [];
       let focus = 0;
       const shown = visible();
+      // 窗口够高时，组和组之间空一行
+      const groups = shown.filter((r, i) => r.group !== undefined && r.group !== shown[i - 1]?.group).length;
+      const notes = noteLines(options.notes?.() ?? [], screen.columns());
+      const roomy = groups > 0 && shown.length + groups * 2 + notes.length + 6 < screen.rows();
       for (const [i, row] of shown.entries()) {
-        if (row.group !== shown[i - 1]?.group) body.push(`  ${gray(row.group)}`);
+        if (row.group !== undefined && row.group !== shown[i - 1]?.group) {
+          if (roomy) body.push("");
+          body.push(`  ${accent(row.group)}`);
+        }
         if (i === cursor) focus = body.length;
         const name = padTo(row.name, width);
         const detail = row.detail ?? "";
@@ -86,27 +115,30 @@ export function createPickList<T extends PickRow>(screen: Screen, options: PickL
         const text = picked.has(row) ? `${accent("●")} ${name}${gray(detail)}` : gray(`○ ${name}${detail}`);
         body.push(`${i === cursor ? accent("❯") : " "} ${text}`);
       }
-      const notes = noteLines(options.notes?.() ?? [], screen.columns());
       if (shown.length === 0) body.push(`  ${gray("没有找到")}`);
       const keys = typing
         ? ["输入文字筛选", "回车 确定", "Esc 清除"]
         : [
             "↑↓ 移动",
             "空格 勾选",
-            ...(options.long ? ["a 全选", "/ 搜索"] : []),
+            ...(options.long ? ["a 全选"] : []),
+            ...(search ? ["/ 搜索"] : []),
             ...(more.length > 0 ? [showMore ? "h 收起" : `h 显示隐藏的 ${more.length} 项`] : []),
-            `回车 ${options.enter}`,
-            "q 取消",
+            `回车 ${typeof options.enter === "string" ? options.enter : options.enter()}`,
+            `q ${options.quit ?? "取消"}`,
           ];
+      const tooWide = Bun.stringWidth(`  ${keys.join("   ")}`, { ambiguousIsNarrow: false }) > screen.columns() - 1;
+      const keyRows = options.wrapKeys && tooWide ? [keys.slice(0, -2), keys.slice(-2)] : [keys];
       const header = [`  ${bold(options.title)}${options.subtitle ? `   ${gray(options.subtitle)}` : ""}`];
       const footer = [
         "",
         ...notes,
         ...(typing || query ? [`  搜索：${query}${typing ? gray("▏") : ""}`] : []),
         `  ${hint ? yellow(hint) : `已选 ${picked.size} 项`}`,
-        `  ${gray(keys.join("   "))}`,
+        ...keyRows.map((k) => `  ${gray(k.join("   "))}`),
       ];
-      screen.draw(fitPage(header, body, focus, footer, screen.rows()));
+      const group = order && shown[cursor]?.group;
+      screen.draw(fitPage(header, body, focus, footer, screen.rows(), group === undefined ? undefined : `  ${accent(group)}`));
     },
     onKey(key: string): "next" | "cancel" | undefined {
       hint = "";
@@ -131,16 +163,24 @@ export function createPickList<T extends PickRow>(screen: Screen, options: PickL
       if (key.toLowerCase() === "q" || key === "escape" || key === "ctrl-c" || key === "close") return "cancel";
       if (key === "up") cursor = Math.max(0, (cursor + shown.length - 1) % Math.max(1, shown.length));
       else if (key === "down") cursor = (cursor + 1) % Math.max(1, shown.length);
-      else if (key === "space" && row) picked.has(row) ? picked.delete(row) : picked.add(row);
-      else if (options.long && key === "/") [typing, query, cursor] = [true, "", 0];
+      else if (key === "space" && row) {
+        picked.has(row) ? picked.delete(row) : picked.add(row);
+        options.onToggle?.(row);
+        stay(row);
+      }
+      else if (search && key === "/") [typing, query, cursor] = [true, "", 0];
       else if (options.long && key === "a") {
         const all = shown.every((r) => picked.has(r));
-        for (const r of shown) all ? picked.delete(r) : picked.add(r);
+        if (options.onToggleAll) options.onToggleAll(shown);
+        else for (const r of shown) all ? picked.delete(r) : picked.add(r);
+        stay(row);
       } else if (more.length > 0 && key === "h") {
         showMore = !showMore;
         // 显示时跳到这一组，收起时光标不超出列表
         const next = visible();
-        cursor = showMore ? Math.max(0, next.findIndex((r) => more.includes(r))) : Math.min(cursor, Math.max(0, next.length - 1));
+        if (showMore) cursor = Math.max(0, next.findIndex((r) => (order ? !shown.includes(r) : more.includes(r))));
+        else if (order) stay(row);
+        else cursor = Math.min(cursor, Math.max(0, next.length - 1));
       }
       else if (key === "enter") {
         if (picked.size > 0 || options.long || options.allowEmpty) return "next";
@@ -169,7 +209,8 @@ export interface ChoiceOptions<T extends ChoiceRow> {
 
 /** 单选列表：光标移到哪就选中哪。取消时返回 undefined */
 export async function pickOne<T extends ChoiceRow>(screen: Screen, { title, rows, selected, enter, notes }: ChoiceOptions<T>): Promise<T | undefined> {
-  const width = columnWidth(rows.map((r) => r.name));
+  // 都没有补充说明时不用对齐
+  const width = rows.some((r) => r.detail) ? columnWidth(rows.map((r) => r.name)) : 0;
   let cursor = Math.max(0, rows.indexOf(selected));
   const draw = () => {
     const row = rows[cursor]!;
@@ -199,7 +240,12 @@ export async function pickOne<T extends ChoiceRow>(screen: Screen, { title, rows
 
 export const columnWidth = (texts: string[]) => Math.max(0, ...texts.map((t) => Bun.stringWidth(t))) + 3;
 
-const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+const SPINNER = [..."⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"];
+/** 查找和读取有自己的动画，其他都用 SPINNER。帧来自 CLI kit（github.com/benjilx/cli-kit，MIT，见 THIRD_PARTY.md） */
+const MOTIONS: [text: RegExp, ms: number, frames: string[]][] = [
+  [/读取/, 200, ["▬╍╍╍", "╍▬╍╍", "╍╍▬╍", "╍╍╍▬", "╍╍╍╍"]],
+  [/查找|查看|检查|扫描/, 100, ["●···", "·●··", "··●·", "···●", "···●", "··●·", "·●··", "●···"]],
+];
 const TICK_MS = 80;
 const spinnerAt = (frame: number) => accent(SPINNER[frame % SPINNER.length]!);
 
@@ -318,7 +364,10 @@ export function createProgressView(list: ProgressRow[], screen: Screen, options:
 /** 一行等待提示，做完后擦掉 */
 export function startSpinner(screen: Screen, text: string): { set: (text: string) => void; stop: () => void } {
   let frame = 0;
-  const render = () => screen.draw([`${spinnerAt(frame)} ${gray(text)}`]);
+  const render = () => {
+    const [, ms, frames] = MOTIONS.find(([pattern]) => pattern.test(text)) ?? [undefined, TICK_MS, SPINNER];
+    screen.draw([`  ${accent(frames[Math.floor((frame * TICK_MS) / ms) % frames.length]!)}  ${gray(text)}`]);
+  };
   render();
   const timer = setInterval(() => {
     frame++;

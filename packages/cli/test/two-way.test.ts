@@ -1,0 +1,830 @@
+// 几台模拟电脑只运行 kp sync：两边的变化放在一页里，先还原、再保存
+import { describe, expect, test } from "bun:test";
+import { formatBundle, formatStored, parseBundle, readLastManifest, readSyncedKit, saveInitDraft, saveLastManifest, saveSyncedKit, type ExecResult, type KitBundle } from "@kitport/core";
+import { simulatedMachine, type FakeRepos } from "../../../scripts/demo.ts";
+import { runCli } from "../src/main.ts";
+import { fakeScreen } from "./fake-screen.ts";
+
+type Machine = ReturnType<typeof simulatedMachine>;
+
+const WHAT = "要做什么？";
+const SAVE = "保存本机的软件和环境配置";
+const RESTORE = "还原到本机";
+const FROM = "清单保存在哪里？";
+const TO = "保存到哪里？";
+const PICK = "选择要保存的软件和设置";
+const FIRST = "选择要还原的内容";
+const NO_FILE = "没有找到新的清单文件";
+/** 同步的那一页，标题随内容变 */
+const SYNC = "同步";
+const SYNC_TITLES = ["清单有更新", "本机有变化", "清单和本机都有变化", "没有新的变化，这些还没有同步", "有几项需要你选择"];
+
+const DOCKER = "Docker.DockerDesktop";
+const ZED_APP = "ZedIndustries.Zed";
+const OBSIDIAN = "Obsidian.Obsidian";
+const ZED = "C:\\Users\\demo\\AppData\\Roaming\\Zed\\settings.json";
+const KIT_FILE = "C:\\Users\\demo\\Documents\\kitport.json";
+const DOWNLOADED = "C:\\Users\\demo\\Downloads\\kitport.json";
+const SAME = "✓ 软件和设置都和清单一致";
+
+/** 每一页怎么操作：单选页写选哪一行；勾选页写要切换哪几行，同名的写成「组/名称」；q 是取消，h 先显示隐藏的，函数在按键前运行，没写的直接回车 */
+type Step = string | string[] | (() => void | Promise<void>);
+/** 同一页出现几次、每次操作不同时，写成 { first, then } */
+type Steps = Record<string, Step | { first: Step; then: Step }>;
+
+const GROUPS: Record<string, string> = { 还原到本机: "还原", "两边都改过，选一个": "冲突", 保存到清单: "保存", 从清单删除: "删除", [NO_FILE]: "文件" };
+const rowsOf = (page: string) => {
+  let group = "";
+  return page.split("\n").slice(1).flatMap((l) => {
+    const [, cursor, mark, name, detail] = /^([❯ ]) ([●○]) (.+?)(?: {3,}(.*))?$/.exec(l) ?? [];
+    if (!mark) {
+      group = GROUPS[l.trim()] ?? group;
+      return [];
+    }
+    return [{ on: mark === "●", focused: cursor === "❯", name: name!.trim(), detail: detail?.trim() ?? "", group }];
+  });
+};
+
+/** screen 为 false 时是显示不了勾选页的终端 */
+async function kp(sys: Machine, steps: Steps = {}, args: string[] = ["sync"], { screen: withScreen = true } = {}) {
+  const lines: string[] = [];
+  const pages: { title: string; first: string }[] = [];
+  const { screen, frames } = fakeScreen("");
+  // runCli 会把抛出的错误变成退出码 1，所以另外记下来
+  let problem: string | undefined;
+  const stop = (reason: string): never => {
+    problem ??= reason;
+    throw new Error(reason);
+  };
+  const used = new Set<string>();
+  screen.readKeys = async (onKey) => {
+    if (pages.length > 12) stop("页面没完没了");
+    let first = frames.at(-1)!;
+    const text = first.split("\n")[0]!.trim();
+    const title = SYNC_TITLES.includes(text) ? SYNC : text;
+    pages.push({ title, first });
+    used.add(title);
+    const given = steps[title];
+    const step = typeof given === "object" && !Array.isArray(given) ? (pages.filter((p) => p.title === title).length === 1 ? given.first : given.then) : given;
+    if (typeof step === "function") await step();
+    if (step === "q") return fakeScreen("q").screen.readKeys(onKey);
+    const wanted = Array.isArray(step) ? [...step] : typeof step === "string" ? [step] : [];
+    if (wanted[0] === "h") {
+      wanted.shift();
+      onKey("h");
+      first = frames.at(-1)!;
+      pages.at(-1)!.first = first;
+    }
+    const rows = rowsOf(first);
+    let at = Math.max(0, rows.findIndex((r) => r.focused));
+    let keys = "";
+    for (const name of wanted) {
+      const to = rows.findIndex((r) => r.name === name || `${r.group}/${r.name}` === name);
+      if (to < 0) stop(`没有「${name}」这一行：\n${first}`);
+      keys += (to < at ? "\x1b[A" : "\x1b[B").repeat(Math.abs(to - at)) + (Array.isArray(step) ? " " : "");
+      at = to;
+    }
+    return fakeScreen(`${keys}\r`).screen.readKeys(onKey);
+  };
+  const say = (t: string) => void lines.push(t);
+  const ask = async (prompt: string) => {
+    if (withScreen) stop(`有画面时不应该用文字提问：${prompt}`);
+    // 文字版的单选：选还原、GitHub；其他直接回车
+    const title = lines.at(-1) ?? "";
+    say(prompt);
+    return title.startsWith(WHAT) || title.startsWith(FROM) ? "2" : "";
+  };
+  const code = await runCli(args, sys, { out: say, err: say, ask, isInteractive: () => true, ...(withScreen && { screen }) });
+  expect(problem).toBeUndefined();
+  // 写了却没有出现的页，说明流程和预期不同
+  expect(Object.keys(steps).filter((t) => !used.has(t))).toEqual([]);
+  const text = lines.join("\n");
+  const page = (title: string) => pages.find((p) => p.title === title)?.first;
+  const rows = rowsOf(page(SYNC) ?? "").map((r) => `${r.group} ${r.on ? "●" : "○"} ${r.name}${r.detail ? ` | ${r.detail}` : ""}`);
+  return { code, text, titles: pages.map((p) => p.title), page, rows };
+}
+
+const install = (sys: Machine, id: string) => sys.exec("winget", ["install", "--id", id]);
+const remove = (sys: Machine, id: string) => sys.exec("winget", ["uninstall", "--id", id]);
+const has = async (sys: Machine, id: string) => {
+  await sys.exec("winget", ["export", "-o", "C:\\list.json"]);
+  return (await sys.readFile("C:\\list.json")).includes(id.toLowerCase());
+};
+const theme = async (sys: Machine) => JSON.parse(await sys.readFile(ZED)).theme;
+const setTheme = (sys: Machine, name: string) => sys.writeFile(ZED, JSON.stringify({ theme: name }));
+
+/** 装好 gh 并登录的电脑 */
+async function pc(repos: FakeRepos, scenario = "new") {
+  const sys = simulatedMachine(scenario, 0, repos);
+  await install(sys, "GitHub.cli");
+  await sys.exec("gh", ["auth", "login"]);
+  return sys;
+}
+const REPO = "alice/my-kit";
+const DESCRIPTION = "我的开发环境清单（由 kitport 创建）";
+const kitOf = (repos: FakeRepos) => repos.get(REPO)!.file!;
+const savedTheme = (repos: FakeRepos) => JSON.parse(repos.get(REPO)!.settings!).apps.find((a: { app: string }) => a.app === "zed")?.files["settings.json"].theme;
+/** 仓库里每个文件的文字；有没有写过另看 writes */
+const snapshot = (repos: FakeRepos) => structuredClone(repos.get(REPO)!);
+const writes = (sys: Machine) => sys.execCalls.filter((c) => c.command === "gh" && c.args.includes("--method")).length;
+/** kp 在本机的记录 */
+const records = (sys: Machine) => Object.fromEntries([...sys.files].filter(([f]) => /synced|choices|draft/.test(f)));
+
+/** A 有 Zed 和主题，已经存到 GitHub */
+async function saved() {
+  const repos: FakeRepos = new Map();
+  const a = await pc(repos);
+  await install(a, ZED_APP);
+  await setTheme(a, "One Dark");
+  expect((await kp(a, { [WHAT]: SAVE, [TO]: "GitHub" })).code).toBe(0);
+  return { repos, a };
+}
+/** B 从清单还原过，两边已经一样 */
+async function pair() {
+  const { repos, a } = await saved();
+  const b = await pc(repos);
+  await kp(b, { [WHAT]: RESTORE });
+  await kp(b);
+  return { repos, a, b };
+}
+
+describe("第一次用", () => {
+  test("先问保存还是还原；还原时只找到一份清单就不问在哪里", async () => {
+    const { repos } = await saved();
+    const sys = await pc(repos);
+    const quit = await kp(sys, { [WHAT]: "q" });
+    expect(quit).toMatchObject({ code: 0, text: "已取消，本机没有改动。", titles: [WHAT] });
+    expect(quit.page(WHAT)).toBe(["  要做什么？", "❯ ● 保存本机的软件和环境配置", "  ○ 还原到本机", "", "  ↑↓ 选择   回车 下一步   q 取消"].join("\n"));
+    expect((await kp(sys, { [WHAT]: RESTORE, [FIRST]: "q" })).titles).toEqual([WHAT, FIRST]);
+    expect((await kp(sys, { [TO]: "q" })).titles).toEqual([WHAT, PICK, TO]);
+  });
+
+  test("「下载」和 GitHub 都有清单，或都没有：问在哪里", async () => {
+    const { repos } = await saved();
+    const both = await pc(repos);
+    await both.writeFile(DOWNLOADED, formatBundle({ kit: "schema_version: 1\n", id: "x" }));
+    expect((await kp(both, { [WHAT]: RESTORE, [FROM]: "q" })).titles).toEqual([WHAT, FROM]);
+    expect((await kp(simulatedMachine("new", 0), { [WHAT]: RESTORE, [FROM]: "q" })).titles).toEqual([WHAT, FROM]);
+  });
+
+  test("自动找到的不是要用的：在同一页里改选别的，不用加参数", async () => {
+    const { repos } = await saved();
+    const sys = await pc(repos);
+    const { titles, page } = await kp(sys, { [WHAT]: RESTORE, [FIRST]: ["选择其他清单"], [FROM]: "GitHub", "用哪份清单？": "q" });
+    expect(titles).toEqual([WHAT, FIRST, FROM, "用哪份清单？"]);
+    expect(page("用哪份清单？")).toContain("其他 GitHub 账号");
+    expect(await has(sys, ZED_APP)).toBe(false);
+  });
+
+  test("还原时按 q：不记住那份清单，下次照样自动找到", async () => {
+    const { repos } = await saved();
+    const sys = await pc(repos);
+    await saveLastManifest(sys, undefined);
+    for (let i = 0; i < 2; i++) expect((await kp(sys, { [WHAT]: RESTORE, [FIRST]: "q" })).titles).toEqual([WHAT, FIRST]);
+    expect(await readLastManifest(sys)).toBeUndefined();
+  });
+
+  test("记住的是团队清单：当作第一次，不会存到团队的仓库", async () => {
+    const repos: FakeRepos = new Map([["team/kit", { description: "", file: "schema_version: 1\npackages:\n  jq: { winget: jqlang.jq }\n" }]]);
+    const sys = await pc(repos);
+    await saveLastManifest(sys, "github:team/kit");
+    const { page } = await kp(sys, { [WHAT]: "q" });
+    expect(rowsOf(page(WHAT)!)[0]).toMatchObject({ name: SAVE, focused: true });
+  });
+
+  test("有没保存的草稿：停在保存", async () => {
+    const { a } = await saved();
+    await saveInitDraft(a, { choices: { "app:msstore:9p1wxpkb68kx": true } });
+    expect(rowsOf((await kp(a, { [WHAT]: "q" })).page(WHAT)!).find((r) => r.focused)!.name).toBe(SAVE);
+  });
+
+  test("本机原有的不列出，只说一句有几项；以后按 h 可以选；之后新装的才列出", async () => {
+    const { repos } = await saved();
+    // 清单里是 node 22，本机用 nvm 的 20：也是原来就有的，不是升级
+    repos.get(REPO)!.file += '\nruntimes:\n  node: "22.11.0"\n';
+    const b = await pc(repos, "nvm");
+    await install(b, DOCKER);
+    await install(b, OBSIDIAN);
+    const before = snapshot(repos);
+    const first = await kp(b, { [WHAT]: RESTORE });
+    const second = await kp(b);
+    expect(second.rows.filter((r) => r.startsWith("保存"))).toEqual([]);
+    expect(`${first.text}\n${second.text}`.match(/本机另外有 3 项没有存到清单，以后同步时按 h 可以选/g)).toHaveLength(1);
+    expect(snapshot(repos)).toEqual(before);
+    // nvm 管理的 node 版本不同：装了也用不上，不会每次都弹出来
+    expect((await kp(b)).titles).toEqual([]);
+
+    await install(b, "Git.Git");
+    expect((await kp(b)).rows).toContain("保存 ● Git | 新装的");
+    expect(kitOf(repos)).not.toContain("docker");
+    await setTheme(b, "Ayu");
+    await kp(b, { [SYNC]: ["h", "Docker Desktop"] });
+    expect(kitOf(repos)).toContain("docker");
+    expect(kitOf(repos)).not.toContain("obsidian");
+  });
+
+  test("还原之后、下一次 kp sync 之前新装的，也要列出", async () => {
+    const { repos } = await saved();
+    const b = await pc(repos);
+    await kp(b, { [WHAT]: RESTORE });
+    await install(b, DOCKER);
+    expect((await kp(b)).rows).toEqual(["保存 ● Docker Desktop | 新装的"]);
+  });
+});
+
+describe("平时只有一页", () => {
+  test("完整画面", async () => {
+    const { a, b } = await pair();
+    await install(b, OBSIDIAN);
+    await kp(b);
+    await install(a, DOCKER);
+    const { page } = await kp(a);
+    expect(page(SYNC)).toBe(
+      ["  清单和本机都有变化", "", "  还原到本机", "❯ ● Obsidian         其他电脑新加", "", "  保存到清单", "  ● Docker Desktop   新装的", "", "  弹出管理员授权时请选「是」", "  已选 2 项", "  ↑↓ 移动   空格 勾选   a 全选   h 显示隐藏的 1 项   回车 同步   q 取消"].join("\n"),
+    );
+  });
+
+  test("A 新装、改设置，B 拿到；反过来也一样；刚拿来的不会又被存回去", async () => {
+    const { repos, a, b } = await pair();
+    expect([await has(b, ZED_APP), await theme(b)]).toEqual([true, "One Dark"]);
+    await install(a, DOCKER);
+    await setTheme(a, "Ayu");
+    const fromA = await kp(a);
+    expect(fromA).toMatchObject({ code: 0, titles: [SYNC], rows: ["保存 ● Docker Desktop | 新装的", "保存 ● Zed 的设置 | 改过"] });
+    expect(fromA.text).toEndWith("✓ 已保存到清单：Docker Desktop、Zed 的设置");
+    expect(kitOf(repos)).toContain("docker");
+
+    const gotB = await kp(b);
+    expect(gotB).toMatchObject({ code: 0, titles: [SYNC], rows: ["还原 ● Docker Desktop | 其他电脑新加", "还原 ● Zed 的设置 | 其他电脑改过"] });
+    expect([await has(b, DOCKER), await theme(b)]).toEqual([true, "Ayu"]);
+
+    await install(b, OBSIDIAN);
+    await setTheme(b, "Gruvbox");
+    expect((await kp(b)).rows).toEqual(["保存 ● Obsidian | 新装的", "保存 ● Zed 的设置 | 改过"]);
+    await kp(a);
+    expect([await has(a, OBSIDIAN), await theme(a)]).toEqual([true, "Gruvbox"]);
+    for (const sys of [a, b]) expect((await kp(sys)).titles).toEqual([]);
+  });
+
+  test("两边都有变化：一次做完，两边都不丢", async () => {
+    const { repos, a, b } = await pair();
+    await setTheme(b, "B");
+    await kp(b);
+    await install(a, DOCKER);
+    const { titles, rows } = await kp(a);
+    expect({ titles, rows }).toEqual({ titles: [SYNC], rows: ["还原 ● Zed 的设置 | 其他电脑改过", "保存 ● Docker Desktop | 新装的"] });
+    expect([await theme(a), savedTheme(repos)]).toEqual(["B", "B"]);
+    expect(kitOf(repos)).toContain("docker");
+  });
+
+  test("都没有变化：不出现页面，仓库一次也不写", async () => {
+    const { repos, a, b } = await pair();
+    const before = snapshot(repos);
+    for (const sys of [a, b, a]) {
+      const count = writes(sys);
+      const { code, titles, text } = await kp(sys);
+      expect({ code, titles, wrote: writes(sys) - count }).toEqual({ code: 0, titles: [], wrote: 0 });
+      expect(text).toEndWith(SAME);
+    }
+    expect(snapshot(repos)).toEqual(before);
+  });
+
+  test("三台：别的电脑删掉的不会被加回，也不会被卸载", async () => {
+    const { repos, a, b } = await pair();
+    const c = await pc(repos);
+    await kp(c, { [WHAT]: RESTORE });
+    await install(a, DOCKER);
+    await kp(a);
+    for (const sys of [b, c]) await kp(sys);
+    await remove(a, DOCKER);
+    await kp(a, { [SYNC]: ["Docker Desktop"] });
+    expect(kitOf(repos)).not.toContain("docker");
+    for (const sys of [b, c]) {
+      for (let i = 0; i < 2; i++) expect((await kp(sys)).titles).toEqual([]);
+      expect(kitOf(repos)).not.toContain("docker");
+      expect(await has(sys, DOCKER)).toBe(true);
+    }
+  });
+});
+
+describe("没有勾的：每次都列出来，默认不勾，想要时再勾", () => {
+  test("其他电脑新加的：不装，也不从清单删掉", async () => {
+    const { repos, a, b } = await pair();
+    await install(a, DOCKER);
+    await kp(a);
+    await kp(b, { [SYNC]: ["Docker Desktop"] });
+    for (let i = 0; i < 2; i++) expect(await kp(b)).toMatchObject({ titles: [SYNC], rows: ["还原 ○ Docker Desktop | 本机没装"] });
+    expect(await has(b, DOCKER)).toBe(false);
+    expect(kitOf(repos)).toContain("docker");
+    await kp(b, { [SYNC]: ["Docker Desktop"] });
+    expect(await has(b, DOCKER)).toBe(true);
+    expect((await kp(b)).titles).toEqual([]);
+  });
+
+  test("其他电脑改过的设置：不还原，也不会被本机旧的盖掉；其他电脑又改了，重新默认勾选", async () => {
+    const { repos, a, b } = await pair();
+    await setTheme(a, "Ayu");
+    await kp(a);
+    await kp(b, { [SYNC]: ["Zed 的设置"] });
+    expect((await kp(b)).rows).toEqual(["还原 ○ Zed 的设置 | 其他电脑改过"]);
+    expect([await theme(b), savedTheme(repos)]).toEqual(["One Dark", "Ayu"]);
+    await setTheme(a, "Gruvbox");
+    await kp(a);
+    expect((await kp(b)).rows).toEqual(["还原 ● Zed 的设置 | 其他电脑改过"]);
+    expect(await theme(b)).toBe("Gruvbox");
+  });
+
+  test("本机新装的、改过的：不存；又改了一次，重新默认勾选", async () => {
+    const { repos, a } = await saved();
+    await install(a, DOCKER);
+    await setTheme(a, "Ayu");
+    const before = snapshot(repos);
+    expect((await kp(a, { [SYNC]: ["Docker Desktop", "Zed 的设置"] })).code).toBe(0);
+    for (let i = 0; i < 2; i++) expect((await kp(a)).rows).toEqual(["保存 ○ Docker Desktop | 新装的", "保存 ○ Zed 的设置 | 改过"]);
+    expect([snapshot(repos), await theme(a)]).toEqual([before, "Ayu"]);
+    await setTheme(a, "Gruvbox");
+    expect((await kp(a)).rows).toEqual(["保存 ○ Docker Desktop | 新装的", "保存 ● Zed 的设置 | 改过"]);
+    expect([savedTheme(repos), kitOf(repos).includes("docker")]).toEqual(["Gruvbox", false]);
+    await kp(a, { [SYNC]: ["Docker Desktop"] });
+    expect(kitOf(repos)).toContain("docker");
+    expect((await kp(a)).titles).toEqual([]);
+  });
+
+  /** 装好 node 20.11.0 并存进清单 */
+  const withNode = async () => {
+    const { repos, a } = await saved();
+    await install(a, "jdx.mise");
+    await a.writeUserEnv("Path", "C:\\Users\\demo\\AppData\\Local\\mise\\shims", "ExpandString");
+    await a.refreshPath();
+    await a.exec("mise", ["use", "--global", "node@20.11.0"]);
+    await kp(a);
+    expect(kitOf(repos)).toContain('node: "20.11.0"');
+    const useNode = async (from: string, to: string) => {
+      await a.exec("mise", ["uninstall", `node@${from}`]);
+      await a.exec("mise", ["use", "--global", `node@${to}`]);
+    };
+    return { repos, a, useNode };
+  };
+
+  test("升级的：仓库里还是原来的版本，同时勾选的照常存", async () => {
+    const { repos, a, useNode } = await withNode();
+    await useNode("20.11.0", "20.12.0");
+    await install(a, DOCKER);
+    const first = await kp(a, { [SYNC]: ["node"] });
+    expect(first.rows).toEqual(["保存 ● Docker Desktop | 新装的", "保存 ● node | 20.11.0 → 20.12.0"]);
+    expect(kitOf(repos)).toContain('node: "20.11.0"');
+    expect(kitOf(repos)).toContain("docker");
+    expect((await kp(a, { [SYNC]: ["node"] })).rows).toEqual(["保存 ○ node | 20.11.0 → 20.12.0"]);
+    expect(kitOf(repos)).toContain('node: "20.12.0"');
+  });
+
+  test("换了大版本：列成升级，存完清单里只有新的，本机不会被装回旧的", async () => {
+    const { repos, a, useNode } = await withNode();
+    await useNode("20.11.0", "22.11.0");
+    a.execCalls.length = 0;
+    expect((await kp(a, { [SYNC]: ["node"] })).rows).toEqual(["保存 ● node | 20.11.0 → 22.11.0"]);
+    expect(kitOf(repos)).toContain('node: "20.11.0"');
+    expect((await kp(a, { [SYNC]: ["node"] })).rows).toEqual(["保存 ○ node | 20.11.0 → 22.11.0"]);
+    expect(kitOf(repos)).toContain('node: "22.11.0"');
+    expect(a.execCalls.some((c) => c.command === "mise" && c.args.includes("node@20.11.0"))).toBe(false);
+  });
+});
+
+describe("本机卸载了", () => {
+  test("列在「从清单删除」，默认不勾：清单保留，不会装回来；勾上才删除，其他电脑上的不动", async () => {
+    for (const tick of [false, true]) {
+      const { repos, a, b } = await pair();
+      await remove(a, ZED_APP);
+      await a.removeFile(ZED);
+      // 同时有别的要存：没勾的也不能跟着删掉
+      await install(a, DOCKER);
+      const { rows, code, text } = await kp(a, tick ? { [SYNC]: ["Zed"] } : {});
+      expect({ code, rows }).toEqual({ code: 0, rows: ["保存 ● Docker Desktop | 新装的", "删除 ○ Zed | 本机已卸载"] });
+      expect(text.includes("✓ 已从清单删除：Zed")).toBe(tick);
+      expect(kitOf(repos)).toContain("docker");
+      expect(kitOf(repos).includes("zed:")).toBe(!tick);
+      expect((await kp(a)).rows).toEqual(tick ? [] : ["还原 ○ Zed | 本机没装"]);
+      expect(await has(a, ZED_APP)).toBe(false);
+      await kp(b);
+      expect(await has(b, ZED_APP)).toBe(true);
+    }
+  });
+
+  test("没删的以后随时能装回来，设置跟着还原；再卸载会再列出", async () => {
+    const { repos, a } = await pair();
+    const before = snapshot(repos);
+    await remove(a, ZED_APP);
+    await a.removeFile(ZED);
+    expect((await kp(a, { [SYNC]: "q" })).rows).toEqual(["删除 ○ Zed | 本机已卸载"]);
+    expect((await kp(a)).rows).toEqual(["删除 ○ Zed | 本机已卸载"]);
+    expect((await kp(a, { [SYNC]: ["Zed"] })).rows).toEqual(["还原 ○ Zed | 本机没装"]);
+    expect([await has(a, ZED_APP), await theme(a)]).toEqual([true, "One Dark"]);
+    expect((await kp(a)).titles).toEqual([]);
+    expect(snapshot(repos)).toEqual(before);
+    await remove(a, ZED_APP);
+    expect((await kp(a)).rows).toEqual(["删除 ○ Zed | 本机已卸载"]);
+  });
+
+  test("以后想从清单删除：按 h 能找到，和装回来二选一", async () => {
+    const { repos, a } = await pair();
+    await remove(a, ZED_APP);
+    await kp(a);
+    const { rows } = await kp(a, { [SYNC]: ["h", "还原/Zed", "删除/Zed"] });
+    expect(rows).toEqual(["还原 ○ Zed | 本机没装", "删除 ○ Zed | 本机没装"]);
+    expect(await has(a, ZED_APP)).toBe(false);
+    expect(kitOf(repos)).not.toContain("zed:");
+    expect((await kp(a)).titles).toEqual([]);
+  });
+
+  test("一次卸载几个：分别勾选", async () => {
+    const { repos, a } = await pair();
+    await install(a, DOCKER);
+    await kp(a);
+    for (const id of [DOCKER, ZED_APP]) await remove(a, id);
+    expect((await kp(a, { [SYNC]: ["Docker Desktop"] })).rows).toEqual(["删除 ○ Docker Desktop | 本机已卸载", "删除 ○ Zed | 本机已卸载"]);
+    expect(kitOf(repos)).toContain("zed:");
+    expect(kitOf(repos)).not.toContain("docker");
+    expect((await kp(a)).rows).toEqual(["还原 ○ Zed | 本机没装"]);
+  });
+
+  test("从清单删除软件时，本机还留着设置文件：清单里它的设置也删，不会又存回去；重新装上后都能再存", async () => {
+    const { repos, a } = await pair();
+    await remove(a, ZED_APP);
+    await kp(a, { [SYNC]: ["Zed"] });
+    expect(kitOf(repos)).not.toContain("zed:");
+    expect(savedTheme(repos)).toBeUndefined();
+    expect(await theme(a)).toBe("One Dark");
+    expect((await kp(a)).titles).toEqual([]);
+    expect(savedTheme(repos)).toBeUndefined();
+    await install(a, ZED_APP);
+    expect((await kp(a)).rows).toContain("保存 ● Zed 的设置 | 还没存过");
+    expect(savedTheme(repos)).toBe("One Dark");
+  });
+});
+
+describe("两边都改过", () => {
+  const conflict = async () => {
+    const { repos, a, b } = await pair();
+    await setTheme(b, "B");
+    await kp(b);
+    await setTheme(a, "A");
+    return { repos, a, b };
+  };
+  const ROWS = ["冲突 ○ Zed 的设置 | 用清单的", "冲突 ○ Zed 的设置 | 用本机的"];
+
+  test("都不勾：两边都不动，每次都列出；同时存别的也不会换掉", async () => {
+    const { repos, a } = await conflict();
+    await install(a, DOCKER);
+    const first = await kp(a);
+    expect(first.rows).toEqual([...ROWS, "保存 ● Docker Desktop | 新装的"]);
+    expect(first.text).toEndWith("! 还没有同步：Zed 的设置（两边都改过，下次再选）");
+    const again = await kp(a);
+    expect(again.rows).toEqual(ROWS);
+    expect(again.text).not.toContain("还没有同步");
+    expect([savedTheme(repos), await theme(a)]).toEqual(["B", "A"]);
+    expect(kitOf(repos)).toContain("docker");
+  });
+
+  test("用本机的、用清单的：选完两边一样，不再列出；只能选一个", async () => {
+    for (const side of ["清单", "本机"]) {
+      const { repos, a, b } = await conflict();
+      // 光标在「用清单的」：按一下空格；用本机的再往下一行
+      const press = side === "清单" ? " " : " \x1b[B ";
+      const result = await pressKeys(a, press);
+      expect(result).toContain("已选 1 项");
+      const want = side === "清单" ? "B" : "A";
+      expect([side, savedTheme(repos), await theme(a)]).toEqual([side, want, want]);
+      expect((await kp(a)).titles).toEqual([]);
+      await kp(b);
+      expect(await theme(b)).toBe(want);
+    }
+  });
+});
+
+/** 直接按键后回车，返回回车前的画面 */
+async function pressKeys(sys: Machine, keys: string): Promise<string> {
+  const { screen, frames } = fakeScreen(`${keys}\r`);
+  expect(await runCli(["sync"], sys, { out: () => {}, err: () => {}, isInteractive: () => true, screen })).toBe(0);
+  return frames.at(-1)!;
+}
+
+describe("不保存", () => {
+  test("按 q：什么都不装、不改、不记，下次照样列出", async () => {
+    const { repos, a, b } = await pair();
+    await install(a, OBSIDIAN);
+    await kp(a);
+    await install(b, DOCKER);
+    await setTheme(b, "Ayu");
+    const [before, own] = [snapshot(repos), records(b)];
+    for (let i = 0; i < 2; i++) {
+      const { code, rows } = await kp(b, { [SYNC]: "q" });
+      expect({ code, rows }).toEqual({ code: 0, rows: ["还原 ● Obsidian | 其他电脑新加", "保存 ● Docker Desktop | 新装的", "保存 ● Zed 的设置 | 改过"] });
+    }
+    expect([snapshot(repos), records(b), await has(b, OBSIDIAN)]).toEqual([before, own, false]);
+  });
+
+  test("按 q：和清单一样的 Obsidian 仓库也不会先记下来", async () => {
+    const { repos, b } = await pair();
+    const vault = "D:\\notes\\.obsidian\\appearance.json";
+    await b.writeFile("C:\\Users\\demo\\AppData\\Roaming\\obsidian\\obsidian.json", JSON.stringify({ vaults: { x: { path: "D:\\notes", ts: 1 } } }));
+    await b.writeFile(vault, JSON.stringify({ baseFontSize: 18 }));
+    const stored = JSON.parse(repos.get(REPO)!.settings!);
+    stored.apps.push({ app: "obsidian", platform: "windows", files: { "appearance.json": { baseFontSize: 18 } } });
+    repos.get(REPO)!.settings = JSON.stringify(stored);
+    await install(b, DOCKER);
+    const own = records(b);
+    const state = JSON.parse(await b.readFile("C:\\Users\\demo\\.kitport\\state.json"));
+    await kp(b, { [SYNC]: "q" });
+    expect(records(b)).toEqual(own);
+    expect(JSON.parse(await b.readFile("C:\\Users\\demo\\.kitport\\state.json")).vaults).toEqual(state.vaults);
+  });
+
+  test("--yes、显示不了勾选页、--dry-run：说明有变化，但不写仓库，以后照样列出", async () => {
+    const { repos, a } = await saved();
+    await install(a, DOCKER);
+    await setTheme(a, "Ayu");
+    const before = snapshot(repos);
+    const files = new Map(a.files);
+    const preview = await kp(a, {}, ["sync", "--dry-run"]);
+    expect(preview.titles).toEqual([]);
+    expect(preview.text).toMatch(/会存到清单的本机变化：[^]*Docker Desktop[^]*Zed 的设置/);
+    expect(a.files).toEqual(files);
+    for (const run of [() => kp(a, {}, ["sync", "--yes"]), () => kp(a, {}, ["sync"], { screen: false })]) {
+      const { code, text } = await run();
+      expect(code).toBe(0);
+      expect(text).toContain("本机有 2 项变化没有存到清单");
+    }
+    expect([snapshot(repos), await theme(a)]).toEqual([before, "Ayu"]);
+    expect((await kp(a)).rows).toEqual(["保存 ● Docker Desktop | 新装的", "保存 ● Zed 的设置 | 改过"]);
+  });
+
+  test("--save 只保存、--restore 只还原：另一边不列出，下次照样默认勾选", async () => {
+    const { repos, a, b } = await pair();
+    await install(a, OBSIDIAN);
+    await kp(a);
+    await install(b, DOCKER);
+    expect((await kp(b, {}, ["sync", "--save"])).rows).toEqual(["保存 ● Docker Desktop | 新装的"]);
+    expect([kitOf(repos).includes("docker"), await has(b, OBSIDIAN)]).toEqual([true, false]);
+    await install(b, "Git.Git");
+    expect((await kp(b, {}, ["sync", "--restore"])).rows).toEqual(["还原 ● Obsidian | 上次没有装"]);
+    expect([kitOf(repos).includes("Git.Git"), await has(b, OBSIDIAN)]).toEqual([false, true]);
+    expect((await kp(b)).rows).toEqual(["保存 ● Git | 新装的"]);
+  });
+});
+
+describe("出错", () => {
+  test("有软件没装成功：本机的变化仍然存，退出码是 1；不当成卸载，下次默认再装", async () => {
+    const { repos, a, b } = await pair();
+    await install(a, OBSIDIAN);
+    await kp(a);
+    await install(b, DOCKER);
+    const { exec } = b;
+    b.exec = (command, args = [], options) => (args[0] === "install" && args.some((x) => x.toLowerCase() === OBSIDIAN.toLowerCase()) ? Promise.resolve({ exitCode: 1, stdout: "", stderr: "安装失败" }) : exec(command, args, options));
+    const { code, text } = await kp(b);
+    expect(code).toBe(1);
+    expect(text).toContain("✓ 已保存到清单：Docker Desktop");
+    for (const part of ["docker", "zed:", "obsidian"]) expect(kitOf(repos)).toContain(part);
+    expect((await kp(b)).rows).toEqual(["还原 ● Obsidian | 上次没有装"]);
+  });
+
+  test("设置没有还原成功：本机旧的不会存上去盖掉清单里的，下次默认再还原", async () => {
+    const { repos, a, b } = await pair();
+    await setTheme(a, "Ayu");
+    await kp(a);
+    await install(b, DOCKER);
+    const { writeFile, renameFile } = b;
+    const locked = () => Promise.reject(new Error("EBUSY"));
+    b.writeFile = (path, text) => (path.startsWith(ZED) ? locked() : writeFile.call(b, path, text));
+    b.renameFile = (from, to) => (to === ZED ? locked() : renameFile.call(b, from, to));
+    const { code, text } = await kp(b);
+    expect(code).toBe(1);
+    expect(text).toContain("✓ 已保存到清单：Docker Desktop");
+    expect([savedTheme(repos), await theme(b)]).toEqual(["Ayu", "One Dark"]);
+    Object.assign(b, { writeFile, renameFile });
+    expect((await kp(b)).rows).toEqual(["还原 ● Zed 的设置 | 其他电脑改过"]);
+    expect(await theme(b)).toBe("Ayu");
+  });
+
+  /** 真的 GitHub 写入时检查 sha：拿着旧的来写，返回 409 */
+  const checkSha = (sys: Machine, repos: FakeRepos, beforeWrite: () => void) => {
+    const { exec } = sys;
+    sys.exec = async (command, args = [], options): Promise<ExecResult> => {
+      const path = args.find((x) => /\/contents\//.test(x));
+      if (command !== "gh" || !path || !options?.stdin) return exec(command, args, options);
+      beforeWrite();
+      const current = repos.get(REPO)![path.includes("settings.json") ? "settings" : "file"];
+      const { sha } = JSON.parse(options.stdin);
+      if (current !== undefined && sha !== String(Bun.hash(current))) return { exitCode: 1, stdout: "", stderr: "gh: kit.yaml does not match (HTTP 409)" };
+      return exec(command, args, options);
+    };
+    return () => void (sys.exec = exec);
+  };
+
+  test("保存时别处同时改了（选的时候，或写入的一刻）：不覆盖，说明原因，下次还能存", async () => {
+    for (const when of ["选的时候", "写入时"]) {
+      const { repos, a } = await saved();
+      await install(a, DOCKER);
+      const other = `${kitOf(repos).trimEnd()}\n  java-from-other: { winget: Example.Other }\n`;
+      const edit = () => void (repos.get(REPO)!.file = other);
+      const restore = checkSha(a, repos, when === "写入时" ? edit : () => {});
+      const { code, text } = await kp(a, { [SYNC]: when === "写入时" ? [] : edit });
+      expect([when, code, kitOf(repos)]).toEqual([when, 1, other]);
+      expect(text).toContain("✗");
+      expect(text).not.toContain("✓ 已保存");
+      restore();
+      expect((await kp(a)).rows).toContain("保存 ● Docker Desktop | 新装的");
+      for (const part of ["docker", "Example.Other"]) expect(kitOf(repos)).toContain(part);
+    }
+  });
+
+  test("仓库里的内容看不懂（如新版 kp 存的）：不覆盖", async () => {
+    const { repos, a } = await saved();
+    await setTheme(a, "Ayu");
+    repos.get(REPO)!.settings = '{"schema_version": 99}';
+    const before = snapshot(repos);
+    await kp(a);
+    expect(snapshot(repos)).toEqual(before);
+  });
+});
+
+describe("旧版留下的记录", () => {
+  test("还原时装的软件没有记过选择，后来被其他电脑从清单删掉：不当成新装的", async () => {
+    const { repos, a, b } = await pair();
+    await install(a, DOCKER);
+    await kp(a);
+    await kp(b);
+    // 改成旧版留下的样子：只有还原的记录
+    const STATE = "C:\\Users\\demo\\.kitport\\state.json";
+    const state = JSON.parse(await b.readFile(STATE));
+    delete state.initChoices["app:winget:docker.dockerdesktop"];
+    await b.writeFile(STATE, JSON.stringify(state));
+    const last = (await readSyncedKit(b, `github:${REPO}`))!;
+    await saveSyncedKit(b, { ...last, mine: last.mine!.replace(/^.*docker.*\n/m, "") });
+    await remove(a, DOCKER);
+    await kp(a, { [SYNC]: ["Docker Desktop"] });
+    expect((await kp(b)).titles).toEqual([]);
+    expect(kitOf(repos)).not.toContain("docker");
+  });
+
+  test("没有 lastAction 的 GitHub 清单：直接双向，不再问", async () => {
+    const repos: FakeRepos = new Map([[REPO, { description: DESCRIPTION, file: 'schema_version: 1\npackages:\n  snipaste: { winget: "9P1WXPKB68KX" }\n', settings: formatStored([]) }]]);
+    const sys = await pc(repos);
+    expect((await kp(sys, { [TO]: "GitHub" }, ["init"])).code).toBe(0);
+    await install(sys, DOCKER);
+    expect((await kp(sys)).titles).toEqual([SYNC]);
+  });
+});
+
+describe("用文件来回传", () => {
+  const fileOf = async (sys: Machine, path = KIT_FILE) => parseBundle(await sys.readFile(path)) as KitBundle;
+  const send = async (from: Machine, to: Machine, path = DOWNLOADED) => to.writeFile(path, await from.readFile(KIT_FILE));
+  /** 弹窗里选的文件 */
+  const choosing = (sys: Machine, path: string) => {
+    const { exec } = sys;
+    sys.exec = (command, args = [], options) => (args.join(" ").includes("OpenFileDialog") ? Promise.resolve({ exitCode: 0, stdout: `${path}\r\n`, stderr: "" }) : exec(command, args, options));
+  };
+  /** A 存成文件，B 从「下载」还原 */
+  const files = async () => {
+    const [a, b] = [simulatedMachine("new", 0), simulatedMachine("new", 0)];
+    await install(a, ZED_APP);
+    await setTheme(a, "One Dark");
+    const first = await kp(a, { [WHAT]: SAVE, [TO]: "文件" });
+    expect(first.text).toEndWith("✓ 已保存：文档\\kitport.json\n下一步：把 文档\\kitport.json 传到另一台电脑，在那里运行 kp sync");
+    await send(a, b);
+    expect((await kp(b, { [WHAT]: RESTORE })).titles).toEqual([WHAT, FIRST]);
+    return { a, b };
+  };
+
+  test("「下载」里有新文件就用它，两边的变化一次做完；传回去也一样", async () => {
+    const { a, b } = await files();
+    await install(b, DOCKER);
+    expect((await kp(b)).rows).toEqual(["保存 ● Docker Desktop | 新装的", "文件 ○ 选择文件 | 从其他电脑传来的"]);
+    await install(a, OBSIDIAN);
+    await send(b, a);
+    const got = await kp(a);
+    expect(got.rows).toEqual(["还原 ● Docker Desktop | 其他电脑新加", "保存 ● Obsidian | 新装的"]);
+    expect(got.text).toContain("✓ 已读取 kitport.json（");
+    expect(got.text).toEndWith("✓ 已保存到清单：Obsidian\n下一步：把 文档\\kitport.json 传到另一台电脑，在那里运行 kp sync");
+    await send(a, b, DOWNLOADED.replace(".json", " (1).json"));
+    expect((await kp(b)).rows).toEqual(["还原 ● Obsidian | 其他电脑新加"]);
+    // 同一份不会再读一遍
+    for (const sys of [a, b]) expect(await kp(sys)).toMatchObject({ titles: [NO_FILE], text: SAME });
+  });
+
+  test("两台各自存过、还没互传：先收到的一边也不会把自己新加的当成别处删掉了", async () => {
+    const { a, b } = await files();
+    await install(a, OBSIDIAN);
+    await kp(a);
+    await install(b, DOCKER);
+    await kp(b);
+    await send(b, a);
+    expect((await kp(a)).rows).toEqual(["还原 ● Docker Desktop | 其他电脑新加", "保存 ● Obsidian | 新装的"]);
+    await send(a, b);
+    await kp(b);
+    for (const sys of [a, b]) {
+      expect(Object.keys((JSON.parse((await fileOf(sys)).kit) as { packages: object }).packages)).toEqual(expect.arrayContaining(["docker-desktop", "obsidian", "zed"]));
+      expect([await has(sys, DOCKER), await has(sys, OBSIDIAN)]).toEqual([true, true]);
+    }
+  });
+
+  test("从清单删除后传过去：对方不会加回，也不会被卸载", async () => {
+    const { a, b } = await files();
+    await remove(a, ZED_APP);
+    await kp(a, { [SYNC]: ["Zed"] });
+    await send(a, b);
+    await kp(b);
+    expect((await fileOf(b)).kit).not.toContain("zed");
+    expect(await has(b, ZED_APP)).toBe(true);
+  });
+
+  test("文件在 U 盘：选一次就记住，在原处存；换了盘符也找得到", async () => {
+    const { a, b } = await files();
+    const [E, F] = ["E:\\同步\\kitport.json", "F:\\同步\\kitport.json"];
+    await install(a, DOCKER);
+    await kp(a);
+    await send(a, b, E);
+    choosing(b, E);
+    expect((await kp(b, { [NO_FILE]: "选择文件" })).titles).toEqual([NO_FILE, SYNC]);
+    expect(await has(b, DOCKER)).toBe(true);
+    await install(b, OBSIDIAN);
+    expect((await kp(b)).text).toContain(`下一步：把 ${E} 传到另一台电脑`);
+    expect((await fileOf(b, E)).kit).toContain("obsidian");
+    // 盘符变了
+    await b.writeFile(F, await b.readFile(E));
+    await b.removeFile(E);
+    await install(b, "Git.Git");
+    expect((await kp(b)).code).toBe(0);
+    expect((await fileOf(b, F)).kit).toContain("Git.Git".toLowerCase());
+  });
+
+  test("本机有变化时也能选别处的文件：先选文件，再一起同步", async () => {
+    const { a, b } = await files();
+    await install(a, DOCKER);
+    await kp(a);
+    await send(a, b, "D:\\kitport.json");
+    choosing(b, "D:\\kitport.json");
+    await install(b, OBSIDIAN);
+    const { titles, rows, text } = await kp(b, { [SYNC]: { first: ["选择文件"], then: [] } });
+    expect(titles).toEqual([SYNC, SYNC]);
+    expect(rows).toEqual(["保存 ● Obsidian | 新装的", "文件 ○ 选择文件 | 从其他电脑传来的"]);
+    expect(text).not.toContain("已取消");
+    expect(await has(b, DOCKER)).toBe(true);
+    expect((await fileOf(b, "D:\\kitport.json")).kit).toContain("obsidian");
+  });
+
+  test("网盘文件夹：说等同步完，不说传过去", async () => {
+    const { a, b } = await files();
+    const cloud = "C:\\Users\\demo\\OneDrive\\kitport.json";
+    await install(a, DOCKER);
+    await kp(a);
+    await send(a, b, cloud);
+    choosing(b, cloud);
+    await kp(b, { [NO_FILE]: "选择文件" });
+    await install(b, OBSIDIAN);
+    expect((await kp(b)).text).toContain("等 OneDrive 同步完，再到另一台电脑运行 kp sync");
+  });
+
+  test("按 q：不算读过，下次还会用那份新文件", async () => {
+    const { a, b } = await files();
+    await install(a, DOCKER);
+    await kp(a);
+    await send(a, b);
+    const own = await b.readFile(KIT_FILE);
+    for (let i = 0; i < 2; i++) expect((await kp(b, { [SYNC]: "q" })).rows).toEqual(["还原 ● Docker Desktop | 其他电脑新加"]);
+    expect(await b.readFile(KIT_FILE)).toBe(own);
+  });
+
+  test("「文档」里是新版 kp 存的：不盖掉，以后用收到的那份", async () => {
+    const { a } = await files();
+    const c = simulatedMachine("new", 0);
+    const newer = '{"kitport": 2}';
+    await c.writeFile(KIT_FILE, newer);
+    await send(a, c);
+    await kp(c, { [WHAT]: RESTORE });
+    expect(await readLastManifest(c)).toBe(DOWNLOADED);
+    await install(a, OBSIDIAN);
+    await kp(a);
+    await send(a, c, DOWNLOADED.replace(".json", " (1).json"));
+    await install(c, DOCKER);
+    expect((await kp(c)).code).toBe(0);
+    expect(await has(c, OBSIDIAN)).toBe(true);
+    expect(await c.readFile(KIT_FILE)).toBe(newer);
+    expect((await fileOf(c, (await readLastManifest(c))!)).kit).toContain("docker");
+  });
+
+  test("「文档」里原来是另一份清单：先备份再换成收到的，以后就是双向", async () => {
+    const { a } = await files();
+    const c = simulatedMachine("new", 0);
+    await c.writeFile(KIT_FILE, formatBundle({ kit: "schema_version: 1\npackages:\n  jq: { winget: jqlang.jq }\n", id: "另一份" }, new Date("2030-01-01T00:00:00Z")));
+    await send(a, c);
+    expect((await kp(c, { [WHAT]: RESTORE })).text).toContain("已备份为 kitport.json.kitport-backup-");
+    await install(c, DOCKER);
+    expect((await kp(c)).titles).toEqual([SYNC]);
+  });
+
+  test("「下载」里别人的清单不会拿来用", async () => {
+    const { b } = await files();
+    await b.writeFile(DOWNLOADED, formatBundle({ kit: "schema_version: 1\npackages:\n  jq: { winget: jqlang.jq }\n", id: "别人的" }));
+    expect(await kp(b)).toMatchObject({ titles: [NO_FILE], text: SAME });
+  });
+});

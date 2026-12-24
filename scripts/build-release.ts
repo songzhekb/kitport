@@ -65,6 +65,8 @@ const INDEX_HTML = `<!doctype html>
   <pre><code>irm https://kitport.kelvoid.com/install.ps1 | iex</code></pre>
   <h2>macOS</h2>
   <pre><code>curl -fsSL https://kitport.kelvoid.com/install.sh | sh</code></pre>
+  <h2>使用</h2>
+  <p>运行 <code>kp sync</code>，保存或还原软件和设置。</p>
   <h2>卸载</h2>
   <p>运行 <code>kp uninstall</code>，装过的软件默认保留。Windows 上 kp 运行不了时：</p>
   <pre><code>irm https://kitport.kelvoid.com/uninstall.ps1 | iex</code></pre>

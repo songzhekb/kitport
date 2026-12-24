@@ -15,7 +15,7 @@ RUNTIME_DIR="$KP_HOME/runtime"
 BACKUP_DIR="$KP_HOME/backups"
 MARK="# added by kitport"
 
-# 样式和 kp 一致（packages/cli/src/screen.ts）：缩进两格，低饱和的颜色，正在做的事在同一行更新
+# 样式和 kp 一致（packages/cli/src/screen.ts）：步骤下面是竖线，低饱和的颜色，正在做的事在同一行更新
 esc="$(printf '\033')"
 TTY=0
 [ -t 1 ] && [ "${TERM:-dumb}" != "dumb" ] && TTY=1
@@ -27,11 +27,14 @@ if [ "$TTY" = "1" ] && [ -z "${NO_COLOR:-}" ]; then
     *) c_ok="$esc[32m" c_bad="$esc[31m" c_accent="$esc[36m" ;;
   esac
 fi
+# 现在这一行前面放什么：步骤下面是竖线
+lead=" "
+step() { clear_status; printf '%s•%s %s\n' "$2" "$c_off" "$1"; }
 clear_status() { [ "$TTY" = "0" ] || printf '\r%s[2K' "$esc"; }
 status() {
-  if [ "$TTY" = "1" ]; then printf '\r%s[2K  %s%s%s' "$esc" "$c_gray" "$1" "$c_off"; else printf '  %s\n' "$1"; fi
+  if [ "$TTY" = "1" ]; then printf '\r%s[2K%s %s%s%s' "$esc" "$lead" "$c_gray" "$1" "$c_off"; else printf '%s %s\n' "$lead" "$1"; fi
 }
-say() { clear_status; printf '  %s\n' "$1"; }
+say() { clear_status; printf '%s %s\n' "$lead" "$1"; }
 ok() { say "$c_ok✓$c_off $1"; }
 
 fail() {
@@ -91,6 +94,8 @@ esac
 mkdir -p "$BIN_DIR" "$LIB_DIR" "$RUNTIME_DIR"
 
 # 2. 发布信息
+step "安装 kp" "$c_accent"
+lead="$c_gray│$c_off"
 status "正在读取版本信息…"
 fetch "$DOWNLOAD_BASE/release.json" "$TMP/release.json"
 version="$(json_field "$TMP/release.json" version)"
@@ -156,17 +161,18 @@ if [ "$MODIFY_PATH" = "1" ]; then
   fi
 fi
 
-printf '\n'
+say ""
+lead=" "
+step "安装完成" "$c_ok"
 if [ "$MODIFY_PATH" = "1" ]; then
   # curl | sh 在子进程里运行，改不了当前终端的 PATH
-  ok "安装完成，打开新终端就能用 kp。"
+  say "打开新终端就能用 kp。"
   say "想在当前终端用，写完整路径：$BIN_DIR/kp"
 else
-  ok "安装完成。没有修改 PATH，请用完整路径运行：$BIN_DIR/kp"
+  say "没有修改 PATH，请用完整路径运行：$BIN_DIR/kp"
 fi
 printf '\n'
-say "${c_accent}kp init$c_off   保存软件和设置"
-say "${c_accent}kp sync$c_off   还原软件和设置"
+say "${c_accent}kp sync$c_off   保存或还原软件和设置"
 if [ "$backed_up" != "0" ]; then
   printf '\n'
   say "${c_gray}PATH 备份  $BACKUP_DIR$c_off"

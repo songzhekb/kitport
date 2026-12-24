@@ -108,7 +108,7 @@ runtimes:
     expect(await runCli(["check", "nofile.yaml"], sys, captureIO().io)).toBe(1);
     const { err, io } = captureIO();
     expect(await runCli(["check"], sys, io)).toBe(1);
-    expect(err.join("\n")).toContain("还没有清单？运行 kp init 生成一份");
+    expect(err.join("\n")).toContain("还没有清单？运行 kp sync 生成一份");
   });
 });
 
@@ -139,7 +139,7 @@ describe("kp check 自己的清单", () => {
   test("说明设置是哪边改的，不影响退出码", async () => {
     const [A, B, C] = ["A", "B", "C"].map((theme) => zed({ theme })) as [StoredAppSettings, StoredAppSettings, StoredAppSettings];
     for (const [stored, base, local, expected] of [
-      [A, A, "B", "• Zed：本机改过，运行 kp init 存到清单"],
+      [A, A, "B", "• Zed：本机改过，运行 kp sync 存到清单"],
       [B, A, "A", "• Zed：清单里的较新，运行 kp sync 取回"],
       [C, A, "B", "• Zed：两边都改过，运行 kp sync 选择"],
     ] as const) {
@@ -185,7 +185,7 @@ describe("kp check 自己的清单", () => {
     await saveSyncedKit(sys, { place: REF, kit: KIT, synced: true });
     const { code, text, err } = await check(sys);
     expect(code).toBe(0);
-    expect(text).toContain("• Zed：本机改过，运行 kp init 存到清单");
+    expect(text).toContain("• Zed：本机改过，运行 kp sync 存到清单");
     expect(err).not.toContain("⚠");
     await sys.writeFile(ZED, '{"theme": "A"}');
     expect((await check(sys)).text).toEndWith("✓ 软件和开发环境都和清单一致（1 项）");
@@ -212,10 +212,12 @@ describe("kp check 自己的清单", () => {
     await sys.writeFile(path, formatBundle({ kit: `${KIT}  jq: { winget: jqlang.jq }\n`, settings: formatStored([zed({ theme: "A" })]) }));
     await sys.writeFile(ZED, '{"theme": "B"}');
     await saveSyncedKit(sys, { place: "file", kit: KIT, synced: true });
-    const { screen, printed } = fakeScreen("");
+    const { screen, printed, steps } = fakeScreen("");
     const { out, io } = captureIO();
     expect(await runCli(["check", path], sys, { ...io, screen })).toBe(0);
-    expect(printed.at(-1)).toEndWith("\n    本机没有选：jq\n  ✓ 其余 1 项正常");
+    expect(printed.at(-1)).toBe("    本机没有选：jq\n  ✓ 其余 1 项正常");
+    expect(steps).toHaveLength(1);
+    expect(steps[0]).toStartWith("检查 ");
     expect(out.at(-1)).toBe("设置和清单不同：\n• Zed：和清单不同，运行 kp sync 选择");
   });
 });

@@ -209,10 +209,12 @@ describe("kp reset 的勾选画面", () => {
     expect(code).toBe(0);
     expect(frames[0]!.split("\n").map((l) => l.trimEnd())).toEqual([
       "  选择要删除的内容",
+      "",
       "  kitport 装的",
       "❯ ● node     22.11.0",
       "  ● jq",
       "  ● mise     版本管理工具",
+      "",
       "  其他已有的",
       "  ○ python   3.12.7（由 mise 安装）",
       "  ○ git",

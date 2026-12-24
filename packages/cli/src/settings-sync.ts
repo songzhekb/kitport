@@ -41,14 +41,15 @@ import {
   type StoredAppSettings,
   type Sys,
 } from "@kitport/core";
-import { pick, settingsName } from "./scan-view.ts";
-import type { Screen } from "./screen.ts";
-import type { PickRow } from "./views.ts";
+import { settingsName } from "./scan-view.ts";
+import type { Look, Screen } from "./screen.ts";
+import { padTo } from "./screen.ts";
+import { columnWidth, type Note, type PickRow } from "./views.ts";
 
 type Target = { app: string; vault?: string };
 
 interface SettingsSyncIO {
-  out(text: string): void;
+  out(text: string, look?: Look): void;
   err(text: string): void;
   busy<T>(text: string, run: () => Promise<T>): Promise<T>;
   confirm(prompt: string, fallback: boolean): Promise<boolean>;
@@ -57,7 +58,6 @@ interface SettingsSyncIO {
   closeWaitMs?: number;
   /** 能不能弹出窗口让用户选 */
   canPrompt: boolean;
-  /** 有画面时在勾选页里选要还原哪些；没有时用文字提问 */
   screen?: Screen;
 }
 
@@ -114,13 +114,15 @@ function describeChanges(all: RestoreChange[], newVault: NewVault | undefined, v
 }
 
 /** 勾选页的一行：一个软件，或 Obsidian 的一个仓库 */
-interface RestoreRow extends PickRow {
+export interface RestoreRow extends PickRow {
   /** 仓库的位置，没有时是软件 */
   key: string;
   app: string;
   /** 仓库的位置；还没有仓库时没有 */
   vault?: string;
   changes: RestoreChange[];
+  /** 清单里这个软件的全部设置 */
+  stored?: unknown;
   /** 会换掉用户自己的设置：默认不勾选。写明为什么 */
   conflict?: "本机也改过" | "和本机现有的设置不同" | "和清单不同";
   /** 本机没装这个软件：默认不勾选 */
@@ -132,7 +134,7 @@ const vaultOf = (path: string, vaults: string[]) => vaults.filter((v) => isInsid
 
 const rowKey = (c: RestoreChange, vaults: string[]) => vaultOf(c.path, vaults) ?? c.app;
 
-const isDefault = (row: RestoreRow) => row.conflict === undefined && !row.missing;
+export const isDefault = (row: RestoreRow) => row.conflict === undefined && !row.missing;
 
 /** 会换掉的里面，有没有上次同步时还不在清单里的：那是本机自己设的 */
 function replacesOwn(change: RestoreChange, synced: StoredAppSettings | undefined): boolean {
@@ -157,19 +159,17 @@ function restoreRows(changes: RestoreChange[], newVault: NewVault | undefined, v
   return rows.map((r) => (r.vault && rows.some((o) => o !== r && o.name === r.name) ? { ...r, detail: `${r.detail}，${r.vault}` } : r));
 }
 
-/** 勾选要还原哪些；按 q 时为 undefined，整个停下 */
-async function pickRestore(screen: Screen, rows: RestoreRow[], mustClose: (row: RestoreRow) => boolean): Promise<RestoreRow[] | undefined> {
-  const picked = new Set(rows.filter(isDefault));
-  const notes = () => {
-    const chosen = rows.filter((r) => picked.has(r));
-    const open = chosen.filter(mustClose);
-    return [
-      ...(chosen.some((r) => r.changes.some((c) => c.before !== undefined)) ? [{ text: "本机原来的设置会先备份" }] : []),
-      ...(open.length > 0 ? [{ text: `应用新设置需要先关闭 ${uniqueNames(open)}，完成后会自动打开`, warn: true }] : []),
-    ];
-  };
-  return pick(screen, { title: "还原哪些软件的设置？", rows, picked, enter: "下一步", long: true, notes });
+/** 选了这些时要告诉用户的 */
+function restoreNotes(chosen: RestoreRow[], mustClose: (row: RestoreRow) => boolean): Note[] {
+  const open = chosen.filter(mustClose);
+  return [
+    ...(chosen.some((r) => r.changes.some((c) => c.before !== undefined)) ? [{ text: "本机原来的设置会先备份" }] : []),
+    ...(open.length > 0 ? [{ text: `应用新设置需要先关闭 ${uniqueNames(open)}，完成后会自动打开`, warn: true }] : []),
+  ];
 }
+
+/** 选要还原哪些设置。notes：选了这些时要告诉用户的。按 q 时为 undefined，整个停下 */
+export type ChooseRestore = (rows: RestoreRow[], notes: (chosen: RestoreRow[]) => Note[]) => Promise<RestoreRow[] | undefined>;
 
 const describeSkips = (plan: RestorePlan) => plan.skipped.map((s) => `• ${settingsName(s)}${s.file === undefined ? "" : ` 的 ${s.file}`}：${s.reason}`);
 
@@ -255,7 +255,7 @@ export async function compareSettings(sys: Sys, place: string, stored: StoredApp
     const local = others.some((v) => v.edited) || (base !== undefined && ((await planRestore(sys, [base], undefined, { use })).changes.length > 0 || changes.some((c) => replacesOwn(c, base))));
     const remote = base !== undefined && !sameContent(base, item);
     if (local && remote) say("两边都改过，运行 kp sync 选择");
-    else if (local) say("本机改过，运行 kp init 存到清单");
+    else if (local) say("本机改过，运行 kp sync 存到清单");
     else if (changes.length === 0) say("有的仓库和清单不同，运行 kp sync 选择");
     else if (remote || changes.every((c) => !c.replaced)) say("清单里的较新，运行 kp sync 取回");
     else say("和清单不同，运行 kp sync 选择");
@@ -271,6 +271,19 @@ export interface AppSelection {
   installing: string[];
   /** 哪一份清单，见 SyncedKit.place；没有时用不分地方的记录 */
   place?: string;
+  /** 上次同步时的设置；没有时从记录里读 */
+  base?: StoredAppSettings[];
+  /** 有画面时用它选；没有时用文字提问 */
+  choose?: ChooseRestore;
+  /** 只看有哪些，不输出文字 */
+  quiet?: boolean;
+}
+
+interface RestoreOptions {
+  yes: boolean;
+  dryRun: boolean;
+  /** 本机改过的没有还原时，告诉用户怎么存到清单；没有时不提，后面会列出来 */
+  saveWith?: string;
 }
 
 /** 安装完成后要做的事。failed：没装成功的软件，它们的设置留到下次；返回值：还原有没有失败 */
@@ -284,7 +297,7 @@ export async function prepareSettings(
   sys: Sys,
   /** GitHub 仓库，或已经读好的清单文件 */
   source: string | KitBundle,
-  options: { proxyUrl?: string; yes: boolean; dryRun: boolean },
+  options: RestoreOptions & { proxyUrl?: string },
   io: SettingsSyncIO,
 ): Promise<((selection: AppSelection) => Promise<Restore | "cancel" | undefined>) | undefined> {
   let text: string | undefined;
@@ -306,7 +319,8 @@ export async function prepareSettings(
   return all.length > 0 ? (selection) => confirmSettings(sys, all, selection, options, io) : undefined;
 }
 
-async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, installing, place }: AppSelection, options: { yes: boolean; dryRun: boolean }, io: SettingsSyncIO): Promise<Restore | "cancel" | undefined> {
+async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, installing, place, base, choose, quiet }: AppSelection, options: RestoreOptions, settingsIO: SettingsSyncIO): Promise<Restore | "cancel" | undefined> {
+  const io = quiet ? { ...settingsIO, out: () => {} } : settingsIO;
   // 不装 Obsidian、本机也没有仓库：没有地方放，不提它
   const homeless = await Promise.all(all.map(async (s) => skipped.includes(s.app) && (await listVaults(s.app, sys).catch(() => undefined))?.length === 0));
   // 没装 Snipaste 这类软件：设置文件夹由安装过程创建，现在没有地方放
@@ -315,7 +329,7 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
   if (untold.length > 0) io.out(`没有找到 ${untold.join("、")} 的设置位置，没有还原${untold.length > 1 ? "它们" : "它"}的设置`);
   const stored = all.filter((_, i) => !homeless[i] && !noPlace[i]);
   const records = await readSyncedSettings(sys);
-  const synced = place === undefined ? records : await settingsSyncedWith(sys, place);
+  const synced = base ?? (place === undefined ? records : await settingsSyncedWith(sys, place));
   // 仓库里的和上次同步时一样：不同之处是本机改的，不能覆盖
   // 本机一项都没有的除外：多半是重装过，设置跟着卸载删掉了，不是用户改的
   const blank = new Set<string>();
@@ -335,10 +349,10 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
   const localChanges: Target[] = [...knownPlan.changes];
   const { seen, following = [] } = await readVaultHistory(sys);
   const { found: unsynced, same: sameVaults } = await newlyUsedVaults(sys, stored, choices, seen);
-  // 上次 kp init 之后又改过的仓库，和其他软件一样保持不变
+  // 上次保存之后又改过的仓库，和其他软件一样保持不变
   const kept = unsynced.filter((v) => v.edited && known.some((s) => s.app === v.app));
   localChanges.push(...kept);
-  if (localChanges.length > 0) io.out(`本机改过 ${uniqueNames(localChanges)} 的设置，没有还原。运行 kp init 可存到清单`);
+  if (localChanges.length > 0 && options.saveWith !== undefined) io.out(`本机改过 ${uniqueNames(localChanges)} 的设置，没有还原。${options.saveWith}`);
 
   let fresh = unsynced.filter((v) => !kept.includes(v)).map((v) => v.path);
   const vaults = (await Promise.all(stored.map((s) => listVaults(s.app, sys).catch(() => undefined)))).flatMap((v) => v ?? []);
@@ -362,7 +376,7 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
   const mentioned = new Set([...plan.changes, ...plan.skipped, ...localChanges, ...knownPlan.skipped].map((t) => t.app));
   const isUnused = (app: string) => settingsRules[app]?.vaults !== undefined && vaults.length > 0 && vaults.every((v) => choices[v] === false);
   const same = stored.map((s) => s.app).filter((app) => !mentioned.has(app) && !isUnused(app));
-  if (same.length > 0) io.out(`✓ ${same.map(appName).join("、")} 的设置已经和清单一致`);
+  if (same.length > 0 && !choose) io.out(`✓ ${same.map(appName).join("、")} 的设置已经和清单一致`);
   const differs = plan.changes.length > 0;
   let restore = differs;
   /** 只还原 chosen；unused 是以后也不用的仓库 */
@@ -376,7 +390,7 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
     pending = left.filter((r) => !unused.includes(r) && !isSeparate(r)).map((r) => r.app);
     if (left.some((r) => r.changes.some((c) => isNew(c, create)))) create = undefined;
   };
-  if (io.screen && !options.yes && !options.dryRun) confirmed = new Set();
+  if (choose) confirmed = new Set();
   // 已经告诉用户会关闭的软件
   let toldToClose: string[] = [];
   if (differs) {
@@ -404,10 +418,10 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
       if (!changes.some((c) => c.replaced)) return undefined;
       return isVault && seen[key] !== undefined ? "和清单不同" : "和本机现有的设置不同";
     };
-    const rows = restoreRows(plan.changes, create, vaults, conflictOf, missing);
+    const rows = restoreRows(plan.changes, create, vaults, conflictOf, missing).map((r) => ({ ...r, stored: stored.find((s) => s.app === r.app)?.files }));
     const mustClose = (row: RestoreRow) => running.includes(row.app) && openable({ changes: row.changes, skipped: [] }).length > 0;
     if (confirmed) {
-      const answer = await pickRestore(io.screen!, rows, mustClose);
+      const answer = await choose!(rows, (picked) => restoreNotes(picked, mustClose));
       if (!answer) return "cancel";
       const chosen = answer;
       // 默认就没勾的，用户没有动它，不算选了不用
@@ -467,6 +481,8 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
     if (skips.length > 0) io.out(["不会还原：", ...skips].join("\n"));
     return undefined;
   }
+  // 只看有哪些：还没有选，不记
+  if (quiet) return undefined;
   // 本来就一样的当作已经在用：以后在本机改了，不会当成新仓库
   await saveVaultChoices(sys, sameVaults, true);
 
@@ -482,10 +498,9 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
     else noVault = parent === "" ? "没有选择位置，没有新建仓库" : "找不到「文档」文件夹，没有新建仓库";
   }
 
-  /** 一段文字，前面画分割线；没有内容时不画 */
-  const say = (lines: string[]) => {
-    if (lines.length > 0) io.screen?.section();
-    for (const line of lines) io.out(line);
+  /** 一段文字，画面里是一步，里面写 look；没有内容时不输出 */
+  const say = (lines: string[], step: string, look = lines) => {
+    for (const [i, line] of lines.entries()) io.out(line, i === 0 ? { step, lines: look } : { lines: [] });
   };
 
   /** 关闭这些软件；返回关掉的，和怎么重新打开 */
@@ -562,7 +577,7 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
       failed = bad.length + open.length > 0;
       restored = good.map((r) => r.app);
       const skips = describeSkips(now);
-      say([
+      const lines = [
         ...(good.length > 0 ? [`✓ 已还原设置：${uniqueNames(good)}`] : []),
         ...bad.map((b) => `✗ ${settingsName(b)} 的 ${b.file}：${b.reason}`),
         ...(waitingFor.length > 0 ? [`${waitingFor.map(appName).join("、")} 没有装好，设置下次再还原`] : []),
@@ -571,7 +586,12 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
         ...(skips.length > 0 ? [["", "没有还原：", "", ...skips].join("\n")] : []),
         ...(backups.length > regBackups.length ? ["\n本机原来的设置已备份，和设置文件在同一文件夹，文件名带 kitport-backup。"] : []),
         ...(regBackups.length > 0 ? [`\n${uniqueNames(results.filter((r) => r.backup?.endsWith(".reg")))} 原来的设置备份在 ${regBackups.join("、")}，双击就能换回去。`] : []),
-      ]);
+      ];
+      const apps = [...new Set(good.map((r) => appName(r.app)))];
+      const width = columnWidth(apps);
+      const saved = (name: string) => (results.some((r) => appName(r.app) === name && r.backup && !r.backup.endsWith(".reg")) ? "原来的已备份在同一文件夹" : "");
+      // 画面里一个软件一行，备份写在后面
+      say(lines, "还原设置", [...apps.map((n) => `✓ ${saved(n) ? padTo(n, width) + saved(n) : n}`), ...lines.slice(good.length > 0 ? 1 : 0).filter((l) => !l.startsWith("\n本机原来的设置已备份"))]);
       const problems = [...bad, ...open, ...now.skipped];
       const done = incoming.filter((s) => !pending.includes(s.app) && !problems.some((p) => p.app === s.app));
       if (done.length > 0) await saveSyncedSettings(sys, [...records.filter((o) => !done.some((d) => d.app === o.app)), ...done]);
@@ -608,7 +628,7 @@ async function confirmSettings(sys: Sys, all: StoredAppSettings[], { skipped, in
         told.push(`vault:${vault}`);
       }
     }
-    say(todoText(todos));
+    say(todoText(todos), "还要你自己做", todos);
     await addReminded(sys, told);
     return failed;
   };

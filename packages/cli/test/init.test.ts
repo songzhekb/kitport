@@ -13,24 +13,56 @@ interface Steps {
   choose?: string[];
   /** 依次回答文字提问 */
   answers?: string[];
-  /** 勾选页里的按键，默认直接回车 */
-  apps?: string;
-  versions?: string;
-  settings?: string;
+  /** 选软件和设置的那一页：依次切换哪几行（设置写「Zed 的设置」），或者直接写按键；默认直接回车 */
+  kit?: string | string[];
+  /** kp sync 的那一页：依次切换哪几行（名称一样时后面写上说明，如「Zed 的设置 用本机的」）；默认直接回车 */
+  sync?: string[];
+  /** 其他勾选页里的按键，默认直接回车 */
   remove?: string;
-  install?: string;
-  restore?: string;
   replace?: string;
 }
-const LISTS = { settings: "", apps: "选择要同步的软件", remove: "勾选要从清单里删除的内容", install: "选择要安装的内容", restore: "还原哪些软件的设置？", replace: "勾选要用本机设置换掉的软件" } as const;
+const KIT = "选择要保存的软件和设置";
+const LISTS = { remove: "勾选要从清单里删除的内容", replace: "勾选要用本机设置换掉的软件" } as const;
+const RESTORE_PAGE = "选择要还原的内容";
+const SYNC_PAGES = [RESTORE_PAGE, "清单有更新", "本机有变化", "清单和本机都有变化", "没有新的变化，这些还没有同步", "有几项需要你选择"];
 const REMOVE = "从清单里删除本机没有的内容…";
 const RESELECT = "重新选择要同步的内容…";
+const RESTORE = "还原到本机";
 const OTHER_ACCOUNT = "其他 GitHub 账号";
 
-/** pages：每个单选页按键后的样子；page：最后一次的保存页。都去掉了行首空格 */
-async function kp(sys: Sys, args: string[], { choose = [], answers = [], ...lists }: Steps) {
+/** 勾选页里的行；设置那一组的写成「Zed 的设置」 */
+function rowsOf(page: string) {
+  let group = "";
+  return page.split("\n").flatMap((l) => {
+    const [, cursor, name, detail] = /^([❯ ]) [●○] (.+?)(?: {3,}(.*))?$/.exec(l) ?? [];
+    if (!name) {
+      group = l.trim();
+      return [];
+    }
+    return [{ focused: cursor === "❯", name: group === "软件设置" && !name.includes("的设置") ? `${name.trim()} 的设置` : name.trim(), detail: detail?.trim() }];
+  });
+}
+/** 依次移到这几行按空格，最后回车 */
+function togglesOf(page: string, names: string[]): string {
+  const rows = rowsOf(page);
+  let at = rows.findIndex((r) => r.focused);
+  const keys = names.map((name) => {
+    const to = rows.findIndex((r) => r.name === name || `${r.name} ${r.detail}` === name);
+    if (to < 0) throw new Error(`没有「${name}」这一行：\n${page}`);
+    const moves = (to < at ? "\x1b[A" : "\x1b[B").repeat(Math.abs(to - at));
+    at = to;
+    return `${moves} `;
+  });
+  return `${keys.join("")}\r`;
+}
+/** 勾选页里「软件设置」这一组 */
+const settingsGroup = (page: string) => page.slice(page.indexOf("\n  软件设置\n")).split("\n\n")[0]!;
+
+/** pages：每个单选页按键后的样子；page：最后一次的保存页。都去掉了行首空格。syncPage：kp sync 那一页刚出现时的样子，没有出现时为空 */
+async function kp(sys: Sys, args: string[], { choose = [], answers = [], kit = "\r", sync = [], ...lists }: Steps) {
   const lines: string[] = [];
   const pages: string[] = [];
+  let syncPage = "";
   const say = (t: string) => void lines.push(t);
   // runCli 会把抛出的错误变成退出码 1，所以另外记下来
   let missing: string | undefined;
@@ -44,8 +76,19 @@ async function kp(sys: Sys, args: string[], { choose = [], answers = [], ...list
   screen.readKeys = async (onKey) => {
     const shown = current();
     if (!shown.at(-1)!.startsWith("↑↓ 选择")) {
-      const list = (Object.keys(LISTS) as (keyof typeof LISTS)[]).find((k) => (k === "settings" ? /^选择要同步的.*(开发环境|软件设置)$/.test(shown[0]!) : shown[0]!.startsWith(LISTS[k])));
-      return fakeScreen((list && lists[list]) ?? "\r").screen.readKeys(onKey);
+      const isSync = SYNC_PAGES.includes(shown[0]!);
+      if (isSync) syncPage = frames.at(-1)!;
+      if (isSync || shown[0] === KIT) {
+        const step = isSync ? sync : kit;
+        try {
+          return await fakeScreen(typeof step === "string" ? step : togglesOf(frames.at(-1)!, step)).screen.readKeys(onKey);
+        } catch (e) {
+          return stop((e as Error).message);
+        }
+      }
+      const list = (Object.keys(LISTS) as (keyof typeof LISTS)[]).find((k) => shown[0]!.startsWith(LISTS[k]));
+      if (!list) return stop(`没想到会出现这一页：\n${shown.join("\n")}`);
+      return fakeScreen(lists[list] ?? "\r").screen.readKeys(onKey);
     }
     const step = choose.shift();
     if (step === undefined) return stop(`没有准备选哪一行：\n${shown.join("\n")}`);
@@ -65,7 +108,8 @@ async function kp(sys: Sys, args: string[], { choose = [], answers = [], ...list
   const code = await runCli(args, sys, { out: say, err: say, ask, isInteractive: () => true, screen });
   expect(missing).toBeUndefined();
   expect({ choose, answers }).toEqual({ choose: [], answers: [] });
-  return { code, text: lines.join("\n"), frames, pages, page: pages.findLast((p) => p.startsWith("保存到哪里？")) ?? "" };
+  if (sync.length > 0) expect(syncPage).not.toBe("");
+  return { code, text: lines.join("\n"), frames, pages, syncPage, page: pages.findLast((p) => p.startsWith("保存到哪里？")) ?? "" };
 }
 const init = (sys: Sys, steps: Steps) => kp(sys, ["init"], steps);
 const exec = (sys: Sys, ...args: string[]) => sys.exec("gh", args);
@@ -106,7 +150,7 @@ describe("kp init", () => {
     expect(wroteToGitHub(sys)).toBe(false);
 
     const second = await init(sys, { choose: ["GitHub"], answers: [""] });
-    expect(second.frames.some((f) => f.startsWith("  选择要同步的软件"))).toBe(false);
+    expect(second.frames.some((f) => f.startsWith(`  ${KIT}`))).toBe(false);
     expect(second.page).toContain(RESELECT);
     expect(second.code).toBe(0);
     expect(await savedKit(sys)).toContain("snipaste");
@@ -143,8 +187,7 @@ describe("kp init", () => {
       await init(sys, { choose: ["GitHub"] });
       await init(sys, { choose: [""] });
       await setKit(sys, `${await savedKit(sys)}  git: { winget: Git.Git }\n`);
-      // 第一行是 GitHub CLI
-      await init(sys, { choose: [RESELECT, "q"], apps: " \r" });
+      await init(sys, { choose: [RESELECT, "q"], kit: ["GitHub CLI"] });
       // 没保存就退出，接着保存时仍然记得取消勾选了什么
       const { page } = await init(sys, { choose: [""] });
       expect(page).toMatch(/❯ ● GitHub +alice\/my-kit\n/);
@@ -251,8 +294,8 @@ describe("kp init", () => {
       await sys.writeFile(ZED, '{"theme": "One Dark", "proxy": "SECRET"}');
       const { code, text, page } = await init(sys, { choose: [""] });
       expect(code).toBe(0);
-      expect(page).toMatch(/^保存到哪里？\n❯ ● 文件 +适合换新电脑时用一次\n○ GitHub +适合几台电脑经常同步；需登录\n\n软件 2 项，软件设置 1 项\n/);
-      expect(text).toEndWith("\n✓ 已保存：文档\\kitport.json");
+      expect(page).toMatch(/^保存到哪里？\n❯ ● 文件 +不用登录，要自己传文件\n○ GitHub +需登录，不用传文件\n\n软件 2 项，软件设置 1 项\n/);
+      expect(text).toEndWith("\n✓ 已保存：文档\\kitport.json\n下一步：把 文档\\kitport.json 传到另一台电脑，在那里运行 kp sync");
       const saved = await savedFile(sys);
       expect(saved).toMatchObject({ kitport: 1, kit: { packages: { snipaste: { winget: "9P1WXPKB68KX" } } }, settings: { apps: [{ app: "zed", files: { "settings.json": { theme: "One Dark" } } }] } });
       expect(JSON.stringify(saved)).not.toContain("SECRET");
@@ -286,7 +329,7 @@ describe("kp init", () => {
 
       // 为了登录装的 gh 默认不勾选，两边都还没有它；这次勾上
       const onGitHub = await savedKit(sys);
-      const back = await init(sys, { choose: [RESELECT, "文件"], apps: " \r" });
+      const back = await init(sys, { choose: [RESELECT, "文件"], kit: ["GitHub CLI"] });
       expect(back.page).toContain("\n新增 1 项：GitHub CLI\n其余 1 项不变\n");
       expect(back.text).toContain("✓ 已保存：文档\\kitport.json");
       expect(JSON.stringify((await savedFile(sys)).kit)).toContain("github.cli");
@@ -335,7 +378,7 @@ describe("kp init", () => {
       const sys = simulatedMachine("new", 0);
       const { code, text } = await init(sys, { choose: ["q"] });
       expect(code).toBe(0);
-      expect(text).toContain("没有保存。选好的内容留在本机，运行 kp init 接着保存。");
+      expect(text).toContain("没有保存。选好的内容留在本机，运行 kp sync 接着保存。");
       expect(await sys.exists(KIT_FILE)).toBe(false);
       expect(await sys.exists(DRAFT)).toBe(true);
       expect((await init(sys, { choose: [""] })).text).toContain("✓ 已保存：文档\\kitport.json");
@@ -373,12 +416,11 @@ describe("kp init", () => {
 
     test("都不勾选：仓库里没有时不写空的，已有时删除", async () => {
       const { sys, repos } = await machine();
-      // 按空格取消勾选
-      await init(sys, { choose: ["GitHub"], settings: " \r" });
+      await init(sys, { choose: ["GitHub"], kit: ["Zed 的设置"] });
       expect(repos.get("alice/my-kit")!.settings).toBeUndefined();
-      await init(sys, { choose: [RESELECT, ""], settings: " \r" });
+      await init(sys, { choose: [RESELECT, ""], kit: ["Zed 的设置"] });
       expect(repos.get("alice/my-kit")!.settings).toContain("One Dark");
-      expect((await init(sys, { choose: [RESELECT, ""], settings: " \r" })).page).toContain("从清单删除 1 项（所有电脑）：Zed 的设置\n其余 3 项不变");
+      expect((await init(sys, { choose: [RESELECT, ""], kit: ["Zed 的设置"] })).page).toContain("从清单删除 1 项（所有电脑）：Zed 的设置\n其余 3 项不变");
       expect(JSON.parse(repos.get("alice/my-kit")!.settings!).apps).toEqual([]);
       // 以后别的电脑又存了一样的，本机要能还原
       expect(await sys.readFile("C:\\Users\\demo\\.kitport\\synced-settings.json")).not.toContain("zed");
@@ -417,8 +459,8 @@ describe("kp init", () => {
         for (const [n, files] of Object.entries(vaults)) for (const [f, content] of Object.entries(files)) await sys.writeFile(`C:\\${n}\\.obsidian\\${f}`, JSON.stringify(content));
         const { code, frames } = await init(sys, { choose: ["GitHub"] });
         expect(code).toBe(0);
-        const page = frames.find((f) => f.includes("选择要同步的软件设置"))!;
-        return { page, rows: page.split("\n").filter((l) => /[●○] /.test(l)).map((l) => l.trim()), apps: JSON.parse(repos.get("alice/my-kit")!.settings!).apps };
+        const page = frames.find((f) => f.startsWith(`  ${KIT}`))!;
+        return { page, rows: settingsGroup(page).split("\n").filter((l) => /[●○] /.test(l)).map((l) => l.trim()), apps: JSON.parse(repos.get("alice/my-kit")!.settings!).apps };
       };
 
       test("只列一行，各仓库独有的设置都存；同一项不同时用最近打开的，并说明有几项", async () => {
@@ -446,17 +488,17 @@ describe("kp init", () => {
 
       test("kp init 取消勾选软件：它的设置仍然列出来，默认不勾选，勾上就能只存设置", async () => {
         const { sys, repos } = await machine();
-        // 软件页全部取消；设置页勾上 Zed
-        const { code, frames } = await init(sys, { choose: ["GitHub"], apps: "a\r", settings: " \r" });
+        // 取消全部软件，再单独勾上 Zed 的设置
+        const { code, frames } = await init(sys, { choose: ["GitHub"], kit: ["GitHub CLI", "Zed", "Snipaste", "Zed 的设置"] });
         expect(code).toBe(0);
-        expect(frames.some((f) => f.includes("○ Zed   ") && f.includes("选择要同步的软件设置"))).toBe(true);
+        expect(frames.some((f) => f.startsWith(`  ${KIT}`) && /○ Zed +2 项$/.test(settingsGroup(f)))).toBe(true);
         const repo = repos.get("alice/my-kit")!;
         expect(repo.settings).toContain("One Dark");
         expect(repo.file).not.toContain("packages");
         // 再存一次全部内容，然后取消勾选软件：设置没勾上时一起删除
-        await init(sys, { choose: [RESELECT, ""], apps: "a\r" });
+        await init(sys, { choose: [RESELECT, ""], kit: "a\r" });
         expect(repo.file).toContain("zed:");
-        const { page } = await init(sys, { choose: [RESELECT, ""], apps: "a \r" });
+        const { page } = await init(sys, { choose: [RESELECT, ""], kit: ["Zed", "Snipaste"] });
         expect(page).toContain("Zed 的设置");
         expect(JSON.parse(repo.settings!).apps).toEqual([]);
       });
@@ -467,18 +509,23 @@ describe("kp init", () => {
         repos.get("alice/my-kit")!.file = "schema_version: 1\npackages:\n  jq: { winget: jqlang.jq }\n";
         const { sys } = await machine(repos);
         await sys.writeFile(ZED, '{"theme": "Ayu"}');
-        const { code, text, frames } = await kp(sys, ["sync"], { choose: ["GitHub", ""], install: " \r", restore: " \r" });
-        expect(frames.some((f) => f.includes("不安装软件，只处理软件设置") && f.includes("回车 继续"))).toBe(true);
+        // 软件和设置在同一页，和本机不同的设置默认不勾
+        const { code, text, frames, syncPage } = await kp(sys, ["sync"], { choose: [RESTORE], sync: ["jq", "Zed 的设置"] });
+        expect(syncPage).toStartWith(`  ${RESTORE_PAGE}\n`);
+        expect(syncPage).toMatch(/❯ ● jq *\n+  软件设置\n  ○ Zed 的设置 +2 项，和本机现有的设置不同\n/);
+        // 只勾设置也能继续
+        expect(frames.at(-1)).toMatch(/  ○ jq *\n+  软件设置\n❯ ● Zed 的设置 [^]*已选 1 项\n.*回车 还原/);
         expect(code).toBe(0);
-        // 还原前先让用户勾选
-        expect(frames.at(-1)).toMatch(/还原哪些软件的设置？\n[^]*❯ ● Zed +2 项，和本机现有的设置不同\n/);
-        expect(text).toMatch(/没有安装软件。\n✓ 已还原设置：Zed/);
+        expect(text).toContain("✓ 已还原设置：Zed");
+        expect(text).not.toContain("安装完成");
         expect(await sys.readFile(ZED)).toContain("One Dark");
         expect(installs(sys)).not.toContain("jqlang.jq");
 
-        // 设置已经一样了
-        const again = await kp(sys, ["sync"], { choose: [""] });
+        // 设置已经一样了，只剩没装的 jq，默认不勾
+        const again = await kp(sys, ["sync"], {});
         expect(again.code).toBe(0);
+        expect(again.syncPage).toMatch(/○ jq +本机没装\n/);
+        expect(again.syncPage).not.toContain("Zed");
         expect(installs(sys)).not.toContain("jqlang.jq");
       });
     });
@@ -493,8 +540,8 @@ describe("kp init", () => {
 
     test("以前只存过清单：加上设置算新增", async () => {
       const { sys, repos } = await machine();
-      await init(sys, { choose: ["GitHub"], settings: " \r" });
-      const { page } = await init(sys, { choose: [RESELECT, ""], settings: " \r" });
+      await init(sys, { choose: ["GitHub"], kit: ["Zed 的设置"] });
+      const { page } = await init(sys, { choose: [RESELECT, ""], kit: ["Zed 的设置"] });
       expect(page).toContain("新增 1 项：Zed 的设置");
       expect(repos.get("alice/my-kit")!.settings).toContain("One Dark");
     });
@@ -523,14 +570,14 @@ describe("kp init", () => {
       const { kit, settings } = await savedFile(sys);
       return { packages: Object.keys(kit.packages ?? {}).sort(), settings: (settings?.apps ?? []).map((a: { app: string }) => a.app) };
     };
-    const listed = (frames: string[]) => frames.filter((f) => f.startsWith("  选择要同步的"));
+    const listed = (frames: string[]) => frames.filter((f) => f.startsWith(`  ${KIT}`));
     const remembered = async (sys: Sys) => JSON.parse(await sys.readFile("C:\\Users\\demo\\.kitport\\state.json")).initChoices;
     /** 装了 Zed（有设置）、Snipaste 的电脑；Snipaste 没有勾选，存成了文件 */
     const saved = async () => {
       const sys = simulatedMachine("new", 0);
       await install(sys, ZED_APP);
       await sys.writeFile(ZED, '{"theme": "One Dark"}');
-      await init(sys, { choose: [""], apps: "\x1b[B \r" });
+      await init(sys, { choose: [""], kit: ["Snipaste"] });
       expect(await inFile(sys)).toEqual({ packages: [ZED_KEY], settings: [ZED_KEY] });
       return sys;
     };
@@ -538,7 +585,7 @@ describe("kp init", () => {
     test("有没保存的草稿：直接到保存页，内容用现在的；重新选择时默认是草稿里的勾选", async () => {
       const sys = await saved();
       // 加上 Snipaste，没有保存
-      await init(sys, { choose: [RESELECT, "q"], apps: "\x1b[B \r" });
+      await init(sys, { choose: [RESELECT, "q"], kit: ["Snipaste"] });
       await sys.writeFile(ZED, '{"theme": "Ayu"}');
       const again = await init(sys, { choose: [RESELECT, ""] });
       expect(again.page).toContain("新增 1 项：Snipaste\n更新 1 项：Zed 的设置\n");
@@ -560,17 +607,17 @@ describe("kp init", () => {
 
     test("同一次运行里再次重新选择：默认是刚才的勾选，取消的仍然算删除", async () => {
       const sys = await saved();
-      // 两次都按空格切换 Zed：第一次取消，第二次默认没勾，又勾回来
-      const { frames } = await init(sys, { choose: [RESELECT, RESELECT, ""], apps: " \r" });
+      // 两次都切换 Zed：第一次取消，第二次默认没勾，又勾回来；设置都跟着
+      const { frames } = await init(sys, { choose: [RESELECT, RESELECT, ""], kit: ["Zed"] });
       // 只剩没勾的，等于都不要了
       expect(frames.some((f) => f.includes("从清单删除 2 项（所有电脑）：Zed、Zed 的设置"))).toBe(true);
-      expect((await inFile(sys)).packages).toEqual([ZED_KEY]);
+      expect(await inFile(sys)).toEqual({ packages: [ZED_KEY], settings: [ZED_KEY] });
     });
 
     test("重新选择时全部取消，存到还没有清单的地方：不保存空的", async () => {
       const sys = await saved();
       await install(sys, "GitHub.cli");
-      const { text, page } = await init(sys, { choose: [RESELECT, "GitHub"], apps: "aa\r" });
+      const { text, page } = await init(sys, { choose: [RESELECT, "GitHub"], kit: "aa\r" });
       expect(`${page}${text}`).toContain("什么都没有选");
       expect(await sys.exists(DRAFT)).toBe(false);
     });
@@ -595,7 +642,7 @@ describe("kp init", () => {
     test("保存成功才记住；中断后接着保存的，也记住当时的选择", async () => {
       const sys = simulatedMachine("new", 0);
       await install(sys, ZED_APP);
-      const first = await init(sys, { choose: ["q"], apps: "\x1b[B \r" });
+      const first = await init(sys, { choose: ["q"], kit: ["Snipaste"] });
       expect(first.page).not.toContain(RESELECT);
       expect(await remembered(sys)).toBeUndefined();
       await init(sys, { choose: [""] });
@@ -653,8 +700,7 @@ describe("kp init", () => {
       kit.kit.packages.snipaste = { winget: "9P1WXPKB68KX" };
       await sys.writeFile(KIT_FILE, JSON.stringify(kit));
 
-      // 第一行是 jq，第二行是 Zed：取消 Zed
-      const { frames, page } = await init(sys, { choose: [RESELECT, ""], apps: "\x1b[B \r" });
+      const { frames, page } = await init(sys, { choose: [RESELECT, ""], kit: ["Zed"] });
       const [apps] = listed(frames);
       expect(apps).toMatch(/● jq +winget {2}jqlang\.jq，新发现\n/);
       expect(apps).toMatch(/● Zed +winget {2}zedindustries\.zed\n/);
@@ -668,11 +714,11 @@ describe("kp init", () => {
       expect(again.page).toContain("清单没有变化");
     });
 
-    test("重新选择时在任何一页按 q：回到保存页，原来的选择不变", async () => {
-      for (const steps of [{ apps: "a q" }, { settings: " q" }]) {
+    test("重新选择时按 q：回到保存页，原来的选择不变", async () => {
+      for (const kit of ["a q", " q"]) {
         const sys = await saved();
         const before = [await sys.readFile(KIT_FILE), await remembered(sys)];
-        const { pages, text } = await init(sys, { choose: [RESELECT, ""], ...steps });
+        const { pages, text } = await init(sys, { choose: [RESELECT, ""], kit });
         expect(pages).toHaveLength(2);
         expect(pages[1]).toContain("清单没有变化");
         expect(text).toBe("✓ 清单没有变化：文档\\kitport.json");
@@ -682,18 +728,18 @@ describe("kp init", () => {
 
     test("重新选好后没有保存：留下草稿，下次接着存", async () => {
       const sys = await saved();
-      const { text } = await init(sys, { choose: [RESELECT, "q"], apps: " \r" });
-      expect(text).toBe("没有保存。选好的内容留在本机，运行 kp init 接着保存。");
+      const { text } = await init(sys, { choose: [RESELECT, "q"], kit: ["Zed"] });
+      expect(text).toBe("没有保存。选好的内容留在本机，运行 kp sync 接着保存。");
       await init(sys, { choose: [""] });
-      expect((await inFile(sys)).packages).toEqual([]);
+      expect(await inFile(sys)).toEqual({ packages: [], settings: [] });
     });
 
     test("上次选的都没有了：重新走选择页，清单里原来的不删除", async () => {
       const sys = await saved();
       await sys.exec("winget", ["uninstall", "--id", ZED_APP]);
       await sys.removeFile(ZED);
-      const { frames, page } = await init(sys, { choose: [""], apps: " \r" });
-      expect(listed(frames)[0]).toMatch(/^ {2}选择要同步的软件\n[^]*○ Snipaste/);
+      const { frames, page } = await init(sys, { choose: [""], kit: ["Snipaste"] });
+      expect(listed(frames)[0]).toMatch(/^ {2}选择要保存的软件和设置\n[^]*○ Snipaste/);
       expect(page).not.toContain(RESELECT);
       expect(page).not.toContain("删除 ");
       expect((await inFile(sys)).packages).toEqual(["snipaste", ZED_KEY]);
@@ -707,7 +753,7 @@ describe("kp init", () => {
       await sys.writeFile(ZED, '{"theme": "One Dark"}');
       return sys;
     };
-    const settingsPage = (frames: string[]) => frames.find((f) => f.startsWith("  选择要同步的软件设置"))!;
+    const settingsPage = (frames: string[]) => `${settingsGroup(frames.find((f) => f.startsWith(`  ${KIT}`))!)}\n`;
 
     test("默认不勾选并写明；勾上照样保存", async () => {
       const sys = await withSettings();
@@ -716,7 +762,7 @@ describe("kp init", () => {
       expect((await savedFile(sys)).settings?.apps ?? []).toEqual([]);
 
       const other = await withSettings();
-      await init(other, { choose: [""], settings: " \r" });
+      await init(other, { choose: [""], kit: ["Zed 的设置"] });
       expect((await savedFile(other)).settings.apps).toMatchObject([{ app: "zed", files: { "settings.json": { theme: "One Dark" } } }]);
     });
 
@@ -760,8 +806,6 @@ describe("kp init", () => {
 
   describe("两台电脑轮流用", () => {
     type Repos = NonNullable<Parameters<typeof simulatedMachine>[2]>;
-    /** 切换软件页第三行的 7-Zip */
-    const SEVEN_ZIP = "\x1b[B\x1b[B \r";
     const APPS = [ZED_APP, "7zip.7zip"];
     const SYNCED = "C:\\Users\\demo\\.kitport\\synced-settings.json";
     const USE_MINE = "用本机的设置换掉清单里的…";
@@ -784,7 +828,8 @@ describe("kp init", () => {
       await init(b, { choose: ["GitHub", ""] });
       return { repos, a, b };
     };
-    const sync = (sys: Sys, steps: Steps = {}) => kp(sys, ["sync"], { choose: [""], ...steps });
+    /** 只还原，不存本机的变化：这里测的是 kp init 怎么合并 */
+    const sync = (sys: Sys, steps: Steps = {}) => kp(sys, ["sync", "--restore"], steps);
 
     test("a 改了设置，b 没同步就 init：a 的改动还在；b 之后同步能取回", async () => {
       const { repos, a, b } = await two();
@@ -854,7 +899,14 @@ describe("kp init", () => {
       await init(a, { choose: [""] });
       await size(b, 20);
       expect((await init(b, { choose: [""] })).page).toContain("清单里已有不同的 Obsidian 设置，没有改动");
-      expect((await sync(b)).frames.at(-1)).toContain("○ Obsidian   1 项，本机也改过");
+      // 两行都不勾，直接回车时两边都不改
+      const before = structuredClone(repos.get(REPO)!);
+      const { syncPage } = await kp(b, ["sync"], {});
+      expect(syncPage).toMatch(/\n  两边都改过，选一个\n❯ ○ Obsidian 的设置 +用清单的\n  ○ Obsidian 的设置 +用本机的\n/);
+      expect(JSON.parse(await b.readFile(FILE))).toEqual({ baseFontSize: 20 });
+      expect(repos.get(REPO)!).toEqual(before);
+      // 只还原时也一样
+      expect((await sync(b)).syncPage).toMatch(/○ Obsidian 的设置 /);
       expect(JSON.parse(await b.readFile(FILE))).toEqual({ baseFontSize: 20 });
     });
 
@@ -871,7 +923,7 @@ describe("kp init", () => {
 
     test("a 从清单删掉 7-Zip：b 不自动加回；重新选择里勾上才加回", async () => {
       const { repos, a, b } = await two();
-      const removed = await init(a, { choose: [RESELECT, ""], apps: SEVEN_ZIP });
+      const removed = await init(a, { choose: [RESELECT, ""], kit: ["7-Zip"] });
       expect(removed.page).toContain("从清单删除 1 项（所有电脑）：7-Zip\n");
       const c = await computer(repos, { theme: "One Dark", tab_size: 2 });
       expect(repos.get(REPO)!.file).not.toContain("7zip");
@@ -882,7 +934,7 @@ describe("kp init", () => {
       expect(repos.get(REPO)!.file).not.toContain("7zip");
       // 只说一次，以后也不加
       expect((await init(b, { choose: [""] })).page).not.toContain("7-Zip");
-      const back = await init(b, { choose: [RESELECT, ""], apps: SEVEN_ZIP });
+      const back = await init(b, { choose: [RESELECT, ""], kit: ["7-Zip"] });
       expect(back.page).toContain("新增 1 项：7-Zip\n");
       expect(repos.get(REPO)!.file).toContain("7zip.7zip");
       // 第一次来的电脑照常处理
@@ -891,8 +943,8 @@ describe("kp init", () => {
 
     test("删掉的在重新选择里勾上，没保存就退出：接着保存时还记得要加回", async () => {
       const { repos, a, b } = await two();
-      await init(a, { choose: [RESELECT, ""], apps: SEVEN_ZIP });
-      await init(b, { choose: [RESELECT, "q"], apps: SEVEN_ZIP });
+      await init(a, { choose: [RESELECT, ""], kit: ["7-Zip"] });
+      await init(b, { choose: [RESELECT, "q"], kit: ["7-Zip"] });
       expect((await init(b, { choose: [""] })).page).toContain("新增 1 项：7-Zip\n");
       expect(repos.get(REPO)!.file).toContain("7zip.7zip");
     });
@@ -902,7 +954,7 @@ describe("kp init", () => {
       await init(await computer(repos, { theme: "One Dark" }), { choose: ["GitHub"] });
       const b = await computer(repos, { theme: "One Dark" });
       // 第一次就不选 7-Zip 和 Zed 的设置
-      const { page } = await init(b, { choose: ["GitHub", ""], apps: SEVEN_ZIP, settings: " \r" });
+      const { page } = await init(b, { choose: ["GitHub", ""], kit: ["7-Zip", "Zed 的设置"] });
       expect(page).toContain("清单没有变化\n↑↓");
       expect(page).toContain(`○ ${REMOVE}`);
       expect(repos.get(REPO)!.file).toContain("7zip.7zip");
@@ -915,8 +967,7 @@ describe("kp init", () => {
       await init(a, { choose: ["加入新发现的 1 项", ""] });
       await sync(b);
       await install(b, "jqlang.jq");
-      // 开发工具按名称排：GitHub CLI、jq、Zed
-      const removed = await init(a, { choose: [RESELECT, ""], apps: "\x1b[B \r" });
+      const removed = await init(a, { choose: [RESELECT, ""], kit: ["jq"] });
       expect(removed.page).toContain("从清单删除 1 项（所有电脑）：jq\n");
       const { page } = await init(b, { choose: [""] });
       expect(page).toContain("其他电脑已从清单删除：jq，没有加回\n");
@@ -1034,24 +1085,25 @@ describe("kp init", () => {
     expect((await init(sys, { choose: [""] })).page).toMatch(/❯ ● GitHub +alice\/kit2\n[^]*回车 结束/);
   });
 
-  test("开发环境和软件设置在同一页：各自取消勾选，互不影响", async () => {
+  test("软件、开发环境和软件设置在同一页：各自取消勾选，互不影响", async () => {
     const sys = simulatedMachine("nvm", 0);
     await sys.writeFile(ZED, '{"theme": "One Dark"}');
     // 默认 Node 勾选；Zed 没装，设置默认不勾选。取消 Node，勾上 Zed
-    const { frames } = await init(sys, { choose: ["文件"], settings: " \x1b[B \r" });
-    const page = frames.find((f) => f.includes("选择要同步的开发环境和软件设置"))!;
-    expect(page).toMatch(/运行环境\n❯ ● Node 20\.11\.0 *\n  软件设置\n  ○ Zed/);
+    const { frames } = await init(sys, { choose: ["文件"], kit: ["Node 20.11.0", "Zed 的设置"] });
+    const page = frames.find((f) => f.startsWith(`  ${KIT}`))!;
+    expect(page).toMatch(/❯ ● Snipaste [^\n]*\n+  运行环境\n  ● Node 20\.11\.0 *\n+  软件设置\n  ○ Zed/);
     const kit = await savedFile(sys);
+    expect(Object.keys(kit.kit.packages)).toEqual(["snipaste"]);
     expect(kit.kit.runtimes).toBeUndefined();
     expect(kit.settings.apps).toMatchObject([{ app: "zed" }]);
-    // 选软件一页、环境和设置一页，没有多余的
-    expect(new Set(frames.map((f) => f.split("\n")[0])).size).toBe(3);
+    // 勾选只有一页，然后就是保存到哪里
+    expect([...new Set(frames.map((f) => f.split("\n")[0]!.trim()))]).toEqual([KIT, "保存到哪里？"]);
   });
 
   test("勾选时取消、什么都不选：不留草稿，不登录", async () => {
-    for (const steps of [{ apps: "q" }, { apps: "a\r", settings: "a\r" }]) {
+    for (const kit of ["q", "a\r"]) {
       const sys = simulatedMachine("nvm", 0);
-      expect((await init(sys, steps)).code).toBe(0);
+      expect((await init(sys, { kit })).code).toBe(0);
       expect(await sys.exists(DRAFT)).toBe(false);
       expect(sys.execCalls.some((c) => c.command === "gh")).toBe(false);
     }
@@ -1064,7 +1116,7 @@ describe("kp init", () => {
     const { code, text } = await init(sys, { choose: ["GitHub"] });
     expect(code).toBe(1);
     expect(text).toContain("无法访问 GitHub");
-    expect(text).toContain("选好的内容留在本机，运行 kp init 接着保存。");
+    expect(text).toContain("选好的内容留在本机，运行 kp sync 接着保存。");
     expect(sys.execCalls.some((c) => c.command === "gh")).toBe(false);
 
     const saved = await init(sys, { choose: ["文件"] });
@@ -1143,7 +1195,7 @@ describe("kp init", () => {
     // 浏览器里登录的还是同一个账号
     const only = simulatedMachine("new", 0, new Map(), ["alice"]);
     await init(only, { choose: ["GitHub"], answers: [""] });
-    const same = await init(only, { choose: [RESELECT, OTHER_ACCOUNT, "q"], apps: " \r" });
+    const same = await init(only, { choose: [RESELECT, OTHER_ACCOUNT, "q"], kit: ["GitHub CLI"] });
     expect(same.text).toContain("现在还是 alice，没有换。");
     expect(same.text).toContain("没有保存。");
     expect(same.page).toMatch(/❯ ● GitHub +alice\/my-kit\n/);
@@ -1168,14 +1220,14 @@ describe("两台电脑用文件来回传", () => {
     await sys.writeFile(ZED, JSON.stringify({ theme }));
     return sys;
   };
-  /** 把 from 存的文件传给 sys，在窗口里选中；返回还原设置那页，没有出现时为 undefined */
-  const receive = async (sys: Sys, from: Sys) => {
+  /** 把 from 存的文件传到 sys 的「下载」里，运行 kp sync；choose 写会出现的单选页，选文件时窗口里选中它。返回同步那一页 */
+  const receive = async (sys: Sys, from: Sys, choose: string[] = []) => {
     await sys.writeFile(DOWN, await from.readFile(KIT_FILE));
     const { exec } = sys;
     sys.exec = async (command, args = [], options) => (args.join(" ").includes("OpenFileDialog") ? { exitCode: 0, stdout: DOWN, stderr: "" } : exec(command, args, options));
-    const { frames } = await kp(sys, ["sync"], { choose: ["文件"] });
+    const { syncPage } = await kp(sys, ["sync"], { choose });
     sys.exec = exec;
-    return frames.find((f) => f.includes("还原哪些软件的设置？"));
+    return syncPage;
   };
   const themeOf = async (sys: Sys) => JSON.parse(await sys.readFile(ZED)).theme;
 
@@ -1184,8 +1236,12 @@ describe("两台电脑用文件来回传", () => {
     await a.writeFile(KEYMAP, '[{"bindings":{"a":"b"}}]');
     await b.writeFile(KEYMAP, '[{"bindings":{"x":"y"}}]');
     for (const sys of [a, b]) await init(sys, { choose: [""] });
-    expect(await receive(b, a)).toMatch(/○ Zed +1 项，快捷键（整份替换），和本机现有的设置不同/);
+    // b 上次用的是自己那份：「下载」里的不是同一份，不会自己拿来用，要用户选
+    const page = await receive(b, a, ["选择文件"]);
+    expect(page).toStartWith(`  ${RESTORE_PAGE}\n`);
+    expect(page).toMatch(/○ Zed 的设置 +1 项，快捷键（整份替换），和本机现有的设置不同/);
     expect(await themeOf(b)).toBe("B");
+    expect(await b.readFile(KEYMAP)).toContain('"x"');
   });
 
   // 真机测试前发现（2026-12-23）：从 GitHub 换成文件，改动没有存进去；另一台第二次同步默认换回旧的
@@ -1201,18 +1257,32 @@ describe("两台电脑用文件来回传", () => {
     expect((await init(a, { choose: ["GitHub", ""] })).pages.at(-1)).toContain("更新 1 项：Zed 的设置");
 
     // b 没有要它：再同步一次也不能默认勾上
-    for (let i = 0; i < 2; i++) expect(await receive(b, a)).toMatch(/○ Zed +1 项，和本机现有的设置不同/);
+    // 只找到「下载」里这一份：不用问在哪里
+    const first = await receive(b, a, [RESTORE]);
+    expect(first).toStartWith(`  ${RESTORE_PAGE}\n`);
+    expect(first).toMatch(/○ Zed 的设置 +1 项，和本机现有的设置不同/);
+    // 之后是双向：由用户二选一
+    const choice = /\n  两边都改过，选一个\n❯ ○ Zed 的设置 +用清单的\n  ○ Zed 的设置 +用本机的\n/;
+    expect(await receive(b, a)).toMatch(choice);
+    // a 又改了也一样
+    await a.writeFile(ZED, '{"theme":"更新"}');
+    await init(a, { choose: ["文件"] });
+    expect(await receive(b, a)).toMatch(choice);
     expect(await themeOf(b)).toBe("B");
   });
 
   test("同一份清单传过去、改完传回来：没改过的一边直接跟着更新", async () => {
     const [a, b] = [await pc("A"), simulatedMachine("new", 0)];
     await init(a, { choose: [""] });
-    expect(await receive(b, a)).toMatch(/● Zed/);
+    expect(await receive(b, a, [RESTORE])).toMatch(/● Zed *\n+  软件设置\n  ● Zed 的设置 +1 项\n/);
+    expect(await themeOf(b)).toBe("A");
     await b.writeFile(ZED, '{"theme":"B 改的"}');
-    // b 没有运行过 init：先过一遍勾选页
-    await init(b, { choose: [""] });
-    expect(await receive(a, b)).toMatch(/● Zed +1 项\n/);
+    // b 没有运行过 init，直接 kp sync 就能存
+    const saved = await kp(b, ["sync"], {});
+    expect(saved.syncPage).toMatch(/^  本机有变化\n+  保存到清单\n❯ ● Zed 的设置 +改过\n/);
+    expect(saved.text).toContain("✓ 已保存到清单：Zed 的设置\n下一步：把 文档\\kitport.json 传到另一台电脑");
+    // a 不用选文件，「下载」里的自己会找到
+    expect(await receive(a, b)).toMatch(/^  清单有更新\n+  还原到本机\n❯ ● Zed 的设置 +其他电脑改过\n/);
     expect(await themeOf(a)).toBe("B 改的");
   });
 });
@@ -1224,6 +1294,8 @@ test("卸载了软件，先 kp init 再第一次 kp sync：不会默认装回来
   await sys.exec("winget", ["uninstall", "--id", "7zip.7zip"]);
   // 提示过一次之后也一样
   for (let i = 0; i < 2; i++) await init(sys, { choose: [""] });
-  const { frames } = await kp(sys, ["sync"], { choose: [""] });
-  expect(frames.find((f) => f.includes("选择要安装的内容"))).toMatch(/○ 7-Zip *\n\n  已选 0 项\n/);
+  const { syncPage } = await kp(sys, ["sync"], {});
+  // 列出来让用户选，默认不勾
+  expect(syncPage).toMatch(/\n+  还原到本机\n❯ ○ 7-Zip +本机没装\n/);
+  expect(sys.execCalls.some((c) => c.args[0] === "install" && c.args.includes("7zip.7zip") && c.args.includes("--silent"))).toBe(false);
 });

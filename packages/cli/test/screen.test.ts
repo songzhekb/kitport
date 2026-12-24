@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createScreen, paint, rule, fitLine, gray, parseKeys, supportsTrueColor, windowAround } from "../src/screen.ts";
+import { bold, createScreen, paint, fitLine, gray, parseKeys, supportsTrueColor, windowAround } from "../src/screen.ts";
 
 describe("终端画面", () => {
   test("一段输入里的多个按键都能读到；不认识的功能键忽略", () => {
@@ -30,34 +30,47 @@ describe("终端画面", () => {
   });
 });
 
-test("分割线：两段文字之间画一条；开头不画、不重复画、画面重画时不插进去", () => {
+/** 假终端里最后留下的文字 */
+function terminal() {
   let out = "";
   const stdout = { columns: 80, rows: 24, write: (t: string) => ((out += t), true) } as unknown as NodeJS.WriteStream;
   const screen = createScreen({} as NodeJS.ReadStream, stdout, true);
-  const lines = () => out.replace(/\x1b\[[?0-9;]*[a-zA-Z]/g, "").split("\n").map((l) => (/^  ─+$/.test(l) ? "线" : l)).slice(0, -1);
+  return { screen, clear: () => void (out = ""), lines: () => out.replace(/\x1b\[[?0-9;]*[a-zA-Z]|\r/g, "").split("\n").slice(0, -1) };
+}
+
+test("步骤：一条竖线串起来，标题下面紧跟内容，步骤之间空一行；最后的结果不再有竖线", () => {
+  const { screen, lines } = terminal();
+  screen.section(true);
+  screen.step("读取清单", "alice/my-kit");
+  screen.step("安装");
+  screen.print(["  ✓ jq", "", "  • 第一条"]);
+  screen.section();
+  screen.section();
+  screen.end("同步完成");
+  screen.print(["  重新打开终端"]);
+  expect(lines()).toEqual(["• 读取清单   alice/my-kit", "│", "• 安装", "│ ✓ jq", "│", "│ - 第一条", "│", "• 同步完成", "  重新打开终端"]);
+});
+
+test("没有步骤时只缩进；新的命令从头开始", () => {
+  const { screen, lines, clear } = terminal();
   screen.section(true);
   screen.section();
-  screen.print(["第一段"]);
+  screen.print(["  第一段"]);
   screen.section();
-  screen.section();
-  screen.print(["第二段"]);
-  expect(lines()).toEqual(["第一段", "线", "第二段"]);
-  // 别处输出的也算；进度停下来之后再画
-  screen.wrote();
-  screen.draw(["进度"]);
-  const before = out;
-  screen.section();
-  expect(out).toBe(before);
+  screen.print(["  第二段"]);
+  expect(lines()).toEqual(["  第一段", "", "  第二段"]);
+  screen.step("安装");
+  clear();
+  screen.section(true);
+  screen.print(["  下一条命令"]);
+  expect(lines()).toEqual(["  下一条命令"]);
+});
+
+test("勾选页：标题和步骤一样，光标的位置留着，按键说明收在竖线末尾", () => {
+  const { screen, lines } = terminal();
+  screen.draw([`  ${bold("清单有更新")}`, "  还原到本机", "❯ ● jq", "  ○ 7-Zip", "", "  已选 1 项", "  空格 勾选   回车 同步"]);
   screen.done();
-  screen.section();
-  expect(lines().at(-1)).toBe("线");
-  // 新命令从头开始
-  screen.print(["上一条命令"]);
-  screen.section(true);
-  screen.section();
-  expect(lines().at(-1)).toBe("上一条命令");
-  // 部分终端里 ─ 占两格，也不能折行
-  for (const width of [80, 40, 10]) expect(Bun.stringWidth(rule(width).replace(/\x1b\[[0-9;]*m/g, ""), { ambiguousIsNarrow: false })).toBeLessThanOrEqual(width);
+  expect(lines()).toEqual(["• 清单有更新", "│ 还原到本机", "│ ❯ ● jq", "│   ○ 7-Zip", "│", "│ 已选 1 项", "╰ 空格 勾选   回车 同步"]);
 });
 
 test("提示：圆点后折行的几行对齐，段落之间的空行保留，太长的按标点折行", () => {

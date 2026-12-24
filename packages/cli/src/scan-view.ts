@@ -1,4 +1,4 @@
-// kp init 的画面：扫描结果列表、选择软件、选择运行环境。
+// 保存时的画面：扫描结果列表，选择软件、运行环境和软件设置。
 import { appName, baseName, composeManifest, describeApp, findApp, settingsLabel, type AppCategory, type AppScan, type AppSettings, type KitContent, type KitItem, type RuntimeScan, type ScannedApp, type ScannedRuntime, type ScannedTool, type SettingsConflict, type SettingsScan } from "@kitport/core";
 import { bold, gray, padTo, yellow, type Screen } from "./screen.ts";
 import { columnWidth, createPickList, type Note, type PickListOptions, type PickRow } from "./views.ts";
@@ -90,12 +90,15 @@ export function settingsLines({ apps, warnings }: SettingsScan, columns: number)
   return [`  ${bold("软件设置")}`, ...lines, ...warnings.map((w) => `  ${yellow("!")} ${w}`)];
 }
 
-export async function pick<T extends PickRow>(screen: Screen, options: PickListOptions<T>): Promise<T[] | undefined> {
+/** changed：每次按键后调用，before 是按键前勾选的，可以接着改 picked。全选（a）也算，onToggle 只管空格 */
+export async function pick<T extends PickRow>(screen: Screen, options: PickListOptions<T>, changed?: (before: ReadonlySet<T>) => void): Promise<T[] | undefined> {
   const list = createPickList(screen, options);
   try {
     list.draw();
     const action = await screen.readKeys((key) => {
+      const before = new Set(options.picked);
       const result = list.onKey(key);
+      changed?.(before);
       if (!result) list.draw();
       return result;
     });
@@ -111,12 +114,6 @@ const warn = (text: string): Note => ({ text, warn: true });
 export interface Picked<T> {
   chosen: T;
   dropped: T;
-}
-
-/** before：原来选中的，和它比较才知道取消了哪些 */
-async function pickWithDropped<T extends PickRow>(screen: Screen, options: PickListOptions<T>, before: T[] = [...options.picked]): Promise<Picked<T[]> | undefined> {
-  const chosen = await pick(screen, options);
-  return chosen && { chosen, dropped: before.filter((r) => !chosen.includes(r)) };
 }
 
 /** 每一项选没选；键如 app:winget:git.git、runtime:node、tool:npm:pnpm、settings:zed */
@@ -170,6 +167,15 @@ export function pickAsBefore(scan: AppScan, env: RuntimeScan, settings: Settings
   };
 }
 
+/** 本机可以同步的全部，不管选没选；没检测到软件的设置不算 */
+export function scannedItems(scan: AppScan, env: RuntimeScan, settings: SettingsScan): Fresh[] {
+  return [
+    ...[...scan.apps, ...scan.optional].map((a) => ({ id: appId(a), kind: "packages" as const, key: a.id.toLowerCase(), name: describeApp(a).name })),
+    ...versionRows(env).map((r) => ({ id: versionId(r), kind: r.runtime ? ("runtimes" as const) : ("tools" as const), key: (r.runtime ?? r.tool)!.name, name: r.name })),
+    ...settings.apps.filter((a) => a.synced.length > 0 && isDetected(a.app, scan)).map((a) => ({ id: settingsId(a.app), kind: "settings" as const, key: a.app, name: settingsName({ app: a.app }) })),
+  ];
+}
+
 /** 清单里的一项在 Choices 里的键；kit 是本机选好的清单 */
 export function choiceIdOf(kind: KitItem["kind"], key: string, kit: KitContent, scan: AppScan): string | undefined {
   if (kind === "settings") return settingsId(key);
@@ -220,18 +226,6 @@ export function choicesOf(scan: AppScan, env: RuntimeScan, settings: SettingsSca
   };
 }
 
-/** last：上次的选择，没有时按默认；now：这次运行里刚选过的，用来决定默认勾选。取消时返回 undefined */
-export async function pickApps(scan: AppScan, env: RuntimeScan, screen: Screen, last?: Choices, now = last): Promise<Picked<ScannedApp[]> | undefined> {
-  const rows = appRows(scan.apps).map((r) => markNew(r, last !== undefined && last[appId(r.app)] === undefined));
-  const more = optionalRows(scan);
-  if (rows.length + more.length === 0) return { chosen: [], dropped: [] };
-  const notes = [...scan.warnings, ...manualText(scan), ...unusedText(scan, env)].map(warn);
-  const pickedBy = (choices?: Choices) => [...rows.filter((r) => choices?.[appId(r.app)] ?? byDefault(r)), ...more.filter((r) => choices?.[appId(r.app)])];
-  const picked = new Set(pickedBy(now));
-  const result = await pickWithDropped(screen, { title: "选择要同步的软件", rows, picked, enter: "下一步", long: true, more, notes: () => notes }, pickedBy(last));
-  return result && { chosen: result.chosen.map((r) => r.app), dropped: result.dropped.map((r) => r.app) };
-}
-
 interface Versions {
   runtimes: ScannedRuntime[];
   tools: ScannedTool[];
@@ -243,63 +237,83 @@ function mergedFrom({ vaults = [] }: AppSettings): string {
   return `，合并 ${vaults.length > 3 ? `${vaults.length} 个仓库` : vaults.map((v) => baseName(v.path)).join("、")}`;
 }
 
+type KitRow = Partial<AppRow> & VersionRow & { settings?: AppSettings };
+
 /**
- * 在一页里选开发环境的版本和软件设置；都没有时不显示，取消时返回 undefined。
+ * 软件、开发环境、软件设置在一页里选；都没有时不显示，取消时返回 undefined。
+ * last：上次的选择，没有时按默认；now：这次运行里刚选过的，用来决定默认勾选。
  * 没选中的软件，它的设置也列出来，只是默认不勾选：可以只存设置
  */
-export async function pickEnvironment(
-  env: RuntimeScan,
-  { apps, warnings }: SettingsScan,
+export async function pickKit(
   scan: AppScan,
-  picks: Picked<ScannedApp[]>,
+  env: RuntimeScan,
+  { apps: allSettings, warnings }: SettingsScan,
   screen: Screen,
   last?: Choices,
   now = last,
-): Promise<EnvironmentPick | undefined> {
-  type Row = VersionRow & { settings?: AppSettings };
-  const picked = new Set(picks.chosen.map(appKey));
-  const unpicked = new Set([...scan.apps, ...scan.optional].map(appKey).filter((k) => !picked.has(k)));
-  // 这次刚取消勾选的软件，设置也不沿用上次的
-  const droppedApps = new Set(picks.dropped.map(appKey));
+): Promise<{ apps: Picked<ScannedApp[]>; environment: EnvironmentPick } | undefined> {
   const isNew = (id: string) => last !== undefined && last[id] === undefined;
-  const versions: Row[] = versionRows(env).map((r) => markNew(r, isNew(versionId(r))));
-  const settings = apps
+  const apps = appRows(scan.apps).map((r) => markNew(r, isNew(appId(r.app))));
+  const more = optionalRows(scan);
+  const versions = versionRows(env).map((r) => markNew(r, isNew(versionId(r))));
+  const settings = allSettings
     .filter((a) => a.synced.length > 0)
     .map((a) => {
       const missing = isDetected(a.app, scan) ? "" : "，本机没有检测到这个软件";
       return markNew({ settings: a, name: settingsName({ app: a.app }), detail: `${a.synced.length} 项${mergedFrom(a)}${missing}`, group: "软件设置" }, isNew(settingsId(a.app)) && missing === "");
     });
-  const rows: Row[] = [...versions, ...settings];
-  const pickedBy = (choices?: Choices) =>
-    rows.filter((r) => {
-      if (!r.settings) return choices?.[versionId(r)] ?? true;
-      const { app } = r.settings;
-      if (droppedApps.has(app)) return false;
-      return choices?.[settingsId(app)] ?? (!unpicked.has(app) && isDetected(app, scan));
-    });
-  const selected = new Set(pickedBy(now));
-  const notes = () => {
-    const chosen = settings.filter((r) => selected.has(r));
+  const rowsOf = (app: string) => [...apps, ...more].filter((r) => appKey(r.app) === app);
+  const pickedBy = (choices?: Choices): KitRow[] => {
+    const chosen = [...apps.filter((r) => choices?.[appId(r.app)] ?? byDefault(r)), ...more.filter((r) => choices?.[appId(r.app)])];
+    const byApp = ({ app }: AppSettings) => isDetected(app, scan) && (rowsOf(app).length === 0 || rowsOf(app).some((r) => chosen.includes(r)));
+    return [
+      ...chosen,
+      ...versions.filter((r) => choices?.[versionId(r)] ?? true),
+      ...settings.filter((r) => choices?.[settingsId(r.settings.app)] ?? byApp(r.settings)),
+    ];
+  };
+  const picked = new Set(pickedBy(now));
+
+  /** 取消软件之前，它的设置勾没勾；重新勾上软件时照原样恢复 */
+  const wasOn = new Map<KitRow, boolean>();
+  const follow = (before: ReadonlySet<KitRow>) => {
+    for (const row of settings) {
+      const own = rowsOf(row.settings.app);
+      const [had, has] = [own.some((r) => before.has(r)), own.some((r) => picked.has(r))];
+      if (had && !has) {
+        wasOn.set(row, before.has(row));
+        picked.delete(row);
+      } else if (!had && has && (wasOn.get(row) ?? true)) picked.add(row);
+    }
+  };
+
+  const notes = (): Note[] => {
+    const chosen = settings.filter((r) => picked.has(r));
     const skipped = chosen.filter((r) => r.settings.skipped.length > 0);
     const conflicts = chosen.reduce((n, r) => n + (r.settings.conflicts?.length ?? 0), 0);
     return [
       ...(conflicts > 0 ? [{ text: `Obsidian 有 ${conflicts} 项各仓库不同，以最近打开的为准` }] : []),
       ...(skipped.length > 0 ? [{ text: `不会同步：${skipped.map((r) => `${r.name} 的 ${r.settings.skipped.join("、")}`).join("；")}` }] : []),
-      ...(versions.length > 0 ? env.warnings : []).map(warn),
-      ...(settings.length > 0 ? warnings : []).map(warn),
+      // 窗口矮时先去掉靠前的说明，所以要留意的放在最后
+      ...[...scan.warnings, ...manualText(scan), ...unusedText(scan, env), ...(versions.length > 0 ? env.warnings : []), ...(settings.length > 0 ? warnings : [])].map(warn),
     ];
   };
-  const what = [...(versions.length > 0 ? ["开发环境"] : []), ...(settings.length > 0 ? ["软件设置"] : [])].join("和");
-  const result = rows.length === 0 ? { chosen: [], dropped: [] } : await pickWithDropped(screen, { title: `选择要同步的${what}`, rows, picked: selected, enter: "下一步", long: true, notes }, pickedBy(last));
-  if (!result) return undefined;
-  const versionsOf = (list: Row[]): Versions => ({ runtimes: list.flatMap((r) => r.runtime ?? []), tools: list.flatMap((r) => r.tool ?? []) });
-  const settingsOf = (list: Row[]) => list.flatMap((r) => r.settings ?? []);
-  const chosen = settingsOf(result.chosen);
+
+  const rows: KitRow[] = [...apps, ...versions, ...settings];
+  const chosen = rows.length + more.length === 0 ? [] : await pick(screen, { title: "选择要保存的软件和设置", rows, picked, enter: "下一步", long: true, more, notes }, follow);
+  if (!chosen) return undefined;
+  const dropped = pickedBy(last).filter((r) => !chosen.includes(r));
+  const appsOf = (list: KitRow[]) => list.flatMap((r) => r.app ?? []);
+  const versionsOf = (list: KitRow[]): Versions => ({ runtimes: list.flatMap((r) => r.runtime ?? []), tools: list.flatMap((r) => r.tool ?? []) });
+  const chosenSettings = chosen.flatMap((r) => r.settings ?? []);
   // 软件本身被取消勾选、设置也没有勾选的，算不要了
-  const dropped = [...apps.filter((a) => droppedApps.has(a.app)), ...settingsOf(result.dropped)];
+  const droppedKeys = [...appsOf(dropped).map(appKey), ...dropped.map((r) => r.settings?.app)];
   return {
-    versions: { chosen: versionsOf(result.chosen), dropped: versionsOf(result.dropped) },
-    settings: { chosen, dropped: dropped.filter((a) => !chosen.some((c) => c.app === a.app)) },
+    apps: { chosen: appsOf(chosen), dropped: appsOf(dropped) },
+    environment: {
+      versions: { chosen: versionsOf(chosen), dropped: versionsOf(dropped) },
+      settings: { chosen: chosenSettings, dropped: allSettings.filter((a) => droppedKeys.includes(a.app) && !chosenSettings.includes(a)) },
+    },
   };
 }
 

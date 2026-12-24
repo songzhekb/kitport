@@ -1,4 +1,4 @@
-export const VERSION = "0.3.5";
+export const VERSION = "0.4.0";
 
 export { classifyBrew, classifyStore, classifyWindows, filtersSchemaVersion } from "./filters.ts";
 export type { Verdict, WindowsItem } from "./filters.ts";
@@ -32,10 +32,10 @@ export type {
   ProxySource,
 } from "./network.ts";
 
-export { addInstalled, addReminded, readInitDraft, readInstallDir, readInitChoices, readInstalled, readKitFileDir, readLastManifest, readSyncedSettings, readNewVault, readReminded, addSyncedSettings, forgetSyncedApps, settingsSyncedWith, readSyncedKit, saveSyncedKit, type SyncedKit, readUpdateCheck, readVaultChoices, readVaultHistory, removeInstalled, saveInitDraft, saveInitChoices, saveInstallDir, saveKitFileDir, saveLastManifest, saveSyncedSettings, saveNewVault, saveUpdateCheck, saveVaultChoices, saveVaultsSeen } from "./state.ts";
+export { addInstalled, addReminded, readLastAction, saveLastAction, type SyncAction, readInitDraft, readInstallDir, readInitChoices, readInstalled, readKitFileDir, readLastManifest, readSyncedSettings, readNewVault, readReminded, addSyncedSettings, forgetSyncedApps, settingsSyncedWith, readLastFileId, readSyncedKit, saveSyncedKit, type SyncedKit, readUpdateCheck, readVaultChoices, readVaultHistory, removeInstalled, saveInitDraft, saveInitChoices, saveInstallDir, saveKitFileDir, saveLastManifest, saveSyncedSettings, saveNewVault, saveUpdateCheck, saveVaultChoices, saveVaultsSeen } from "./state.ts";
 export type { InitDraft } from "./state.ts";
 export type { InstalledKind, InstalledRecord, UpdateCheck } from "./state.ts";
-export { defaultsOff, depNames, failedKey, formatOff, formatReview, reviewNotes, reviewPrompt, reviewRows, parseNumbers, parseReviewAnswer, reviewNames, withoutSteps } from "./review.ts";
+export { ADDED, GONE, defaultsOff, depNames, failedKey, formatOff, formatReview, reviewNotes, reviewPrompt, reviewRows, parseNumbers, parseReviewAnswer, reviewNames, withoutSteps } from "./review.ts";
 export type { OffStep, ReviewAnswer, ReviewNote, ReviewRow } from "./review.ts";
 export { createProgressParser, InstallProgress } from "./progress.ts";
 export type { ProgressOutput, ProgressSink } from "./progress.ts";
@@ -155,10 +155,11 @@ export { closeApp } from "./app-process.ts";
 export { parseIni, removeIni, setIni } from "./ini.ts";
 export { applyRestore, hasLocalSettings, hasNoPlace, planRestore, runningApps } from "./settings-restore.ts";
 export type { RestoreChange, RestorePlan, RestoreResult, RestoreSkip } from "./settings-restore.ts";
-export { mergeManifests, mergeSettings, ownershipOf, removeFromManifest, removeFromSettings, settingsLabel } from "./merge-kit.ts";
-export type { DeletedItem, KitChanges, KitContent, KitItem, SettingsChanges, SettingsConflict } from "./merge-kit.ts";
+export { changedItems, mergeManifests, mergeSettings, ownershipOf, ownItems, sameMajor, removeFromManifest, removeFromSettings, settingsLabel } from "./merge-kit.ts";
+export type { ChangedItem, DeletedItem, KitChanges, KitContent, KitItem, SettingsChanges, SettingsConflict } from "./merge-kit.ts";
 export { resolvePath } from "./common.ts";
-export { bundlePlace, formatBundle, kitFilePath, parseBundle, pickKitFile, readBundle, replaceKitFile, writeKitFile, type KitBundle } from "./kit-file.ts";
+export { addVersion, bundlePlace, cloudFolder, compareBundle, downloadsDir, findDownloadedKits, findKitFiles, formatBundle, kitFilePath, knownVersions, parseBundle, pickKitFile, readBundle, replaceKitFile, writeKitFile } from "./kit-file.ts";
+export type { FoundKit, KitBundle, KitVersion } from "./kit-file.ts";
 export { documentsDir, newVaultPath } from "./new-vault.ts";
 export { pickFolder } from "./pick-folder.ts";
 export { appsRoot, checkDrive, devRoot, listDrives, parseInstallDir, systemDrive } from "./drives.ts";

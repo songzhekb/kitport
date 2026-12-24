@@ -60,7 +60,7 @@ const MINOR_MATTERS = ["python", "ruby", "php"];
 /** 属于哪个大版本：node 18 和 20 要并存，20.11 和 20.12 是同一个的新旧版本 */
 const majorOf = (runtime: string, version: string) =>
   stripVendor(version).split(".").slice(0, MINOR_MATTERS.includes(runtime) ? 2 : 1).join(".");
-const sameMajor = (runtime: string, a: string, b: string) => majorOf(runtime, a) === majorOf(runtime, b);
+export const sameMajor = (runtime: string, a: string, b: string) => majorOf(runtime, a) === majorOf(runtime, b);
 
 /** 清单里写 20 时，20.11.0 也符合 */
 const covers = (wanted: string, version: string) => versionMatches(wanted, { version, installed: true, active: true });
@@ -76,16 +76,20 @@ export interface MergeOptions {
   base?: KitContent;
   /** 其中由本机存进去的 */
   prior?: KitContent;
+  /** 更早一次同步时的清单：base 已经换成刚还原的那份时，靠它认出其他电脑删掉的 */
+  known?: KitContent;
   /** 用户明确要加回的：其他电脑删掉了也加 */
   addBack?: (kind: KitItem["kind"], key: string) => boolean;
+  /** 这次不改的：清单里保持原样，也不算没选。key 是清单里的键，运行环境是名称 */
+  skip?: (kind: KitItem["kind"], key: string) => boolean;
 }
 
-export function mergeManifests(old: KitContent & Pick<Manifest, "extends">, mine: KitContent, { base, prior, addBack = () => false }: MergeOptions = {}): { content: ManifestContent } & KitChanges {
+export function mergeManifests(old: KitContent & Pick<Manifest, "extends">, mine: KitContent, { base, prior, known, addBack = () => false, skip = () => false }: MergeOptions = {}): { content: ManifestContent } & KitChanges {
   const added: string[] = [];
   const updated: string[] = [];
   const rest: KitItem[] = [];
   const deleted: DeletedItem[] = [];
-  const records = [prior, base].filter((r) => r !== undefined);
+  const records = [prior, base, known].filter((r) => r !== undefined);
   /** 清单里原来有几项变了 */
   let changed = 0;
 
@@ -94,6 +98,10 @@ export function mergeManifests(old: KitContent & Pick<Manifest, "extends">, mine
   for (const [name, spec] of Object.entries(mine.packages)) {
     const key = samePackage(old.packages, name, spec);
     const before = own(old.packages, key);
+    if (skip("packages", key)) {
+      touched.add(key);
+      continue;
+    }
     if (!before) {
       if (!addBack("packages", name) && records.some((r) => findPackage(r.packages, name, spec))) deleted.push({ kind: "packages", key: name, name: appName(name) });
       else {
@@ -117,6 +125,7 @@ export function mergeManifests(old: KitContent & Pick<Manifest, "extends">, mine
 
   const tools = { ...old.tools };
   for (const [name, version] of Object.entries(mine.tools)) {
+    if (skip("tools", name)) continue;
     const before = own(old.tools, name);
     if (before === undefined) {
       if (!addBack("tools", name) && records.some((r) => own(r.tools, name) !== undefined)) deleted.push({ kind: "tools", key: name, name: shortName(name) });
@@ -136,7 +145,10 @@ export function mergeManifests(old: KitContent & Pick<Manifest, "extends">, mine
 
   const runtimes = { ...old.runtimes };
   const used = new Set<string>();
-  for (const [name, versions] of Object.entries(mine.runtimes)) for (const version of versions) mergeRuntime(name, version, versions);
+  for (const [name, versions] of Object.entries(mine.runtimes)) {
+    if (skip("runtimes", name)) for (const v of own(old.runtimes, name) ?? []) used.add(runtimeKey(name, v));
+    else for (const version of versions) mergeRuntime(name, version, versions);
+  }
   for (const [name, versions] of Object.entries(old.runtimes)) {
     for (const v of versions) if (!used.has(runtimeKey(name, v))) rest.push({ kind: "runtimes", key: runtimeKey(name, v), name: `${name} ${v}` });
   }
@@ -160,8 +172,8 @@ export function mergeManifests(old: KitContent & Pick<Manifest, "extends">, mine
       return;
     }
     if (inKit === undefined) {
-      const known = records.some((r) => own(r.runtimes, name)?.some((v) => sameMajor(name, v, version)));
-      if (known && !addBack("runtimes", name)) {
+      const seen = records.some((r) => own(r.runtimes, name)?.some((v) => sameMajor(name, v, version)));
+      if (seen && !addBack("runtimes", name)) {
         deleted.push({ kind: "runtimes", key: name, name: `${name} ${version}`, ...(list.length > 0 && { replaced: true }) });
         return;
       }
@@ -194,6 +206,51 @@ export function ownershipOf(item: KitItem, old: KitContent, { prior, present, mi
   return !has(prior) ? "other" : has(present) ? "dropped" : "gone";
 }
 
+/** 和上次比，清单里哪些项变了。key 是清单里的键，运行环境是名称；from 为空时是新加的 */
+export interface ChangedItem {
+  kind: "packages" | "runtimes" | "tools";
+  key: string;
+  /** 软件没有版本 */
+  from?: string;
+  to?: string;
+  added: boolean;
+}
+
+export function changedItems(old: KitContent, next: KitContent): ChangedItem[] {
+  const entries = <T>(kind: "packages" | "tools") => Object.entries(next[kind] as Record<string, T>).filter(([key, value]) => !same(own(old[kind] as Record<string, T>, key), value));
+  return [
+    ...entries<PackageSpec>("packages").map(([key]) => ({ kind: "packages" as const, key, added: !Object.hasOwn(old.packages, key) })),
+    ...Object.entries(next.runtimes).flatMap(([key, versions]) => {
+      const before = own(old.runtimes, key) ?? [];
+      const [from, to] = [before.filter((v) => !versions.includes(v)), versions.filter((v) => !before.includes(v))];
+      if (from.length + to.length === 0) return [];
+      return [{ kind: "runtimes" as const, key, added: from.length === 0, ...(from.length > 0 && { from: from.join("、") }), to: to.join("、") || versions[0]! }];
+    }),
+    ...entries<string>("tools").map(([key, to]) => ({ kind: "tools" as const, key, added: !Object.hasOwn(old.tools, key), from: own(old.tools, key), to })),
+  ];
+}
+
+/**
+ * 以后算本机存进清单的有哪些：这次选的，加上原来就有、现在说不准的（如没扫描出来）。
+ * skip 的仍然记原来的样子，下次还能看出变了；drop 的不再算。key 都是清单 kit 里的键，运行环境是名称
+ */
+export function ownItems(prior: KitContent | undefined, mine: KitContent, kit: KitContent, { skip, drop }: Record<"skip" | "drop", (kind: ChangedItem["kind"], key: string) => boolean>): KitContent {
+  const keep = <T>(kind: ChangedItem["kind"], before: Record<string, T>, now: Record<string, T>, keyOf: (key: string, value: T) => string, inNow: (key: string, value: T) => boolean): Record<string, T> => ({
+    ...Object.fromEntries(Object.entries(before).filter(([key, value]) => {
+      const at = keyOf(key, value);
+      return Object.hasOwn(kit[kind], at) && !drop(kind, at) && (skip(kind, at) || !inNow(key, value));
+    })),
+    ...Object.fromEntries(Object.entries(now).filter(([key, value]) => !skip(kind, keyOf(key, value)) && !drop(kind, keyOf(key, value)))),
+  });
+  const before = prior ?? { packages: {}, runtimes: {}, tools: {} };
+  const byKey = (key: string) => key;
+  return {
+    packages: keep("packages", before.packages, mine.packages, (key, spec) => samePackage(kit.packages, key, spec), (key, spec) => findPackage(mine.packages, key, spec) !== undefined),
+    runtimes: keep("runtimes", before.runtimes, mine.runtimes, byKey, (key) => Object.hasOwn(mine.runtimes, key)),
+    tools: keep("tools", before.tools, mine.tools, byKey, (key) => Object.hasOwn(mine.tools, key)),
+  };
+}
+
 const target = (a: { app: string }) => a.app;
 export const settingsLabel = (a: { app: string; vault?: string }) => `${appName(a.app)}${a.vault === undefined ? "" : `（仓库 ${a.vault}）`}`;
 
@@ -209,6 +266,8 @@ export interface SettingsMergeOptions {
   /** base 是和这份清单同步的：清单里没有了，就是其他电脑删的 */
   sameKit?: boolean;
   addBack?: MergeOptions["addBack"];
+  /** 这次不改的软件：清单里保持原样，也不记成已同步 */
+  skip?: string[];
   /** 本机有的设置文件读不了：少了的文件不算删除 */
   partial?: boolean;
   /** 有冲突时用本机的 */
@@ -254,11 +313,12 @@ function itemLabel(app: string, [file, ...keys]: string[]): string {
 }
 
 /** 本机的放进 into，按软件对应 */
-export function mergeSettings(into: StoredAppSettings[], mine: StoredAppSettings[], { base = [], sameKit = false, addBack = () => false, partial = false, useMine = [] }: SettingsMergeOptions = {}): { apps: StoredAppSettings[] } & SettingsChanges {
+export function mergeSettings(into: StoredAppSettings[], mine: StoredAppSettings[], { base = [], sameKit = false, addBack = () => false, skip = [], partial = false, useMine = [] }: SettingsMergeOptions = {}): { apps: StoredAppSettings[] } & SettingsChanges {
   const apps = [...into];
   const result: SettingsChanges = { added: [], updated: [], updatedApps: [], kept: 0, rest: [], deleted: [], newer: [], conflicts: [], synced: [] };
   for (const local of mine) {
     const { app } = local;
+    if (skip.includes(app)) continue;
     const label = `${appName(app)} 的设置`;
     const at = apps.findIndex((a) => a.app === app);
     const theirs = apps[at];

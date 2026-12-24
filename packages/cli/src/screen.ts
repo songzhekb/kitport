@@ -12,13 +12,34 @@ export interface Screen {
   done(): void;
   /** 输出已经排好版的文字，之后不再重画 */
   print(lines: string[]): void;
-  /** 开始新的一段：前面有文字时画一条分割线，已经有线时不重复画。first：从头开始，不画线 */
+  /** 开始新的一段：前面有文字时空一行，不重复空。first：新的命令从头开始 */
   section(first?: boolean): void;
+  /** 新的一步，之后的输出都挂在竖线下面 */
+  step(title: string, detail?: string): void;
+  /** 最后的结果，竖线到这里为止 */
+  end(title: string, detail?: string, tone?: Tone): void;
+  /** 给提问用：按现在的位置加上竖线或缩进 */
+  indent(text: string): string;
   /** 别处输出了文字，下一段开始时要画线 */
   wrote(): void;
   /** 逐个读按键，直到 onKey 返回结果。名称见 parseKeys；输入被关闭时收到 "close" */
   readKeys<T>(onKey: (key: string) => T | undefined): Promise<T>;
 }
+
+/** 同一段文字在终端画面里的样子；输出到文件时仍然用原来的文字 */
+export interface Look {
+  /** 新的一步 */
+  step?: string;
+  /** 最后的结果 */
+  end?: string;
+  detail?: string;
+  tone?: Tone;
+  /** 标题下面的内容；没有标题时换掉原来的文字 */
+  lines?: string[];
+}
+
+/** 结果的颜色：完成、有要留意的、什么都没做 */
+export type Tone = "ok" | "warn" | "idle";
 
 const sgr = (open: number | string, close: number) => (text: string) => (text ? `\x1b[${open}m${text}\x1b[${close}m` : "");
 export const bold = sgr(1, 22);
@@ -64,7 +85,7 @@ export function fitLine(line: string, width: number): string {
 }
 
 /** 提到的命令，如 kp apply owner/repo */
-const COMMAND = /(?<![\w-])(?:kp (?:init|sync|apply|check|update|reset|help)|gh auth login)(?: [\w.:/\\"@-]+)*/g;
+const COMMAND = /(?<![\w-])(?:kp (?:init|sync|apply|check|update|uninstall|reset|help)|gh auth login)(?: [\w.:/\\"@-]+)*/g;
 
 /** 一行文字上色：行首标记用对应的颜色，次要信息用灰色，要运行的命令用强调色 */
 export function paintLine(line: string): string {
@@ -76,7 +97,7 @@ export function paintLine(line: string): string {
     .replace(/^✓/, green("✓"))
     .replace(/^✗/, red("✗"))
     // ⚠ 在很多终端里会变成彩色表情，还占两格
-    .replace(/^⚠/, yellow("!"));
+    .replace(/^[⚠!]/, yellow("!"));
 }
 
 /** 太宽时一行太长，不好读 */
@@ -97,8 +118,21 @@ export function paint(text: string, columns = Infinity): string {
     .join("\n");
 }
 
-/** ─ 在部分终端里占两格，按两格算也不会换行 */
-export const rule = (columns: number) => `  ${gray("─".repeat(Math.max(1, Math.min(48, Math.floor((columns - 4) / 2)))))}`;
+/** 每一步前面的符号 */
+const MARK = "•";
+
+const RAIL = gray("│");
+/** 说明的列表用短横线，和步骤的符号分开 */
+const dashed = (line: string) => line.replace(/^(\s*(?:\x1b\[[\d;]*m)*)• /, "$1- ");
+/** 挂在竖线下面。画面里的行本来就缩进两格，光标 ❯ 和它的位置要留着 */
+function railed(line: string): string {
+  const plain = stripColor(line);
+  if (plain.trim() === "") return RAIL;
+  return `${RAIL} ${/^(❯| {2}[●○] )/.test(plain) || !line.startsWith("  ") ? line : line.slice(2)}`;
+}
+/** 勾选、单选等一整页：第一行是标题，最后一行是按键说明 */
+const isPage = (lines: string[]) => lines.length > 1 && lines[0]!.startsWith("  \x1b[1m");
+const pageLines = (lines: string[]) => lines.map((l, i) => (i === 0 ? `${accent(MARK)} ${l.slice(2)}` : i === lines.length - 1 && /回车|yes/.test(stripColor(l)) ? railed(l).replace("│", "╰") : railed(dashed(l))));
 
 export const stripColor = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
 
@@ -138,8 +172,12 @@ const HIDE_CURSOR = "\x1b[?25l";
 export function createScreen(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream, noColor: boolean): Screen {
   let drawn: string[] = [];
   let live = false;
-  /** 上次画分割线之后有没有输出过文字 */
+  /** 上次空行之后有没有输出过文字 */
   let written = false;
+  /** 有没有步骤的竖线 */
+  let open = false;
+  /** 刚写完标题，下面还没有内容 */
+  let bare = false;
   const columns = () => stdout.columns || 80;
   const restoreCursor = () => stdout.write(SHOW_CURSOR);
   const interrupted = () => {
@@ -169,16 +207,37 @@ export function createScreen(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStrea
     return height > 1 ? `\r\x1b[${height - 1}A` : "\r";
   };
 
+  const place = (line: string) => (open ? railed(dashed(line)) : dashed(line));
+  const write = (lines: string[]) => stdout.write(`${lines.map((l) => (noColor ? stripColor(l) : l)).join("\n")}\n`);
   const print = (lines: string[]) => {
-    stdout.write(`${lines.map((l) => (noColor ? stripColor(l) : l)).join("\n")}\n`);
-    written = true;
+    write(lines.map(place));
+    [written, bare] = [true, false];
+  };
+  const section = (first = false) => {
+    if (first) [open, bare] = [false, false];
+    // 画面还在重画时不能插进去
+    if (live) return;
+    if (written && !first) write([open ? RAIL : ""]);
+    written = false;
+  };
+  /** 下一步或一整页之前：上一个标题下面没有内容时，也留一格竖线 */
+  const gap = () => {
+    if (bare) write([RAIL]);
+    bare = false;
+  };
+  /** 步骤的标题。标题下面紧跟内容，不空行 */
+  const head = (color: (text: string) => string, title: string, detail = "") => {
+    section();
+    gap();
+    write([`${color(MARK)} ${bold(title)}${detail ? `   ${gray(detail)}` : ""}`]);
   };
 
   return {
     columns,
     rows: () => stdout.rows || 24,
     draw(lines) {
-      const next = lines.map((l) => fitLine(noColor ? stripColor(l) : l, columns() - 1));
+      if (!live && isPage(lines)) gap();
+      const next = (isPage(lines) ? pageLines(lines) : lines.map(place)).map((l) => fitLine(noColor ? stripColor(l) : l, columns() - 1));
       // 一次写完，不会闪
       stdout.write(`${begin()}${home()}${next.map((l) => `${l}\x1b[K`).join("\n")}\x1b[J`);
       drawn = next;
@@ -190,17 +249,22 @@ export function createScreen(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStrea
     done() {
       if (live) {
         stdout.write("\n");
-        written = true;
+        [written, bare] = [true, false];
       }
       end();
     },
     print,
-    section(first = false) {
-      // 画面还在重画时不能插进去
-      if (live) return;
-      if (written && !first) print([rule(columns())]);
-      written = false;
+    section,
+    step(title, detail) {
+      head(accent, title, detail);
+      [open, bare] = [true, true];
     },
+    end(title, detail, tone = "ok") {
+      head(tone === "ok" ? green : tone === "warn" ? yellow : gray, title, detail);
+      open = false;
+      written = true;
+    },
+    indent: (text) => (open ? text.split("\n").map(railed).join("\n") : text),
     wrote: () => void (written = true),
     readKeys(onKey) {
       return new Promise((resolve, reject) => {

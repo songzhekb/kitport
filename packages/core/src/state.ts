@@ -2,6 +2,7 @@
 // 只记上次使用的清单地址、上次检查新版本的结果，以及 kitport 装过什么（kp reset 靠它区分「kitport 装的」和「本来就有的」）；不含凭据。
 import { isDeepStrictEqual } from "node:util";
 import { joinFor } from "./common.ts";
+import { MAX_VERSIONS, type KitVersion } from "./kit-file.ts";
 import { formatStored, parseSettings, type StoredAppSettings } from "./settings-file.ts";
 import { isObject, settingsRules, type SettingsRules, type VaultHistory, type VaultSettings } from "./settings.ts";
 import type { Sys } from "./sys.ts";
@@ -24,9 +25,14 @@ export interface UpdateCheck {
   latest?: string;
 }
 
+/** kp sync 里选的：保存本机的，还是还原到本机 */
+export type SyncAction = "save" | "restore";
+
 interface KitportState {
   lastManifest?: string;
-  /** kp init 时选没选：如 app:winget:git.git → true。没见过的不在里面 */
+  /** 上次做完的是哪个 */
+  lastAction?: SyncAction;
+  /** 保存时选没选：如 app:winget:git.git → true。没见过的不在里面 */
   initChoices?: Record<string, boolean>;
   /** 上次在哪个文件夹里选的清单文件 */
   kitFileDir?: string;
@@ -35,7 +41,7 @@ interface KitportState {
   installDir?: string;
   /** Obsidian 仓库的位置 → 要不要用清单里的设置；没选过的不在里面 */
   vaults?: Record<string, boolean>;
-  /** Obsidian 仓库的位置 → 上次 kp init 时的设置，只含允许同步的项；用来看出后来有没有改过 */
+  /** Obsidian 仓库的位置 → 上次保存时的设置，只含允许同步的项；用来看出后来有没有改过 */
   vaultsSeen?: VaultHistory["seen"];
   /** 见 VaultHistory.following */
   vaultsFollowing?: string[];
@@ -59,10 +65,11 @@ function statePath(sys: Sys): string {
 /** 没有记录或记录损坏时返回空 */
 async function readState(sys: Sys): Promise<KitportState> {
   try {
-    const data = JSON.parse(await sys.readFile(statePath(sys))) as { lastManifest?: unknown; initChoices?: unknown; kitFileDir?: unknown; installed?: unknown; installDir?: unknown; vaults?: unknown; vaultsSeen?: unknown; vaultsFollowing?: unknown; newVault?: unknown; removedMiseDir?: unknown; reminded?: unknown; updateCheck?: { at?: unknown; latest?: unknown } };
+    const data = JSON.parse(await sys.readFile(statePath(sys))) as { lastManifest?: unknown; lastAction?: unknown; initChoices?: unknown; kitFileDir?: unknown; installed?: unknown; installDir?: unknown; vaults?: unknown; vaultsSeen?: unknown; vaultsFollowing?: unknown; newVault?: unknown; removedMiseDir?: unknown; reminded?: unknown; updateCheck?: { at?: unknown; latest?: unknown } };
     const check = data?.updateCheck;
     return {
       lastManifest: typeof data?.lastManifest === "string" && data.lastManifest !== "" ? data.lastManifest : undefined,
+      lastAction: data?.lastAction === "save" || data?.lastAction === "restore" ? data.lastAction : undefined,
       updateCheck: typeof check?.at === "number" ? { at: check.at, latest: typeof check.latest === "string" ? check.latest : undefined } : undefined,
       initChoices: parseChoices(data?.initChoices),
       kitFileDir: typeof data?.kitFileDir === "string" ? data.kitFileDir : undefined,
@@ -103,6 +110,14 @@ export async function readLastManifest(sys: Sys): Promise<string | undefined> {
 /** ref 为 undefined 时清除 */
 export async function saveLastManifest(sys: Sys, ref: string | undefined): Promise<void> {
   await writeState(sys, { ...(await readState(sys)), lastManifest: ref });
+}
+
+export async function readLastAction(sys: Sys): Promise<SyncAction | undefined> {
+  return (await readState(sys)).lastAction;
+}
+
+export async function saveLastAction(sys: Sys, lastAction: SyncAction): Promise<void> {
+  await writeState(sys, { ...(await readState(sys)), lastAction });
 }
 
 /** 没有保存过时为 undefined */
@@ -211,7 +226,7 @@ export async function removeInstalled(sys: Sys, records: InstalledRecord[]): Pro
   await writeState(sys, { ...state, installed: state.installed.filter((r) => !records.some((x) => sameRecord(x, r))) });
 }
 
-/** kp init 选好但还没保存的：只记选了什么，内容在保存时重新扫描 */
+/** 选好但还没保存的：只记选了什么，内容在保存时重新扫描 */
 export interface InitDraft {
   /** 每一项选没选 */
   choices: Record<string, boolean>;
@@ -253,7 +268,7 @@ export interface SyncedKit {
   place: string;
   /** 那时整份清单的内容，可以交给 parseManifest */
   kit: string;
-  /** 其中由本机 kp init 存进去的部分；没有运行过 init 时没有 */
+  /** 其中由本机存进去的部分；没有保存过时没有 */
   mine?: string;
   /** 本机运行过 kp sync。只运行过 init 时没有：第一次同步要默认全部安装 */
   synced?: boolean;
@@ -263,6 +278,10 @@ export interface SyncedKit {
   gone?: string[];
   /** 那时的软件设置。0.3.1 及以前没有，用不分地方的那份（synced-settings.json） */
   settings?: StoredAppSettings[];
+  /** 只有文件方式用：本机存过、读过的最近几个版本，新的在前。用 addVersion 加，用 compareBundle 比较 */
+  versions?: KitVersion[];
+  /** 本机的变化里，用户在同步页没勾的：写法是 choices 的键，如 app:winget:git.git */
+  later?: string[];
 }
 
 const syncedKitPath = (sys: Sys) => joinFor(sys.platform, sys.homeDir, ".kitport", "synced-kit.json");
@@ -282,12 +301,28 @@ async function readPlaces(sys: Sys): Promise<SyncedKit[]> {
 
 const isPlace = (place: string) => (s: SyncedKit) => s.place.toLowerCase() === place.toLowerCase();
 
+const readStored = (settings: StoredAppSettings[] | undefined) => (settings === undefined ? undefined : parseSettings(formatStored(settings)));
+const strings = (list: unknown[]) => list.filter((v) => typeof v === "string");
+
+function readVersions(data: unknown[]): KitVersion[] {
+  return data.flatMap((v) => {
+    if (!isObject(v) || typeof v.savedAt !== "string" || typeof v.kit !== "string") return [];
+    const settings = readStored(v.settings as StoredAppSettings[] | undefined);
+    return [{ savedAt: v.savedAt, kit: v.kit, ...(settings && { settings }), ...(Array.isArray(v.history) && { history: strings(v.history) }) }];
+  });
+}
+
+/** 最近用过的清单文件的编号：文件不在原来的位置时，靠它找 */
+export async function readLastFileId(sys: Sys): Promise<string | undefined> {
+  return (await readPlaces(sys)).find((p) => p.place.startsWith("file:"))?.place.slice("file:".length);
+}
+
 /** 和这个地方没有同步过时为 undefined */
 export async function readSyncedKit(sys: Sys, place: string): Promise<SyncedKit | undefined> {
   try {
     const data = (await readPlaces(sys)).find(isPlace(place));
     if (!data) return undefined;
-    const settings = data.settings === undefined ? undefined : parseSettings(formatStored(data.settings));
+    const settings = readStored(data.settings);
     return {
       place: data.place,
       kit: data.kit,
@@ -296,6 +331,8 @@ export async function readSyncedKit(sys: Sys, place: string): Promise<SyncedKit 
       ...(settings && { settings }),
       ...(Array.isArray(data.gone) && { gone: data.gone.filter((g) => typeof g === "string") }),
       ...(Array.isArray(data.failed) && { failed: data.failed.filter((f) => typeof f === "string") }),
+      ...(Array.isArray(data.versions) && { versions: readVersions(data.versions) }),
+      ...(Array.isArray(data.later) && { later: strings(data.later) }),
     };
   } catch {
     return undefined;
@@ -306,7 +343,8 @@ export async function readSyncedKit(sys: Sys, place: string): Promise<SyncedKit 
 export async function saveSyncedKit(sys: Sys, synced: SyncedKit): Promise<void> {
   try {
     const temp = `${syncedKitPath(sys)}.tmp`;
-    const places = [synced, ...(await readPlaces(sys)).filter((s) => !isPlace(synced.place)(s))].slice(0, MAX_PLACES);
+    const latest = synced.versions ? { ...synced, versions: synced.versions.slice(0, MAX_VERSIONS) } : synced;
+    const places = [latest, ...(await readPlaces(sys)).filter((s) => !isPlace(synced.place)(s))].slice(0, MAX_PLACES);
     await sys.writeFile(temp, `${JSON.stringify({ places }, null, 2)}\n`);
     await sys.renameFile(temp, syncedKitPath(sys));
   } catch {
@@ -316,7 +354,10 @@ export async function saveSyncedKit(sys: Sys, synced: SyncedKit): Promise<void> 
 
 /** kp reset 把装过的都删了：以后当作没有装过，不能看成用户自己卸载的。软件设置没有删，记录留着 */
 export async function forgetSyncedApps(sys: Sys): Promise<void> {
-  for (const { place, kit } of (await readPlaces(sys)).reverse()) await saveSyncedKit(sys, { place, kit, settings: await settingsSyncedWith(sys, place) });
+  for (const { place } of (await readPlaces(sys)).reverse()) {
+    const synced = await readSyncedKit(sys, place);
+    if (synced) await saveSyncedKit(sys, { place, kit: synced.kit, settings: await settingsSyncedWith(sys, place), ...(synced.versions && { versions: synced.versions }), ...(synced.later && { later: synced.later }) });
+  }
 }
 
 /** 上次和这个地方同步时的软件设置，用来看出后来是哪边改的 */
