@@ -419,7 +419,10 @@ export function createRealSys(): Sys {
       await mkdir(dirname(path), { recursive: true });
       await writeFile(path, content, "utf8");
     },
-    renameFile: (from, to) => rename(from, to),
+    renameFile: async (from, to) => {
+      await mkdir(dirname(to), { recursive: true });
+      await rename(from, to);
+    },
     removeFile: async (path) => {
       await rm(path, { force: true });
     },

@@ -189,6 +189,21 @@ describe("createRealSys", () => {
     }
   });
 
+  test("renameFile：目标文件夹不存在时先建好，已有的文件换掉", async () => {
+    const sys = createRealSys();
+    const dir = await mkdtemp(join(tmpdir(), "kitport-sys-"));
+    try {
+      const [from, to] = [join(dir, "a.exe"), join(dir, "WinGet", "Git.Git.1.0", "abc")];
+      for (const text of ["旧", "新"]) {
+        await sys.writeFile(from, text);
+        await sys.renameFile(from, to);
+        expect([await sys.readFile(to), await sys.exists(from)]).toEqual([text, false]);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("不存在的命令返回 notFound 而不抛异常", async () => {
     const sys = createRealSys();
     const res = await sys.exec("kitport-definitely-not-installed-cmd-xyz");

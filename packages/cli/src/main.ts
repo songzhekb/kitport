@@ -827,7 +827,10 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
   const hideSource = sync !== undefined && plan.sources.length === 1;
   /** 这些步骤里的软件，如 zed */
   const appKeys = (steps: InstallStep[]) =>
-    steps.flatMap((s) => findApp("winget", plan.packages.find((p) => s.kind === "package" && p.id === s.name)?.installer?.name ?? "")?.key ?? []);
+    steps.flatMap((s) => {
+      const installer = plan.packages.find((p) => s.kind === "package" && p.id === s.name)?.installer;
+      return (installer && findApp(installer.kind, installer.name)?.key) ?? [];
+    });
   /** 因为连不上 GitHub 才没装的：下次默认再装 */
   let postponed: string[] = [];
   const noteFailed = (steps: InstallStep[]) => {
@@ -2957,8 +2960,6 @@ async function findOnlyKit(sys: Sys, io: CliIO): Promise<{ path: string; bundle:
 async function syncOnce(args: string[], sys: Sys, io: CliIO): Promise<number> {
   const endScan = startScanCache(sys);
   try {
-    // 后面一定会用到的先查着，和扫描同时进行；一个接一个，不同时开很多 PowerShell
-    if (sys.platform === "windows" && (await readLastManifest(sys)) !== undefined) void documentsDir(sys).then(() => listFonts(sys)).catch(() => {});
     let synced = false;
     const code = await handleSync(args, sys, io, () => (synced = true));
     // 参数写错、取消、预览时什么都不动
@@ -2998,6 +2999,8 @@ async function handleSync(args: string[], sys: Sys, io: CliIO, onSynced: () => v
   const interactive = io.isInteractive?.() !== false && !yes;
   const canAskUser = interactive && !dryRun;
   const last = await readLastManifest(sys);
+  // 后面一定会用到的先查着，和扫描同时进行；一个接一个，不同时开很多 PowerShell
+  if (sys.platform === "windows" && last !== undefined && !byHand) void documentsDir(sys).then(() => listFonts(sys)).catch(() => {});
   const lastRepo = last !== undefined && isGitHubRef(last) ? last.slice("github:".length) : undefined;
   let lastPath = last !== undefined && lastRepo === undefined ? last : undefined;
   let lastBundle = lastPath === undefined ? undefined : await readBundle(sys, lastPath);
