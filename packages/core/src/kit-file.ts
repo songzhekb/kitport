@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { backupStamp, joinFor } from "./common.ts";
 import { expandWindowsEnv } from "./deps.ts";
 import { documentsDir } from "./new-vault.ts";
+import { cachedExec } from "./scan-cache.ts";
 import { parseSettings, type StoredAppSettings } from "./settings-file.ts";
 import { baseName, isObject } from "./settings.ts";
 import type { Sys } from "./sys.ts";
@@ -138,7 +139,7 @@ export async function downloadsDir(sys: Sys): Promise<string | undefined> {
     const path = expandWindowsEnv(value, (name) => sys.env(name) ?? (/^userprofile$/i.test(name) ? sys.homeDir : undefined));
     if (isWindowsPath(path) && !path.includes("%")) return path;
   }
-  const res = await sys.exec("powershell", ["-NoProfile", "-NonInteractive", "-Command", DOWNLOADS_PS], { timeoutMs: 15000 });
+  const res = await cachedExec(sys, "powershell", ["-NoProfile", "-NonInteractive", "-Command", DOWNLOADS_PS], { timeoutMs: 15000 });
   const path = res.stdout.replace(/^\uFEFF/, "").trim();
   return res.exitCode === 0 && isWindowsPath(path) ? path : undefined;
 }
@@ -208,8 +209,13 @@ export function cloudFolder(sys: Sys, path: string): string | undefined {
 /** 先写临时文件再替换：写到一半中断也不会损坏原来的 */
 export async function writeKitFile(sys: Sys, path: string, text: string): Promise<void> {
   const temp = `${path}.kitport-tmp`;
-  await sys.writeFile(temp, text);
-  await sys.renameFile(temp, path);
+  try {
+    await sys.writeFile(temp, text);
+    await sys.renameFile(temp, path);
+  } catch (e) {
+    await sys.removeFile(temp).catch(() => {});
+    throw e;
+  }
 }
 
 /** b 里的内容 a 里都有。列表不看顺序；版本可以写成一个，也可以写成列表 */
@@ -245,7 +251,7 @@ async function saveBackup(sys: Sys, text: string, stamp: string): Promise<string
     await writeKitFile(sys, file, text);
     if ((await sys.readFile(file)) !== text) throw new Error("备份没有成功");
   } catch (e) {
-    for (const f of [`${file}.kitport-tmp`, file]) await sys.removeFile(f).catch(() => {});
+    await sys.removeFile(file).catch(() => {});
     throw e;
   }
   return file;

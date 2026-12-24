@@ -2061,7 +2061,7 @@ async function planLocalChanges(target: SaveTarget, scans: Scans, sys: Sys, join
   const visible = all.filter((r) => !quiet.includes(r.key));
   const isHidden = (r: LocalChange) => r.type === "added" && r.ids.some((id) => hidden.includes(id));
   const rows = visible.filter((r) => !isHidden(r)).map((r) => (r.type !== "gone" && later.includes(laterKey(r)) ? { ...r, on: false } : r));
-  const extras = join ? onlyIn(join, { kit: old, settings: stored }, rows, record.base, (id) => items.some((i) => i.id === id)) : [];
+  const extras = join ? onlyIn(join, { kit: old, settings: stored }, rows, record.base, (kind, key, kit) => items.some((i) => i.id === choiceIdOf(kind, key, kit, scans.scan))) : [];
   rows.push(...extras);
   const hiddenRows = visible.filter((r) => isHidden(r) && !extras.some((e) => e.key === r.key));
   const removable = changesFor(full.undecided.filter((i) => i.kind !== "settings" && !full.gone.some((g) => isSame(g, i)))).filter((r) => r.type === "gone");
@@ -2115,8 +2115,10 @@ async function planLocalChanges(target: SaveTarget, scans: Scans, sys: Sys, join
 }
 
 /** 原来那份清单里有、新地方和本机都没有的。known：新地方上次有、现在没有了，是别处删掉的 */
-function onlyIn({ from, had }: Join, now: { kit: KitContent; settings: StoredAppSettings[] }, rows: LocalChange[], known: KitContent | undefined, installed: (id: string) => boolean): LocalChange[] {
-  const { packages, runtimes, tools } = parseManifest(from.kit, "清单").manifest!;
+function onlyIn({ from, had }: Join, now: { kit: KitContent; settings: StoredAppSettings[] }, rows: LocalChange[], known: KitContent | undefined, isInstalled: (kind: KitItem["kind"], key: string, kit: KitContent) => boolean): LocalChange[] {
+  const kit = parseManifest(from.kit, "清单").manifest!;
+  const { packages, runtimes, tools } = kit;
+  const installed = (kind: KitItem["kind"], key: string) => isInstalled(kind, key, kit);
   const settings = (from.settings !== undefined && parseSettings(from.settings)) || [];
   const listed = (key: string) => rows.some((r) => r.key === key);
   const idsOf = (kit: KitContent) => Object.values(kit.packages).flatMap((p) => [p.winget, ...(p.winget ? sameAppIds(p.winget) : []), p.brew, p.cask]).flatMap((id) => id?.toLowerCase() ?? []);
@@ -2126,13 +2128,13 @@ function onlyIn({ from, had }: Join, now: { kit: KitContent; settings: StoredApp
   const apps = Object.entries(packages)
     .filter(([key, p]) => !listed(`packages:${key}`) && ![p.winget, p.brew, p.cask].some((id) => id !== undefined && taken.includes(id.toLowerCase())))
     // 软件和它的设置一起存
-    .map(([key, p]) => row({ kind: "packages", key, name: appName(key) }, p.winget !== undefined && installed(`app:winget:${p.winget.toLowerCase()}`), missing.filter((s) => s.key === key)));
+    .map(([key, p]) => row({ kind: "packages", key, name: appName(key) }, installed("packages", key), missing.filter((s) => s.key === key)));
   const versions = Object.entries(runtimes).flatMap(([name, all]) => {
     const has = [...(now.kit.runtimes[name] ?? []), ...(known?.runtimes[name] ?? [])];
     const left = all.filter((v) => !has.some((o) => sameMajor(name, o, v)));
-    return left.length > 0 && !listed(`runtimes:${name}`) ? [row({ kind: "runtimes", key: name, name: `${name} ${left.join("、")}`, detail: left.join(" ") }, installed(`runtime:${name}`))] : [];
+    return left.length > 0 && !listed(`runtimes:${name}`) ? [row({ kind: "runtimes", key: name, name: `${name} ${left.join("、")}`, detail: left.join(" ") }, installed("runtimes", name))] : [];
   });
-  const commands = Object.keys(tools).filter((name) => now.kit.tools[name] === undefined && known?.tools[name] === undefined && !listed(`tools:${name}`)).map((name) => row({ kind: "tools", key: name, name: name.replace(/^[^:]+:/, "") }, installed(`tool:${name}`)));
+  const commands = Object.keys(tools).filter((name) => now.kit.tools[name] === undefined && known?.tools[name] === undefined && !listed(`tools:${name}`)).map((name) => row({ kind: "tools", key: name, name: name.replace(/^[^:]+:/, "") }, installed("tools", name)));
   const alone = missing.filter((s) => !apps.some((a) => a.key === `packages:${s.key}`)).map((s) => ({ ...row(s, true), detail: had }));
   return [...apps, ...versions, ...commands, ...alone];
 }
@@ -2393,7 +2395,7 @@ function sinceShared(synced: SyncedKit, bundle: KitBundle): SyncedKit {
 }
 
 /** 还原、保存、从清单删除放在一页里选，然后先还原、再保存 */
-async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean; dir?: string; command: string }, last: string | undefined, memo: NetCheckMemo, sys: Sys, io: CliIO): Promise<number> {
+async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean; dir?: string; command: string; /** 用户确认、还原做完以后 */ onSynced: () => void }, last: string | undefined, memo: NetCheckMemo, sys: Sys, io: CliIO): Promise<number> {
   const { target, source, twoWay, only = "both", join } = input;
   const { yes, dryRun, dir } = flags;
   const canAskUser = io.isInteractive?.() !== false && !yes && !dryRun;
@@ -2628,7 +2630,7 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
     return exitCode;
   }
 
-  await saveSyncedKit(sys, {
+  const savedRecord: SyncedKit = {
     place,
     kit: sync.kit!,
     ...(synced?.mine !== undefined && { mine: synced.mine }),
@@ -2638,7 +2640,11 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
     settings: baseSettings,
     later: [...(picked?.later ?? []), ...(synced?.later ?? []).filter((k) => !k.startsWith("restore:"))],
     ...(versions && { versions }),
-  });
+  };
+  await saveSyncedKit(sys, savedRecord);
+  /** 还原设置时会往记录里加内容，所以重新读；没写进去时用刚才那份 */
+  const latestRecord = async () => (await readSyncedKit(sys, place)) ?? savedRecord;
+  flags.onSynced();
   if (typeof source !== "string") {
     const own = await keepKitFile(target, source, input, sys, io);
     await saveLastManifest(sys, own);
@@ -2676,7 +2682,7 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
       if (kind === undefined) continue;
       const found = await findNewPlace(kind, last, memo, sys, io);
       if (found && !found.target) return joinPlace(found);
-      if (!found?.target || !(await copyKit(oldKit(), (await readSyncedKit(sys, place))!, { ...found, target: found.target }, sys, io))) await stay();
+      if (!found?.target || !(await copyKit(oldKit(), await latestRecord(), { ...found, target: found.target }, sys, io))) await stay();
       break;
     }
     return code;
@@ -2685,7 +2691,7 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
   const leaveEarly = async (code: number): Promise<number> => {
     if (idle !== undefined) return idlePage(code);
     if (move) {
-      if (await copyKit(oldKit(), (await readSyncedKit(sys, place))!, move, sys, io)) return code;
+      if (await copyKit(oldKit(), await latestRecord(), move, sys, io)) return code;
       await stay();
       return 1;
     }
@@ -2953,9 +2959,11 @@ async function syncOnce(args: string[], sys: Sys, io: CliIO): Promise<number> {
   try {
     // 后面一定会用到的先查着，和扫描同时进行；一个接一个，不同时开很多 PowerShell
     if (sys.platform === "windows" && (await readLastManifest(sys)) !== undefined) void documentsDir(sys).then(() => listFonts(sys)).catch(() => {});
-    const code = await handleSync(args, sys, io);
-    const last = await readLastManifest(sys);
-    if (last !== undefined && !args.includes("--dry-run")) {
+    let synced = false;
+    const code = await handleSync(args, sys, io, () => (synced = true));
+    // 参数写错、取消、预览时什么都不动
+    const last = synced ? await readLastManifest(sys) : undefined;
+    if (last !== undefined) {
       const docs = await kitFilePath(sys);
       await tidyKitBackups(sys, docs);
       if (!isGitHubRef(last) && last !== docs) await tidyKitBackups(sys, last);
@@ -2966,7 +2974,7 @@ async function syncOnce(args: string[], sys: Sys, io: CliIO): Promise<number> {
   }
 }
 
-async function handleSync(args: string[], sys: Sys, io: CliIO, byHand = false): Promise<number> {
+async function handleSync(args: string[], sys: Sys, io: CliIO, onSynced: () => void, byHand = false): Promise<number> {
   const usage = "用法：kp sync [文件] [--choose] [--save] [--restore] [--dry-run] [--yes] [--dir 位置]";
   const taken = takeDir(args);
   const { dir } = taken;
@@ -2999,11 +3007,11 @@ async function handleSync(args: string[], sys: Sys, io: CliIO, byHand = false): 
     const moved = id === undefined ? undefined : (await findKitFiles(sys, lastPath, id))[0];
     if (moved) [lastPath, lastBundle] = [await ownFile(moved.path, undefined, sys), moved.bundle];
   }
-  const flags = { yes, dryRun, dir, command: given === undefined ? "kp sync" : `kp sync ${quoteArg(given)}` };
+  const flags = { yes, dryRun, dir, command: given === undefined ? "kp sync" : `kp sync ${quoteArg(given)}`, onSynced };
   const run = (input: SyncInput) => runSync({ ...input, only }, flags, last, memo, sys, io);
   const other = () => {
     clearScanCache(sys);
-    return handleSync(args, sys, io, true);
+    return handleSync(args, sys, io, onSynced, true);
   };
   /** 原来的账号读不到了：用本机记着的那份清单接着换 */
   const moveHere = async (): Promise<number> => {

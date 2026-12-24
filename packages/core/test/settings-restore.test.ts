@@ -208,14 +208,18 @@ describe("applyRestore", () => {
     expect(await appeared.readFile(ZED)).toBe("");
   });
 
-  test("备份写不成时不动原文件", async () => {
+  test.each(["内容不对", "写到一半出错"])("备份写不成时不动原文件，不留下坏的备份：%s", async (problem) => {
     const sys = machine({ [ZED]: old });
     const plan = await planRestore(sys, stored);
     const { writeFile } = sys;
-    sys.writeFile = (path, content) => writeFile(path, path.includes("backup") ? content.slice(1) : content);
+    sys.writeFile = async (path, content) => {
+      await writeFile(path, path.includes("backup") ? content.slice(1) : content);
+      if (path.includes("backup") && problem === "写到一半出错") throw new Error("磁盘已满");
+    };
     const [result] = await applyRestore(sys, plan, { now });
     expect(result).toMatchObject({ ok: false, reason: "备份没有成功，没有写入" });
     expect(await sys.readFile(ZED)).toBe(old);
+    expect([...sys.files.keys()].filter((k) => k.includes("backup"))).toEqual([]);
   });
 
   test("替换不了时原文件不变，不留临时文件，报错里没有内容", async () => {

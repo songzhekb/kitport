@@ -95,6 +95,15 @@ test("writeKitFile：换掉原来的内容，不留临时文件", async () => {
   expect([...sys.files]).toEqual([["D:/kitport.json", "新"]]);
 });
 
+test("writeKitFile：换不了时报错，原来的不变，不留临时文件", async () => {
+  const sys = createFakeSys({ files: { "D:\\kitport.json": "旧" } });
+  sys.renameFile = async () => {
+    throw new Error("正在使用");
+  };
+  await expect(writeKitFile(sys, "D:\\kitport.json", "新")).rejects.toThrow("正在使用");
+  expect([...sys.files]).toEqual([["D:/kitport.json", "旧"]]);
+});
+
 describe("replaceKitFile", () => {
   const FILE = "D:\\kitport.json";
   const saved = (kit: string, theme?: string) =>
@@ -152,7 +161,7 @@ describe("replaceKitFile", () => {
       return writeFile(path, problem === "写坏了" && path.includes("backups") ? text.slice(1) : text);
     };
     sys.renameFile = async (from, to) => {
-      if (problem === "清单换不了" && to === FILE) throw (await sys.removeFile(from), new Error("正在使用"));
+      if (problem === "清单换不了" && to === FILE) throw new Error("正在使用");
       return renameFile(from, to);
     };
     await expect(replaceKitFile(sys, FILE, saved("", "B"))).rejects.toThrow();

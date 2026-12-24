@@ -238,6 +238,13 @@ describe("开始以后", () => {
     expect(count("mise")).toBe(3);
   });
 
+  test("「下载」的位置要用 PowerShell 查时，也只查一次", async () => {
+    const sys = createFakeSys({ commands: () => ({ exitCode: 0, stdout: "D:\\下载\r\n", stderr: "" }) });
+    startScanCache(sys);
+    for (let i = 0; i < 2; i++) expect(await downloadsDir(sys)).toBe("D:\\下载");
+    expect(sys.execCalls).toHaveLength(1);
+  });
+
   test("其他只读的操作不清空", async () => {
     const { sys, count } = pc();
     startScanCache(sys);

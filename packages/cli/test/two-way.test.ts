@@ -758,6 +758,11 @@ describe("用文件来回传", () => {
     for (const day of ["21", "22", "23"]) await b.writeFile(old(day), text(day));
     await kp(b, {}, ["sync", "--dry-run"]);
     expect(await b.exists(old("21"))).toBe(true);
+    // 参数写错、取消时也不动
+    expect((await kp(b, {}, ["sync", "--foo"])).code).toBe(1);
+    await install(b, DOCKER);
+    await kp(b, { [SYNC]: "q" });
+    for (const day of ["21", "22", "23"]) expect(await b.exists(old(day))).toBe(true);
     await kp(b);
     const left = [...b.files.keys()].filter((f) => /backup/i.test(f));
     expect(left).toHaveLength(1);
@@ -995,6 +1000,25 @@ describe("换个地方存清单，不用加参数", () => {
     expect(await kp(a)).toMatchObject({ titles: [END], text: expect.stringContaining(SAME) });
   });
 
+  test("同步途中本机的记录没了、也写不进去：照样能换，不出错", async () => {
+    for (const change of [true, false]) {
+      const { a } = await pair();
+      if (change) await install(a, DOCKER);
+      const { writeFile } = a;
+      a.writeFile = async (path, text) => {
+        if (/synced-kit/.test(path)) {
+          for (const f of [...a.files.keys()]) if (/synced-kit/.test(f)) a.files.delete(f);
+          throw new Error("磁盘已满");
+        }
+        return writeFile(path, text);
+      };
+      const { code, text } = await kp(a, { [change ? SYNC : END]: "c", [SWITCH]: "文件" });
+      expect([change, code]).toEqual([change, 0]);
+      expect(text).toEndWith("✓ 已改用文件：文档\\kitport.json");
+      expect(await readLastManifest(a)).toBe(KIT_FILE);
+    }
+  });
+
   test("另一台也换：GitHub 上已经有，两边对一遍，不覆盖，也不丢", async () => {
     const { repos, a } = await fileUser();
     const b = await machine(repos);
@@ -1019,6 +1043,23 @@ describe("换个地方存清单，不用加参数", () => {
     expect(text).toMatch(/✓ 已改用 GitHub[^]*还没有同步：Zed 的设置/);
     await kp(a);
     expect(await has(a, DOCKER)).toBe(true);
+  });
+
+  test("原来那份里的商店软件本机装了：不说没装", async () => {
+    const repos: FakeRepos = new Map();
+    const a = await machine(repos);
+    // 本机的 Snipaste 是从商店装的，清单里写哪个 ID 都算装了
+    await kp(a, { [WHAT]: SAVE, [PICK]: ["Snipaste"], [TO]: "文件" });
+    const saved = JSON.parse(await a.readFile(KIT_FILE));
+    repos.set(REPO, { description: DESCRIPTION, file: "schema_version: 1\npackages:\n  jq: { winget: jqlang.jq }\n" });
+    for (const id of ["9P1WXPKB68KX", "liule.Snipaste"]) {
+      const kit = { ...saved.kit, packages: { ...saved.kit.packages, snipaste: { winget: id }, firefox: { winget: "Mozilla.Firefox" } } };
+      await a.writeFile(KIT_FILE, JSON.stringify({ ...saved, kit, saved_at: "2030-01-01T00:00:00.000Z", history: [saved.saved_at] }));
+      const title = "和 GitHub 上的清单对一遍";
+      const { page } = await kp(a, { [SYNC]: "c", [SWITCH]: "GitHub", [title]: "q" });
+      const details = Object.fromEntries(rowsOf(page(title)!).map((r) => [r.name, r.detail]));
+      expect([id, details.Snipaste, details.Firefox]).toEqual([id, "原文件有", "原文件有，本机没装"]);
+    }
   });
 
   test("对一遍时按 q、登录没成功、连不上：什么都不变，仍然用文件", async () => {

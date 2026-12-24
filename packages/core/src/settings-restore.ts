@@ -277,6 +277,18 @@ async function applyRegistryChange(sys: Sys, { app, path, before, after, registr
   return { ok: false, reason: backup ? "没有写成功，也没能恢复，请双击备份文件恢复" : "没有写成功，请检查这个软件的设置", backup };
 }
 
+/** 写好并核对；不成时返回 false，不留下写了一半的 */
+async function writeBackup(sys: Sys, file: string, text: string): Promise<boolean> {
+  try {
+    await sys.writeFile(file, text);
+    if ((await sys.readFile(file)) === text) return true;
+  } catch {
+    // 和内容不对一样处理
+  }
+  await sys.removeFile(file).catch(() => {});
+  return false;
+}
+
 async function applyChange(sys: Sys, change: RestoreChange, stamp: string): Promise<Pick<RestoreResult, "ok" | "reason" | "backup">> {
   const { path, before, after } = change;
   const temp = `${path}.kitport-tmp`;
@@ -288,8 +300,7 @@ async function applyChange(sys: Sys, change: RestoreChange, stamp: string): Prom
       const base = `${path}.kitport-backup-${stamp}`;
       let name = base;
       for (let n = 2; await sys.exists(name); n++) name = `${base}-${n}`;
-      await sys.writeFile(name, before);
-      if ((await sys.readFile(name)) !== before) return { ok: false, reason: "备份没有成功，没有写入" };
+      if (!(await writeBackup(sys, name, before))) return { ok: false, reason: "备份没有成功，没有写入" };
       backup = name;
     }
     await sys.writeFile(temp, after);
