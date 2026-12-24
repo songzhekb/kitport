@@ -1,4 +1,4 @@
-export const VERSION = "0.4.6";
+export const VERSION = "0.4.7";
 
 export { classifyBrew, classifyStore, classifyWindows, filtersSchemaVersion } from "./filters.ts";
 export type { Verdict, WindowsItem } from "./filters.ts";
