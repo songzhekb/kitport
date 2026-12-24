@@ -16,7 +16,7 @@ const PICK = "选择要保存的软件和设置";
 const FIRST = "选择要还原的内容";
 /** 没有要选的时，最后停的那一页；里面的标题随内容变，见 END_TITLES */
 const END = "结束页";
-const END_TITLES = ["软件和设置都和清单一致", "没有新的变化"];
+const END_TITLES = ["软件和设置都和清单一致", "没有新的变化", "没有找到新的清单文件"];
 const NO_FILE = "没有找到新的清单文件";
 /** 按 c 打开的单选页 */
 const SWITCH = "切换同步方式";
@@ -743,12 +743,12 @@ describe("用文件来回传", () => {
     await send(b, a);
     const got = await kp(a);
     expect(got.rows).toEqual(["还原 ● Docker Desktop | 其他电脑新加", "保存 ● Obsidian | 新装的"]);
-    expect(got.text).toContain("✓ 已读取 kitport.json（");
+    expect(got.text).toContain("✓ 在「下载」里找到新的清单 kitport.json（");
     expect(got.text).toEndWith("✓ 已保存到清单：Obsidian");
     await send(a, b, DOWNLOADED.replace(".json", " (1).json"));
     expect((await kp(b)).rows).toEqual(["还原 ● Obsidian | 其他电脑新加"]);
     // 同一份不会再读一遍
-    for (const sys of [a, b]) expect(await kp(sys)).toMatchObject({ titles: [END], text: SAME });
+    for (const sys of [a, b]) expect(await kp(sys)).toMatchObject({ titles: [END], text: NO_FILE });
   });
 
   test("两台各自存过、还没互传：先收到的一边也不会把自己新加的当成别处删掉了", async () => {
@@ -868,7 +868,7 @@ describe("用文件来回传", () => {
   test("「下载」里别人的清单不会拿来用", async () => {
     const { b } = await files();
     await b.writeFile(DOWNLOADED, formatBundle({ kit: "schema_version: 1\npackages:\n  jq: { winget: jqlang.jq }\n", id: "别人的" }));
-    expect(await kp(b)).toMatchObject({ titles: [END], text: SAME });
+    expect(await kp(b)).toMatchObject({ titles: [END], text: NO_FILE });
   });
 });
 
@@ -905,7 +905,7 @@ describe("换个地方存清单，不用加参数", () => {
     await install(a, ZED_APP);
     await kp(a, { [WHAT]: SAVE, [TO]: "文件" });
     const none = await kp(a, { [END]: { first: "c", then: [] }, [SWITCH]: "q" });
-    expect(none.page(END)).toBe(["  软件和设置都和清单一致", `  ${NO_FILE}`, "  回车 结束   o 选择文件   c 切换同步方式"].join("\n"));
+    expect(none.page(END)).toBe([`  ${NO_FILE}`, "  本机和上次的清单一致。收到了新文件的话，按 o 选择", "  回车 结束   o 选择文件   c 切换同步方式"].join("\n"));
     expect(none.page(SWITCH)).toBe(["  切换同步方式", "❯ ● 文件     现在用的，文档\\kitport.json", "  ○ GitHub   不用再传文件", "", "  回车 确定   ↑↓ 选择   q 返回"].join("\n"));
     await install(a, DOCKER);
     const { page, rows } = await kp(a, { [SYNC]: "q" });
@@ -1141,8 +1141,9 @@ describe("换个地方存清单，不用加参数", () => {
         const file = sys.files.get(KIT_FILE);
         const { code, titles, text, ends } = await kp(sys, { [END]: step, ...(looks && { [SWITCH]: "q" }) });
         expect({ code, titles }).toEqual({ code: 0, titles: looks ? [END, SWITCH, END] : [END] });
-        expect(text).toEndWith(SAME);
-        expect(ends).toEqual(["软件和设置都和清单一致"]);
+        // 用文件时不说「一致」：新文件可能放在别处
+        expect(text).toEndWith(sys === offline ? NO_FILE : SAME);
+        expect(ends).toEqual([sys === offline ? NO_FILE : "软件和设置都和清单一致"]);
         expect([snapshot(online.repos), records(sys), writes(sys) - count, await readLastManifest(sys), sys.files.get(KIT_FILE)]).toEqual([before, own, 0, last, file]);
       }
     }

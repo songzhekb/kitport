@@ -195,7 +195,7 @@ describe("清单保存在文件里", () => {
     expect(code).toBe(0);
     expect(text.includes("清单保存在哪里？")).toBe(path === PICKED);
     expect(titles).toHaveLength(path === PICKED ? 1 : 0);
-    expect(text).toContain("✓ 已读取 kitport.json（2026-12-20 00:00 保存）");
+    expect(text).toContain(`✓ ${path === PICKED ? "已读取" : "在「下载」里找到清单"} kitport.json（2026-12-20 00:00 保存）`);
     expect(installs(sys)).toEqual(["jdx.mise", "node@20.11.0", "python@3.12", "jqlang.jq"]);
     expect(await sys.readFile(ZED)).toContain("One Dark");
     // 只检测过有没有装 gh、有没有登录
@@ -245,7 +245,7 @@ describe("清单保存在文件里", () => {
     // 重新选了「下载」里那份，和本机一样，还是停在最后一页
     const again = await onScreen(sys, ["o", "\r", "\r"]);
     expect(again.frames).toEqual([
-      ["  没有新的变化", "  没有找到新的清单文件", "  回车 结束   o 选择文件   c 切换同步方式"].join("\n"),
+      ["  没有找到新的清单文件", "  没有新的变化。收到了新文件的话，按 o 选择", "  回车 结束   o 选择文件   c 切换同步方式"].join("\n"),
       ["  这份清单比本机上次用的旧", "❯ ● 重新选择文件   上次用的是 2026-12-20 00:00 保存的", "  ○ 仍然使用这份   2026-11-01 00:00 保存", "", "  回车 下一步   ↑↓ 选择   q 取消"].join("\n"),
       ["  没有新的变化", "  回车 结束   c 切换同步方式"].join("\n"),
     ]);
@@ -363,7 +363,7 @@ describe("清单保存在文件里", () => {
     const broken = JSON.stringify({ kitport: 1, saved_at: "2027-01-01T00:00:00.000Z", kit: { schema_version: 1, packages: { jq: 5 } } });
     const { sys, titles } = await withFiles({ [DOWNLOADED]: broken, [DOCS]: NEW });
     const before = await readLastManifest(sys);
-    expect(await sync(sys, [], [""], FILE)).toMatchObject({ code: 1, text: expect.stringContaining("✓ 已读取 kitport.json") });
+    expect(await sync(sys, [], [""], FILE)).toMatchObject({ code: 1, text: expect.stringContaining("✓ 在「下载」里找到清单 kitport.json") });
     expect(titles).toEqual([]);
     expect(await sys.readFile(DOCS)).toBe(NEW);
     expect(await readLastManifest(sys)).toBe(before);
