@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { pickOne } from "../src/views.ts";
+import { describe, expect, test } from "bun:test";
+import { askKey, pickOne, type KeyHint } from "../src/views.ts";
 import { fakeScreen } from "./fake-screen.ts";
 
 const UP = "\x1b[A";
@@ -28,6 +28,7 @@ test("默认停在 selected，直接回车就选它", async () => {
   expect(name).toBe("GitHub");
   expect(frames).toHaveLength(1);
   expect(marked(frames[0]!)).toEqual(["❯ ● GitHub"]);
+  expect(frames[0]).toEndWith("\n  回车 用GitHub   ↑↓ 选择   q 取消");
   for (const text of ["保存在哪里？", "○ 文件", "存到文档", "○ 其他"]) expect(frames[0]).toContain(text);
 });
 
@@ -55,4 +56,32 @@ test("空格不影响结果", async () => {
 
 test("选好后清掉画面", async () => {
   expect((await pick("\r")).events).toEqual(["draw", "clear"]);
+});
+
+describe("只说结果的一页", () => {
+  const ACTIONS: KeyHint[] = [["o", "选择文件"], ["c", "切换同步方式"]];
+  async function ask(keys: string, note?: string, actions = ACTIONS) {
+    const { screen, frames, events } = fakeScreen(keys);
+    return { key: await askKey(screen, "没有新的变化", note, actions), frames, events };
+  }
+
+  test("画面：标题、说明、操作，没有要选的行；没有说明时少一行", async () => {
+    expect((await ask("\r", "没有找到新的清单文件")).frames).toEqual(["  没有新的变化\n  没有找到新的清单文件\n  回车 结束   o 选择文件   c 切换同步方式"]);
+    expect((await ask("\r", undefined, [ACTIONS[1]!])).frames).toEqual(["  没有新的变化\n  回车 结束   c 切换同步方式"]);
+  });
+
+  // 输入都用完时，假终端会送一个「关闭」
+  test.each([["回车", "\r"], ["q", "q"], ["Esc", "\x1b"], ["Ctrl+C", "\x03"], ["终端关闭", ""]])("%s：结束，返回 undefined，擦掉画面", async (_, keys) => {
+    // 后面跟着 s：没有当场结束的话会返回 s
+    const { key, events } = await ask(keys && `${keys}s`);
+    expect(key).toBeUndefined();
+    expect(events).toEqual(["draw", "clear"]);
+  });
+
+  test("操作的键返回它自己；别的键、没有列出来的操作没有反应", async () => {
+    expect((await ask("o")).key).toBe("o");
+    expect((await ask("c")).key).toBe("c");
+    expect((await ask(" x/\x1b[Bc")).key).toBe("c");
+    expect((await ask("oc", undefined, [ACTIONS[1]!])).key).toBe("c");
+  });
 });

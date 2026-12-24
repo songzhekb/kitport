@@ -132,7 +132,7 @@ function railed(line: string): string {
 }
 /** 勾选、单选等一整页：第一行是标题，最后一行是按键说明 */
 const isPage = (lines: string[]) => lines.length > 1 && lines[0]!.startsWith("  \x1b[1m");
-const pageLines = (lines: string[]) => lines.map((l, i) => (i === 0 ? `${accent(MARK)} ${l.slice(2)}` : i === lines.length - 1 && /回车|yes/.test(stripColor(l)) ? railed(l).replace("│", "╰") : railed(dashed(l))));
+const pageLines = (lines: string[]) => lines.map((l, i) => (i === 0 ? `${accent(MARK)} ${l.slice(2)}` : i === lines.length - 1 ? railed(l).replace("│", "╰") : railed(dashed(l))));
 
 export const stripColor = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
 

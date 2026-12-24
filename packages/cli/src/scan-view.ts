@@ -94,14 +94,20 @@ export function settingsLines({ apps, warnings }: SettingsScan, columns: number)
 export async function pick<T extends PickRow>(screen: Screen, options: PickListOptions<T>, changed?: (before: ReadonlySet<T>) => void): Promise<T[] | undefined> {
   const list = createPickList(screen, options);
   try {
-    list.draw();
-    const action = await screen.readKeys((key) => {
-      const before = new Set(options.picked);
-      const result = list.onKey(key);
-      changed?.(before);
-      if (!result) list.draw();
-      return result;
-    });
+    let action: ReturnType<typeof list.onKey>;
+    for (;;) {
+      list.draw();
+      action = await screen.readKeys((key) => {
+        const before = new Set(options.picked);
+        const result = list.onKey(key);
+        changed?.(before);
+        if (!result) list.draw();
+        return result;
+      });
+      if (typeof action !== "object") break;
+      screen.clear();
+      if (await options.actions![action.action]!.run()) return [...options.rows, ...(options.more ?? [])].filter((r) => options.picked.has(r));
+    }
     return action === "next" ? [...options.rows, ...(options.more ?? [])].filter((r) => options.picked.has(r)) : undefined;
   } finally {
     screen.clear();
@@ -300,7 +306,7 @@ export async function pickKit(
   };
 
   const rows: KitRow[] = [...apps, ...versions, ...settings];
-  const chosen = rows.length + more.length === 0 ? [] : await pick(screen, { title: "选择要保存的软件和设置", rows, picked, enter: "下一步", long: true, more, notes }, follow);
+  const chosen = rows.length + more.length === 0 ? [] : await pick(screen, { title: "选择要保存的软件和设置", rows, picked, enter: "下一步", long: true, more, moreName: "公司安装的、系统带来的", notes }, follow);
   if (!chosen) return undefined;
   const dropped = pickedBy(last).filter((r) => !chosen.includes(r));
   const appsOf = (list: KitRow[]) => list.flatMap((r) => r.app ?? []);

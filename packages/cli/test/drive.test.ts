@@ -19,8 +19,9 @@ describe("软件装到哪个盘", () => {
   test("有 D 盘：回车选 D，软件和开发环境都装过去；不支持的说明；以后不再问", async () => {
     const sys = simulatedMachine("two-drives", 0);
     const { code, text } = await run(sys, ["apply"], ["", ""]);
-    expect(text).toContain("请在弹出的窗口里选择安装位置。\n例如选 D:\\，软件装到 D:\\Apps，开发环境装到 D:\\Dev。\n等待选择…\n窗口没有弹出，请输入安装位置，回车选 D:\\：");
-    expect(text).toContain("软件装到 D:\\Apps\n开发环境装到 D:\\Dev\n");
+    expect(text).toContain("请在弹出的窗口里选择安装位置。\n等待选择…\n窗口没有弹出，请输入安装位置，回车选 D:\\：");
+    expect(text).toContain("软件装到 D:\\Apps，开发环境装到 D:\\Dev\n");
+    expect(text.match(/装到 D:\\Apps/g)).toHaveLength(1);
     expect(code).toBe(0);
     expect(locations(sys).sort()).toEqual(["D:\\Apps\\jq", "D:\\Apps\\zed"]);
     expect(text).toContain("这些软件没能换盘，装在默认位置：Zed");
@@ -36,7 +37,7 @@ describe("软件装到哪个盘", () => {
   test("选 C 盘：文件夹和 D 盘一样，也不再问", async () => {
     const sys = simulatedMachine("two-drives", 0);
     const { text } = await run(sys, ["apply"], ["", "C:\\"]);
-    expect(text).toContain("\n软件装到 C:\\Apps\n开发环境装到 C:\\Dev\n");
+    expect(text).toContain("\n软件装到 C:\\Apps，开发环境装到 C:\\Dev\n");
     expect(locations(sys).sort()).toEqual(["C:\\Apps\\jq", "C:\\Apps\\zed"]);
     expect((await sys.readUserEnv("MISE_DATA_DIR")).value).toBe("C:\\Dev\\mise");
     expect(await savedDir(sys)).toBe("C:");
@@ -87,7 +88,9 @@ describe("软件装到哪个盘", () => {
     expect((await run(sys, ["apply"], ["n"])).text).not.toContain("选择安装位置");
     expect(reads(sys)).toBe(0);
     // 跳过全部开发工具
-    expect((await run(sys, ["apply"], ["1-3", ""])).text).toContain("例如选 D:\\，软件装到 D:\\Apps。\n");
+    const { text } = await run(sys, ["apply"], ["1-3", ""]);
+    expect(text).toContain("\n软件装到 D:\\Apps\n");
+    expect(text).not.toContain("开发环境装到");
   });
 
   test("在窗口里点取消：不安装，下次再选", async () => {
@@ -105,7 +108,7 @@ describe("软件装到哪个盘", () => {
     expect(code).toBe(0);
     expect(text).toContain("✗ 请写完整的位置，如 D:\\Tools。");
     expect(text).toContain("✗ 文件夹名里不能有空格和特殊符号。");
-    expect(text).toContain("软件装到 D:\\Tools\\Apps\n开发环境装到 D:\\Tools\\Dev\n");
+    expect(text).toContain("软件装到 D:\\Tools\\Apps，开发环境装到 D:\\Tools\\Dev\n");
     expect(locations(sys).sort()).toEqual(["D:\\Tools\\Apps\\jq", "D:\\Tools\\Apps\\zed"]);
     expect((await sys.readUserEnv("MISE_DATA_DIR")).value).toBe("D:\\Tools\\Dev\\mise");
     expect(await savedDir(sys)).toBe("D:\\Tools");
@@ -135,7 +138,7 @@ describe("软件装到哪个盘", () => {
     const sys = simulatedMachine("two-drives", 0);
     await sys.exec("winget", ["install", "--id", "jdx.mise"]);
     const { text } = await run(sys, ["apply"], ["", ""]);
-    expect(text).toContain("例如选 D:\\，软件装到 D:\\Apps。\n");
+    expect(text).toContain("\n软件装到 D:\\Apps\n");
     expect(text).not.toContain("开发环境装到");
     expect((await sys.readUserEnv("MISE_DATA_DIR")).value).toBe("");
   });

@@ -190,7 +190,7 @@ import { pickSync, type SyncRow } from "./sync-page.ts";
 import { installKey, localKey, settingKey, syncRows, type Direction, type InstallRow } from "./sync-rows.ts";
 import { choiceIdOf, choicesOf, scannedItems, pickAsBefore, pickKit, pickRemovals, pickReplacements, presentOf, scanLines, settingsLines, settingsName, type Choices, type EnvironmentPick, type Fresh, type Picked } from "./scan-view.ts";
 import { createScreen, padTo, paint, stripColor, type Look, type Screen, type Tone } from "./screen.ts";
-import { columnWidth, pickOne, startSpinner, type ChoiceRow, type Note } from "./views.ts";
+import { askKey, columnWidth, pickOne, startSpinner, type ChoiceRow, type KeyHint, type Note } from "./views.ts";
 
 const MANIFEST_GUIDE = "https://github.com/songzhekb/kitport/blob/main/docs/manifest.md";
 
@@ -687,7 +687,7 @@ const placesIn = (dir: string, movable: Movable): Required<ReviewNote>[] =>
  * 软件装到哪里，返回盘符或文件夹；没有选过、也不用问时 dir 为空，用各软件的默认位置。
  * asked：用户用 --dir 写的。以前没选过、又有几块硬盘时才问
  */
-async function chooseDir(asked: string | undefined, canPrompt: boolean, movable: Movable, sys: Sys, io: CliIO): Promise<{ dir?: string; error?: string }> {
+async function chooseDir(asked: string | undefined, canPrompt: boolean, sys: Sys, io: CliIO): Promise<{ dir?: string; error?: string }> {
   if (sys.platform !== "windows") return asked === undefined ? {} : { error: "--dir 目前只支持 Windows" };
   const drivesOf = () => withBusy(io, "正在检查硬盘…", () => listDrives(sys));
 
@@ -709,8 +709,8 @@ async function chooseDir(asked: string | undefined, canPrompt: boolean, movable:
   if (drives.length < 2) return {};
   // 窗口默认停在剩余空间最大的非系统盘
   const start = `${drives.sort((a, b) => Number(a.system) - Number(b.system) || b.freeBytes - a.freeBytes)[0]!.name}\\`;
-  io.screen?.section();
-  io.out(`请在弹出的窗口里选择安装位置。\n例如选 ${start}，${placesIn(start.slice(0, 2), movable).map((n) => n.text).join("，")}。`);
+  // 装到哪里选好后再说，不说两遍
+  io.out("请在弹出的窗口里选择安装位置。", { step: "选择安装位置", lines: ["请在弹出的窗口里选择"] });
   let title = "选择安装位置";
   let tries = 0;
   while (tries < 3) {
@@ -863,7 +863,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
   });
   /** 确定安装位置，重新生成计划；不能继续时返回退出码 */
   const applyDir = async (canPrompt: boolean): Promise<number | undefined> => {
-    const chosen = await chooseDir(dir, canPrompt, movableIn(listInstallSteps(plan)), sys, io);
+    const chosen = await chooseDir(dir, canPrompt, sys, io);
     if (chosen.error) {
       if (chosen.error === CANCELLED) await cancel();
       else io.err(chosen.error);
@@ -992,7 +992,10 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
   if (!installDir && !yes && needsDir()) {
     const failed = await applyDir(true);
     if (failed !== undefined) return failed;
-    if (installDir) io.out(placeNotes().map((n) => n.text).join("\n"));
+    if (installDir) {
+      const text = placeNotes().map((n) => n.text).join("，");
+      io.out(text, { lines: [`✓ ${text}`] });
+    }
   }
   noteInstalling();
   if (sync) sync.changed = true;
@@ -2207,18 +2210,13 @@ interface Moved {
 /** 新地方：还没有清单时整份存过去（target），已经有时先对一遍（source） */
 type NewPlace = { moved: Moved } & ({ target: SaveTarget } | { target?: undefined; address: string; source: string | KitBundle; own?: string });
 
-const isEntry = (key: string) => key.startsWith("place:");
-const placeKey = (kind: MoveKind) => `place:${kind}`;
-
-/** 同步页最后的入口。换地方很少见，用 GitHub 时放在隐藏行里 */
-function placeRows(isFile: boolean, login: string | undefined): SyncRow[] {
-  const base = { side: "remove" as const, section: "remove" as const, group: "清单存在哪里", on: false };
-  if (isFile) return [{ ...base, key: placeKey("github"), pair: "place", name: "改用 GitHub", detail: "不用再传文件" }];
-  return [
-    { ...base, key: placeKey("file"), pair: "place", name: "改用文件", detail: "不用登录，要自己传文件" },
-    // 二选一：side 不同才互斥
-    { ...base, key: placeKey("account"), pair: "place", side: "restore", name: "换 GitHub 账号", ...(login !== undefined && { detail: `现在是 ${login}` }) },
-  ];
+/** 切换同步方式：选新的地方；选现在用的或按 q 时为 undefined。now 是现在的位置 */
+async function choosePlace(isFile: boolean, now: string, io: CliIO): Promise<MoveKind | undefined> {
+  const using = `现在用的，${now}`;
+  const rows: (ChoiceRow & { kind?: MoveKind })[] = isFile
+    ? [{ name: "文件", detail: using }, { name: "GitHub", detail: "不用再传文件", kind: "github" }]
+    : [{ name: "GitHub", detail: using }, { name: "文件", detail: "不用登录，要自己传文件", kind: "file" }, { name: "其他 GitHub 账号", detail: "", kind: "account" }];
+  return (await pickOne(io.screen!, { title: "切换同步方式", rows, selected: rows[0]!, enter: () => "确定", quit: "返回" }))?.kind;
 }
 
 /** 登录并找到新的位置。sure：账号刚选过，不用再问。不换、不能换时为 undefined，原因已经说明 */
@@ -2367,7 +2365,7 @@ function declinedIn({ from, record }: Join): string[] {
   return [...new Set([...all, ...(record?.gone ?? [])])].filter((k) => !record?.failed?.includes(k));
 }
 
-/** 一页里「选择传来的文件…」那一行 */
+/** 一页里「选择其他清单」那一行 */
 const PICK_FILE = "pick-file";
 const EMPTY_KIT = "schema_version: 1\n";
 
@@ -2466,6 +2464,11 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
   let waiting: string[] = [];
   /** 两边都改过、这次没有选的 */
   let open: string[] = [];
+  /** 没有要选的时，最后说的话 */
+  let idle: string | undefined;
+  const sayIdle = () => void (idle !== undefined && io.out(`✓ ${idle}`, { end: idle }));
+  /** 现在存在哪里，给用户看的 */
+  const placeName = async () => (typeof source === "string" ? source : shortPath(input.own!, sys));
   /** 要整份存过去的新地方 */
   let move: (NewPlace & { target: SaveTarget }) | undefined;
   const selection = () => ({ skipped: sync.skipped, installing: sync.installing, place, base: baseSettings });
@@ -2509,9 +2512,6 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
           only,
           join,
         });
-        const quiet = more.length === 0;
-        const places = twoWay && !join ? placeRows(typeof source !== "string", memo.login) : [];
-        if (typeof source === "string") more.push(...places);
         const settingOf = new Map(found.rows.map((r) => [settingKey(r), r]));
         const chosenSettings = (ticked: Set<string>) => found.rows.filter((r) => ticked.has(settingKey(r)) || ticked.has(tied.get(settingKey(r)) ?? ""));
         let ticked = new Set<string>();
@@ -2521,14 +2521,17 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
           if (input.other) rows.push({ key: PICK_FILE, side: "remove", section: "remove", group: "不是这份清单？", name: "选择其他清单", on: false });
           const has = (side: SyncRow["side"]) => rows.some((r) => r.on && r.side === side);
           const fresh = rows.some((r) => r.on || r.section === "conflict" || r.section === "remove");
-          if (byFile) rows.push({ key: PICK_FILE, side: "remove", section: "remove", group: "没有找到新的清单文件", name: "选择文件", detail: "从其他电脑传来的", on: false });
-          if (typeof source !== "string") rows.push(...places);
+          let entry: MoveKind | undefined;
           const answer = await pickSync(screen, {
             title: join ? join.title : !twoWay ? "选择要还原的内容" : !fresh ? "没有新的变化，这些还没有同步" : has("restore") && has("save") ? "清单和本机都有变化" : has("restore") ? "清单有更新" : has("save") ? "本机有变化" : "有几项需要你选择",
             rows,
             more,
             enter: twoWay ? "同步" : "还原",
             enterEmpty: "结束",
+            actions: {
+              ...(byFile && { o: { label: "选择文件", run: async () => Boolean((sync.next = () => pickAnother())) } }),
+              ...(twoWay && !join && { c: { label: "切换同步方式", run: async () => (entry = await choosePlace(typeof source !== "string", await placeName(), io)) !== undefined } }),
+            },
             notes: (now) => {
               const keys = new Set(now.map((r) => r.key));
               const skipped = install.rows.filter((r) => !keys.has(installKey(r.step))).map((r) => r.step);
@@ -2544,11 +2547,8 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
           });
           if (!answer) return "cancel";
           ticked = new Set(answer.map((r) => r.key));
-          if (ticked.has(PICK_FILE)) {
-            sync.next = input.other ?? (() => pickAnother());
-            return "cancel";
-          }
-          const entry = (["github", "account", "file"] as const).find((kind) => ticked.has(placeKey(kind)));
+          if (ticked.has(PICK_FILE)) sync.next = input.other;
+          if (sync.next) return "cancel";
           if (entry) {
             const found = await findNewPlace(entry, last, memo, sys, io);
             if (found?.target) move = { ...found, target: found.target };
@@ -2569,7 +2569,10 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
           seen: new Set(rows.map((r) => r.key)),
           later: [...settingOf].flatMap(([key, r]) => (rows.some((o) => o.key === key && o.section === "restore") && !ticked.has(key) ? [laterRestore(r)] : [])),
         };
-        if (twoWay) sync.nothing = rows.length > 0 || join ? "" : quiet ? "✓ 软件和设置都和清单一致" : typeof source === "string" ? "✓ 没有新的变化" : "";
+        if (twoWay) {
+          sync.nothing = "";
+          if (rows.length === 0 && !join) idle = only === "restore" ? "没有要还原的" : only === "save" ? "没有要保存的" : more.length === 0 && local ? "软件和设置都和清单一致" : "没有新的变化";
+        }
         return install.rows.filter((r) => !ticked.has(installKey(r.step))).map((r) => r.step);
       },
     }),
@@ -2637,8 +2640,6 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
   const restoreFailed = await restore?.(sync.failedApps);
   await saveLastAction(sys, "restore");
   const code = restoreFailed ? 1 : exitCode;
-  if (memo.failure) return code;
-
   /** 画面最后的一步：做完了没有，还有什么要用户做 */
   const finishPage = (code: number, left: boolean) => {
     const moved = move?.moved ?? join?.moved;
@@ -2649,6 +2650,41 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
     screen.end(tone === "ok" ? `${what}完成` : `${what}完成，还有几项没有处理`);
     if (sync.closing.length > 0) screen.print(paint(sync.closing.join("\n"), screen.columns() - 2).split("\n"));
   };
+  /** 没有要选的：也能换地方；没有新文件时，文件可能放在别处，只有用户知道 */
+  const idlePage = async (code: number): Promise<number> => {
+    for (;;) {
+      if (!screen || idle === undefined) break;
+      const isFile = typeof source !== "string";
+      const noFile = isFile && !input.received;
+      const key = await askKey(screen, idle, noFile ? "没有找到新的清单文件" : undefined, [...(noFile ? [["o", "选择文件"] as KeyHint] : []), ["c", "切换同步方式"]]);
+      if (key === "o") return pickAnother();
+      if (key !== "c") {
+        sayIdle();
+        break;
+      }
+      const kind = await choosePlace(isFile, await placeName(), io);
+      if (kind === undefined) continue;
+      const found = await findNewPlace(kind, last, memo, sys, io);
+      if (found && !found.target) return joinPlace(found);
+      if (!found?.target || !(await copyKit(oldKit(), (await readSyncedKit(sys, place))!, { ...found, target: found.target }, sys, io))) await stay();
+      break;
+    }
+    return code;
+  };
+  /** 不能存本机的变化时（公开的仓库、连不上）：选了换地方的照样换，其他的也要有个结尾 */
+  const leaveEarly = async (code: number): Promise<number> => {
+    if (idle !== undefined) return idlePage(code);
+    if (move) {
+      if (await copyKit(oldKit(), (await readSyncedKit(sys, place))!, move, sys, io)) return code;
+      await stay();
+      return 1;
+    }
+    if (pageShown && twoWay && !join && picked!.local.size === 0) io.out("没有改动。", { end: "没有改动", tone: "idle" });
+    else finishPage(code, open.length > 0);
+    return code;
+  };
+  if (memo.failure) return leaveEarly(code);
+
   // 第一次还原：记下本机原来有什么，以后新装的才认得出来
   if (!twoWay && (await readInitChoices(sys))) {
     finishPage(code, false);
@@ -2659,7 +2695,7 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
   const now = await readSyncedKit(sys, place);
   const plan = await planLocal(now, scans!);
   // 公开的仓库不存，不算出错
-  if (!plan) return code;
+  if (!plan) return leaveEarly(code);
   const all = [...plan.rows, ...plan.hidden, ...plan.removable];
   const ticked = all.filter((r) => picked?.local.has(localKey(r)));
   const { plan: next, remember } = plan.merge(ticked, new Set([...(picked?.seen ?? [])].filter((k) => !k.startsWith("restore:"))));
@@ -2694,18 +2730,7 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
     sync.closing.push(text);
   }
   finishPage(code, open.length > 0);
-  // 没有新文件时，文件可能放在别处，只有用户知道
-  if (screen && twoWay && typeof source !== "string" && !input.received && !pageShown) {
-    const rows = [{ name: "结束", go: "" }, { name: "选择文件", detail: "从其他电脑传来的", go: "file" }, { name: "改用 GitHub", detail: "不用再传文件", go: "github" }];
-    const row = await chooseOne("没有找到新的清单文件", rows, rows[0]!, "确定", io);
-    if (row?.go === "file") return pickAnother();
-    if (row?.go === "github") {
-      const found = await findNewPlace("github", last, memo, sys, io);
-      if (found && !found.target) return joinPlace(found);
-      if (!found?.target || !(await copyKit(oldKit(), (await readSyncedKit(sys, place))!, { ...found, target: found.target }, sys, io))) await stay();
-    }
-  }
-  return code;
+  return idle === undefined ? code : idlePage(code);
 }
 
 /** 有好几份清单、或第一次用这个账号时让用户选；上次用过的直接用。取消或不能提问时返回 undefined */
@@ -2988,7 +3013,7 @@ async function handleSync(args: string[], sys: Sys, io: CliIO, byHand = false): 
     }
     if (action === "save") {
       if (dir !== undefined && !dryRun) {
-        const { error } = await chooseDir(dir, false, { apps: true, dev: true }, sys, io);
+        const { error } = await chooseDir(dir, false, sys, io);
         if (error) {
           io.err(error);
           return 1;

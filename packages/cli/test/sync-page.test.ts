@@ -48,9 +48,11 @@ test("完整画面：组的顺序固定，同一项的两行挨着，名称对�
       "  从清单删除",
       "  ○ Snipaste         本机已卸载",
       "",
+      "  还有 2 项以前没选的，按 h 显示",
+      "",
       "  还原 1 项，保存 1 项",
-      "  已选 2 项",
-      "  ↑↓ 移动   空格 勾选   a 全选   h 显示隐藏的 2 项   回车 同步   q 取消",
+      "  回车 同步 2 项   空格 勾选   q 取消",
+      "  a 全选",
     ].join("\n"),
   ]);
   // 返回传进来的那几行，按页面上的顺序
@@ -60,7 +62,7 @@ test("完整画面：组的顺序固定，同一项的两行挨着，名称对�
 
 test("只有一项时画面简短，没有内容的组不显示", async () => {
   const { frames } = await run("\r", { rows: [notion] });
-  expect(frames).toEqual([["  同步", "", "  保存到清单", "❯ ● Notion   ", "", "  已选 1 项", "  ↑↓ 移动   空格 勾选   a 全选   回车 同步   q 取消"].join("\n")]);
+  expect(frames).toEqual([["  同步", "", "  保存到清单", "❯ ● Notion   ", "", "  回车 同步 1 项   空格 勾选   q 取消", "  a 全选"].join("\n")]);
 });
 
 test("二选一：勾一边，另一边自动取消；也可以都不勾", async () => {
@@ -124,9 +126,11 @@ test("按 h：隐藏行排在自己的组里，光标到第一个新出现的；
   const { result, frames, last } = await run("h h\r", { rows: [notion, snipaste], more: [removeZip, quip] });
   expect(frames[0]).not.toContain("Quip");
   expect(frames[1]!.split("\n").slice(1, 9)).toEqual(["", "  保存到清单", "  ● Notion     ", "❯ ○ Quip       以前没勾过", "", "  从清单删除", "  ○ Snipaste   本机已卸载", "  ○ 7-Zip      本机没装"]);
-  expect(frames[1]).toContain("h 收起");
+  expect(frames[1]).toContain("\n\n  按 h 收起以前没选的\n\n  回车 ");
   expect(cursorLine(last)).toStartWith("❯ ● Quip");
   expect(last).not.toContain("7-Zip");
+  // Quip 勾上了，只剩 7-Zip
+  expect(last).toContain("还有 1 项以前没选的，按 h 显示");
   expect(result).toEqual([notion, quip]);
 });
 
@@ -170,7 +174,7 @@ test("跟着软件变时也遵守二选一；两边都改过的设置仍由用�
 
 test("回车的文字跟着有没有勾选变，都没勾也能回车；按 q 是 undefined", async () => {
   const { result, frames, last } = await run(" \r", { rows: [notion] });
-  expect(frames[0]).toContain("回车 同步   ");
+  expect(frames[0]).toContain("回车 同步 1 项   ");
   expect(last).toContain("回车 这次不同步   ");
   expect(result).toEqual([]);
   expect((await run(" q")).result).toBeUndefined();
@@ -196,12 +200,23 @@ test("行很多、窗口很矮：能滚动和搜索，当前组的标题和操�
       expect(lines.length).toBeLessThan(height);
       expect(cursorLine(frame)?.trimEnd()).toBe(`❯ ○ ${many[i]!.name}`);
       expect(lines).toContain(i < 30 ? "  还原到本机" : "  保存到清单");
-      // 一行放不下，回车和 q 另起一行
-      expect(lines.at(-1)).toBe("  回车 这次不同步   q 取消");
+      expect(lines.slice(-2)).toEqual(["  回车 这次不同步   空格 勾选   q 取消", "  a 全选   f 搜索"]);
       expect(Math.max(...lines.map((l) => Bun.stringWidth(l, { ambiguousIsNarrow: false })))).toBeLessThan(80);
     }
   }
-  const { result, frames } = await run("/工具 30\r \r", { rows: many }, 12);
-  expect(frames[0]).toContain("/ 搜索");
+  const { result, frames } = await run("f工具 30\r \r", { rows: many }, 12);
+  expect(frames[0]).toContain("f 搜索");
   expect(result?.map((r) => r.name)).toEqual(["工具 30"]);
+});
+
+test("项数少时没有搜索，按 f 没有反应；/ 一直没有反应", async () => {
+  const { result, frames } = await run("f/ \r", { rows: [notion] });
+  expect(result).toEqual([]);
+  expect(frames.join()).not.toMatch(/搜索|找到/);
+});
+
+test("另外的操作写在第二行；返回 true 时带着勾选离开，包括隐藏行里勾的", async () => {
+  const { result, frames } = await run("h c", { rows: [notion], more: [quip], actions: { c: { label: "切换同步方式", run: async () => true } } });
+  expect(frames[0]).toEndWith("\n  a 全选   c 切换同步方式");
+  expect(result).toEqual([notion, quip]);
 });

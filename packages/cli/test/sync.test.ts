@@ -242,18 +242,20 @@ describe("清单保存在文件里", () => {
     expect((await onScreen(sys, ["\r"])).text).not.toContain("用的旧");
 
     // 没有新文件、本机也没有变化：可以自己选文件
-    const again = await onScreen(sys, [["选择文件"], "\r"]);
+    // 重新选了「下载」里那份，和本机一样，还是停在最后一页
+    const again = await onScreen(sys, ["o", "\r", "\r"]);
     expect(again.frames).toEqual([
-      ["  没有找到新的清单文件", "❯ ● 结束          ", "  ○ 选择文件      从其他电脑传来的", "  ○ 改用 GitHub   不用再传文件", "", "  ↑↓ 选择   回车 确定   q 取消"].join("\n"),
-      ["  这份清单比本机上次用的旧", "❯ ● 重新选择文件   上次用的是 2026-12-20 00:00 保存的", "  ○ 仍然使用这份   2026-11-01 00:00 保存", "", "  ↑↓ 选择   回车 下一步   q 取消"].join("\n"),
+      ["  没有新的变化", "  没有找到新的清单文件", "  回车 结束   o 选择文件   c 切换同步方式"].join("\n"),
+      ["  这份清单比本机上次用的旧", "❯ ● 重新选择文件   上次用的是 2026-12-20 00:00 保存的", "  ○ 仍然使用这份   2026-11-01 00:00 保存", "", "  回车 下一步   ↑↓ 选择   q 取消"].join("\n"),
+      ["  没有新的变化", "  回车 结束   c 切换同步方式"].join("\n"),
     ]);
     expect(titles).toHaveLength(2);
     expect(await readLastManifest(sys)).toBe(DOCS);
 
-    expect((await onScreen(sys, [["选择文件"], "q"])).text.trimEnd()).toEndWith("已取消，本机没有改动。");
+    expect((await onScreen(sys, ["o", "q"])).text.trimEnd()).toEndWith("已取消，本机没有改动。");
     expect(await readLastManifest(sys)).toBe(DOCS);
 
-    const kept = await onScreen(sys, [["选择文件"], ["仍然使用这份"], "\r"]);
+    const kept = await onScreen(sys, ["o", ["仍然使用这份"], "\r"]);
     expect(kept.frames[2]).toMatch(/\n+  还原到本机\n❯ ● Git +/);
     expect(installs(sys)).toContain("Git.Git");
     // 从别处选的就在原处存，「文档」里的不动
@@ -430,9 +432,16 @@ test("选清单在哪里：「下载」和 GitHub 里都有时才问，默认是
   // 选 GitHub，用 alice/my-kit，全部安装
   const first = await onScreen(sys, [["GitHub"], "\r", "\r"]);
   expect(first.code).toBe(0);
-  expect(first.frames[0]).toBe(["  清单保存在哪里？", "❯ ● 文件     选择保存的 kitport.json", "  ○ GitHub   登录保存时用的账号", "", "  ↑↓ 选择   回车 下一步   q 取消"].join("\n"));
+  expect(first.frames[0]).toBe(["  清单保存在哪里？", "❯ ● 文件     选择保存的 kitport.json", "  ○ GitHub   登录保存时用的账号", "", "  回车 下一步   ↑↓ 选择   q 取消"].join("\n"));
 
-  expect((await onScreen(sys, [])).frames).toEqual([]);
+  // 没有要选的，停在最后一页
+  const idle = await onScreen(sys, ["\r"]);
+  expect(idle.frames).toEqual(["  软件和设置都和清单一致\n  回车 结束   c 切换同步方式"]);
+  // 按 c 看看有哪些，q 返回，再结束
+  const looked = await onScreen(sys, ["c", "q", "\r"]);
+  expect(looked.frames[1]).toMatch(/^  切换同步方式\n❯ ● GitHub +现在用的，.*alice\/my-kit\n  ○ 文件 +不用登录，要自己传文件\n  ○ 其他 GitHub 账号 *\n\n  回车 确定   ↑↓ 选择   q 返回$/);
+  expect(looked.frames[2]).toBe(idle.frames[0]!);
+  expect(await readLastManifest(sys)).toBe("github:alice/my-kit");
   const again = await onScreen(sys, ["\r"], ["--choose"]);
   expect(again.frames).toHaveLength(1);
   expect(again.frames[0]).toMatch(/❯ ● GitHub +alice\/my-kit\n  ○ 其他 GitHub 账号/);
@@ -477,7 +486,7 @@ describe("用过的电脑再 kp sync", () => {
     expect(code).toBe(0);
     // 自己的清单不写软件 ID
     expect(frames[0]).toMatch(/^  清单有更新\n+  还原到本机\n❯ ● docker +其他电脑新加\n+  从清单删除\n  ○ jq +本机已卸载\n\n/);
-    expect(frames[0]).toContain("回车 同步");
+    expect(frames[0]).toContain("回车 同步 1 项   ");
     expect(text).not.toContain("安装完成");
     expect(installs(sys)).toEqual([]);
     expect(repo.file).toBe(file);
@@ -485,7 +494,7 @@ describe("用过的电脑再 kp sync", () => {
     expect(await readSyncedKit(sys, PLACE)).toEqual({ place: PLACE, kit: file, mine: kit(""), synced: true, failed: [], settings: [], gone: ["packages:jq"], later: [] });
     // 都没有选：下次还列出来，默认不勾
     const again = await onScreen(sys, ["\r"]);
-    expect(again.frames[0]).toMatch(/^  没有新的变化，这些还没有同步\n+  还原到本机\n❯ ○ docker +本机没装\n  ○ jq +本机没装\n\n  已选 0 项\n.*回车 结束/);
+    expect(again.frames[0]).toMatch(/^  没有新的变化，这些还没有同步\n+  还原到本机\n❯ ○ docker +本机没装\n  ○ jq +本机没装\n\n  还有 3 项以前没选的，按 h 显示\n\n  回车 结束   空格 勾选   q 取消\n  a 全选   c 切换同步方式$/);
     expect(installs(sys)).toEqual([]);
     expect(repo.file).toBe(file);
   });
@@ -565,8 +574,8 @@ describe("用过的电脑再 kp sync", () => {
     // 以后的同步页不会列出它，不能叫用户去那里选
     expect(text).not.toContain("要安装，运行 kp sync 选择");
     expect(installs(sys)).toEqual(["jdx.mise"]);
-    const again = await onScreen(sys, []);
-    expect(again).toMatchObject({ code: 0, frames: [] });
+    const again = await onScreen(sys, ["\r"]);
+    expect(again).toMatchObject({ code: 0, frames: ["  没有新的变化\n  回车 结束   c 切换同步方式"] });
     expect(installs(sys)).toEqual(["jdx.mise"]);
 
     const other = await loggedIn("nvm", repos);

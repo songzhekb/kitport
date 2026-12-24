@@ -14,8 +14,8 @@ export function fakeScreen(input: string, rows = 40) {
     rows: () => rows,
     draw(lines) {
       const text = Bun.stripANSI(lines.join("\n"));
-      // 等待提示：动画后面空两格再写文字
-      const [, waiting] = /^ {2}\S+ *? {2}((?:正在|等待).*)$/.exec(text) ?? [];
+      // 等待提示
+      const [, waiting] = /^ {2}[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] ((?:正在|等待).*)$/.exec(text) ?? [];
       if (lines.length === 1 && waiting !== undefined) busy.push(waiting);
       else frames.push(text);
       events.push("draw");
