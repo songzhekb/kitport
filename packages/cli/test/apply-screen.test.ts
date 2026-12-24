@@ -77,8 +77,7 @@ describe("kp apply 的勾选画面", () => {
       "  另外安装   mise（管理开发环境用）",
       "  会修改     用户 PATH",
       "",
-      "  已选 4 项",
-      "  ↑↓ 移动   空格 勾选   回车 安装   q 取消",
+      "  回车 安装 4 项   空格 勾选   q 取消",
     ]);
     expect(code).toBe(0);
     expect(installs).toEqual(["jdx.mise", "node@22.11.0", "node@22.11.0", "npm:pnpm@9", "ZedIndustries.Zed", "jqlang.jq"]);
@@ -131,7 +130,7 @@ describe("kp apply 的勾选画面", () => {
     expect(installs).toEqual(["ZedIndustries.Zed", "jqlang.jq"]);
     expect(sys.userEnvWrites).toEqual([]);
     const last = frames.filter((f) => f.includes("选择要安装的内容")).at(-1)!;
-    expect(last).toContain("已选 2 项");
+    expect(last).toContain("回车 安装 2 项   ");
     expect(last).not.toContain("mise");
     expect(last).not.toContain("PATH");
   });

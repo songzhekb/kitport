@@ -38,6 +38,34 @@ export function noteLines(notes: Note[], columns: number): string[] {
   return [...lines, ...rest, ...(facts.length > 0 ? [""] : [])];
 }
 
+/** 按键和它做什么，如 ["空格", "勾选"] */
+export type KeyHint = [key: string, does: string];
+
+/** 底部操作：常用的在第一行，最前面是回车；其他的灰色，另起一行。放不下时再换行，不会被截掉 */
+export function keyLines(main: KeyHint[], others: KeyHint[], columns: number): string[] {
+  const widthOf = (text: string) => Bun.stringWidth(text, { ambiguousIsNarrow: false });
+  const row = (hints: KeyHint[], color: (text: string, i: number) => string) => {
+    const lines: string[] = [];
+    let used = Infinity;
+    for (const [i, [key, does]] of hints.entries()) {
+      const text = `${accent(key)} ${color(does, i)}`;
+      const size = widthOf(`${key} ${does}`) + 3;
+      if (used + size > columns - 2) {
+        lines.push(`  ${text}`);
+        used = 2 + size;
+      } else {
+        lines[lines.length - 1] += `   ${text}`;
+        used += size;
+      }
+    }
+    return lines;
+  };
+  return [...row(main, (text, i) => (i === 0 ? bold(text) : text)), ...row(others, gray)];
+}
+
+/** 回车会做几项 */
+const withCount = (enter: string, count: number) => (count === 0 ? enter : /^(同步|还原|安装|删除|保存)$/.test(enter) ? `${enter} ${count} 项` : `${enter}（已选 ${count} 项）`);
+
 export interface PickRow {
   name: string;
   detail?: string;
@@ -56,7 +84,7 @@ export interface PickListOptions<T extends PickRow> {
   quit?: string;
   /** 根据当前勾选显示的说明 */
   notes?: () => Note[];
-  /** 列表可能很长：可以搜索（/）和全选（a），也可以一项都不选 */
+  /** 列表可能很长：可以搜索（f）和全选（a），也可以一项都不选 */
   long?: boolean;
   /** long 时能不能搜索，默认能 */
   search?: boolean;
@@ -64,19 +92,21 @@ export interface PickListOptions<T extends PickRow> {
   allowEmpty?: boolean;
   /** 默认不显示的行，按 h 显示后也可以勾选；勾选过的一直显示 */
   more?: T[];
+  /** more 是哪些，如「以前没选的」 */
+  moreName?: string;
+  /** 另外的操作，键是按键；run 返回 true 时离开这一页，勾选照样有效 */
+  actions?: Record<string, { label: string; run: () => Promise<boolean> }>;
   /** 按空格切换某一行之后：可以接着改 picked，如二选一、跟着软件一起取消 */
   onToggle?: (row: T) => void;
   /** 按 a 时怎么改 picked；shown 是现在看得到的行。不写时全部勾选，已经全勾时全部取消 */
   onToggleAll?: (shown: T[]) => void;
   /** 全部行（包括 more）的顺序，more 可以排在自己的组里；这时滚动后仍显示当前组的标题。不写时 more 在最后 */
   order?: T[];
-  /** 操作提示一行放不下时，回车和 q 另起一行，不会被截掉 */
-  wrapKeys?: boolean;
 }
 
 /** 勾选列表。onKey 返回 next（已勾选至少一项，long 时可以不选）或 cancel；其他按键在里面处理，由调用方重画 */
 export function createPickList<T extends PickRow>(screen: Screen, options: PickListOptions<T>) {
-  const { picked, more = [], order } = options;
+  const { picked, more = [], moreName = "隐藏的", actions = {}, order } = options;
   const rows = order ?? [...options.rows, ...more];
   const search = options.long && options.search !== false;
   const width = columnWidth(rows.map((r) => r.name));
@@ -102,7 +132,7 @@ export function createPickList<T extends PickRow>(screen: Screen, options: PickL
       // 窗口够高时，组和组之间空一行
       const groups = shown.filter((r, i) => r.group !== undefined && r.group !== shown[i - 1]?.group).length;
       const notes = noteLines(options.notes?.() ?? [], screen.columns());
-      const roomy = groups > 0 && shown.length + groups * 2 + notes.length + 6 < screen.rows();
+      const roomy = groups > 0 && shown.length + groups * 2 + notes.length + 7 < screen.rows();
       for (const [i, row] of shown.entries()) {
         if (row.group !== undefined && row.group !== shown[i - 1]?.group) {
           if (roomy) body.push("");
@@ -116,31 +146,31 @@ export function createPickList<T extends PickRow>(screen: Screen, options: PickL
         body.push(`${i === cursor ? accent("❯") : " "} ${text}`);
       }
       if (shown.length === 0) body.push(`  ${gray("没有找到")}`);
+      const enter = withCount(typeof options.enter === "string" ? options.enter : options.enter(), picked.size);
       const keys = typing
-        ? ["输入文字筛选", "回车 确定", "Esc 清除"]
-        : [
-            "↑↓ 移动",
-            "空格 勾选",
-            ...(options.long ? ["a 全选"] : []),
-            ...(search ? ["/ 搜索"] : []),
-            ...(more.length > 0 ? [showMore ? "h 收起" : `h 显示隐藏的 ${more.length} 项`] : []),
-            `回车 ${typeof options.enter === "string" ? options.enter : options.enter()}`,
-            `q ${options.quit ?? "取消"}`,
-          ];
-      const tooWide = Bun.stringWidth(`  ${keys.join("   ")}`, { ambiguousIsNarrow: false }) > screen.columns() - 1;
-      const keyRows = options.wrapKeys && tooWide ? [keys.slice(0, -2), keys.slice(-2)] : [keys];
+        ? keyLines([["回车", "完成"], ["Esc", "清除搜索"]], [], screen.columns())
+        : query
+          ? keyLines([["回车", enter], ["空格", "勾选"], ["Esc", "清除搜索"]], [], screen.columns())
+          : keyLines(
+              [["回车", enter], ["空格", "勾选"], ["q", options.quit ?? "取消"]],
+              [...(options.long ? [["a", "全选"] as KeyHint] : []), ...(search ? [["f", "搜索"] as KeyHint] : []), ...Object.entries(actions).map(([key, { label }]): KeyHint => [key, label])],
+              screen.columns(),
+            );
+      const left = more.filter((r) => !picked.has(r)).length;
+      const hidden = query || typing || more.length === 0 ? [] : showMore ? [`  ${gray(`按 h 收起${moreName}`)}`, ""] : left > 0 ? [`  ${gray(`还有 ${left} 项${moreName}，按 h 显示`)}`, ""] : [];
       const header = [`  ${bold(options.title)}${options.subtitle ? `   ${gray(options.subtitle)}` : ""}`];
       const footer = [
         "",
+        ...hidden,
         ...notes,
-        ...(typing || query ? [`  搜索：${query}${typing ? gray("▏") : ""}`] : []),
-        `  ${hint ? yellow(hint) : `已选 ${picked.size} 项`}`,
-        ...keyRows.map((k) => `  ${gray(k.join("   "))}`),
+        ...(typing || query ? [`  ${accent("f")} ${query}${typing ? accent("▏") : ""}  ${gray(`找到 ${shown.length} 项`)}`] : []),
+        ...(hint ? [`  ${yellow(hint)}`] : []),
+        ...keys,
       ];
       const group = order && shown[cursor]?.group;
       screen.draw(fitPage(header, body, focus, footer, screen.rows(), group === undefined ? undefined : `  ${accent(group)}`));
     },
-    onKey(key: string): "next" | "cancel" | undefined {
+    onKey(key: string): "next" | "cancel" | { action: string } | undefined {
       hint = "";
       if (typing && key !== "ctrl-c" && key !== "close" && key !== "up" && key !== "down") {
         if (key === "enter") {
@@ -168,13 +198,14 @@ export function createPickList<T extends PickRow>(screen: Screen, options: PickL
         options.onToggle?.(row);
         stay(row);
       }
-      else if (search && key === "/") [typing, query, cursor] = [true, "", 0];
+      else if (search && key === "f") [typing, query, cursor] = [true, "", 0];
       else if (options.long && key === "a") {
         const all = shown.every((r) => picked.has(r));
         if (options.onToggleAll) options.onToggleAll(shown);
         else for (const r of shown) all ? picked.delete(r) : picked.add(r);
         stay(row);
-      } else if (more.length > 0 && key === "h") {
+      } else if (Object.hasOwn(actions, key)) return { action: key };
+      else if (more.length > 0 && key === "h") {
         showMore = !showMore;
         // 显示时跳到这一组，收起时光标不超出列表
         const next = visible();
@@ -205,10 +236,27 @@ export interface ChoiceOptions<T extends ChoiceRow> {
   enter: (row: T) => string;
   /** 根据当前选中的行显示的说明 */
   notes?: (row: T) => Note[];
+  /** q 做什么，默认「取消」 */
+  quit?: string;
+}
+
+/** 没有要选的，只说结果：回车结束，或做别的。返回按了哪个键，回车和取消为 undefined */
+export async function askKey(screen: Screen, title: string, note: string | undefined, actions: KeyHint[]): Promise<string | undefined> {
+  try {
+    screen.section();
+    screen.draw([`  ${bold(title)}`, ...(note === undefined ? [] : [`  ${gray(note)}`]), ...keyLines([["回车", "结束"], ...actions], [], screen.columns())]);
+    const key = await screen.readKeys<string>((key) => {
+      const k = key.toLowerCase();
+      return actions.some(([a]) => a === k) ? k : ["enter", "q", "escape", "ctrl-c", "close"].includes(k) ? "" : undefined;
+    });
+    return key || undefined;
+  } finally {
+    screen.clear();
+  }
 }
 
 /** 单选列表：光标移到哪就选中哪。取消时返回 undefined */
-export async function pickOne<T extends ChoiceRow>(screen: Screen, { title, rows, selected, enter, notes }: ChoiceOptions<T>): Promise<T | undefined> {
+export async function pickOne<T extends ChoiceRow>(screen: Screen, { title, rows, selected, enter, notes, quit = "取消" }: ChoiceOptions<T>): Promise<T | undefined> {
   // 都没有补充说明时不用对齐
   const width = rows.some((r) => r.detail) ? columnWidth(rows.map((r) => r.name)) : 0;
   let cursor = Math.max(0, rows.indexOf(selected));
@@ -219,7 +267,7 @@ export async function pickOne<T extends ChoiceRow>(screen: Screen, { title, rows
       return r === row ? `${accent("❯ ●")} ${name}${gray(r.detail ?? "")}` : `  ${gray(`○ ${name}${r.detail ?? ""}`)}`;
     });
     const lines = noteLines(notes?.(row) ?? [], screen.columns());
-    screen.draw(fitPage([`  ${bold(title)}`], body, cursor, ["", ...lines, `  ${gray(["↑↓ 选择", `回车 ${enter(row)}`, "q 取消"].join("   "))}`], screen.rows()));
+    screen.draw(fitPage([`  ${bold(title)}`], body, cursor, ["", ...lines, ...keyLines([["回车", enter(row)], ["↑↓", "选择"], ["q", quit]], [], screen.columns())], screen.rows()));
   };
   try {
     screen.section();
@@ -240,12 +288,7 @@ export async function pickOne<T extends ChoiceRow>(screen: Screen, { title, rows
 
 export const columnWidth = (texts: string[]) => Math.max(0, ...texts.map((t) => Bun.stringWidth(t))) + 3;
 
-const SPINNER = [..."⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"];
-/** 查找和读取有自己的动画，其他都用 SPINNER。帧来自 CLI kit（github.com/benjilx/cli-kit，MIT，见 THIRD_PARTY.md） */
-const MOTIONS: [text: RegExp, ms: number, frames: string[]][] = [
-  [/读取/, 200, ["▬╍╍╍", "╍▬╍╍", "╍╍▬╍", "╍╍╍▬", "╍╍╍╍"]],
-  [/查找|查看|检查|扫描/, 100, ["●···", "·●··", "··●·", "···●", "···●", "··●·", "·●··", "●···"]],
-];
+const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
 const TICK_MS = 80;
 const spinnerAt = (frame: number) => accent(SPINNER[frame % SPINNER.length]!);
 
@@ -365,8 +408,7 @@ export function createProgressView(list: ProgressRow[], screen: Screen, options:
 export function startSpinner(screen: Screen, text: string): { set: (text: string) => void; stop: () => void } {
   let frame = 0;
   const render = () => {
-    const [, ms, frames] = MOTIONS.find(([pattern]) => pattern.test(text)) ?? [undefined, TICK_MS, SPINNER];
-    screen.draw([`  ${accent(frames[Math.floor((frame * TICK_MS) / ms) % frames.length]!)}  ${gray(text)}`]);
+    screen.draw([`  ${spinnerAt(frame)} ${gray(text)}`]);
   };
   render();
   const timer = setInterval(() => {

@@ -1,7 +1,7 @@
 // kp sync 的一页：还原、保存、从清单删除放在一起勾选。只有画面，不做系统操作。
 import { pick } from "./scan-view.ts";
 import type { Screen } from "./screen.ts";
-import type { Note, PickRow } from "./views.ts";
+import type { Note, PickListOptions, PickRow } from "./views.ts";
 
 export interface SyncRow extends PickRow {
   /** 唯一，如 restore:packages:zed、save:settings:zed */
@@ -26,6 +26,8 @@ export interface SyncPageOptions {
   /** 都没勾时回车做什么 */
   enterEmpty: string;
   notes: (ticked: SyncRow[]) => Note[];
+  /** 见 PickListOptions.actions */
+  actions?: PickListOptions<PickRow>["actions"];
 }
 
 /** 组的标题，按显示的顺序 */
@@ -52,7 +54,7 @@ function arrange(rows: SyncRow[]): PageRow[] {
 }
 
 /** 返回勾选的，按页面上的顺序；按 q 为 undefined */
-export async function pickSync(screen: Screen, { title, rows, more = [], enter, enterEmpty, notes }: SyncPageOptions): Promise<SyncRow[] | undefined> {
+export async function pickSync(screen: Screen, { title, rows, more = [], enter, enterEmpty, notes, actions }: SyncPageOptions): Promise<SyncRow[] | undefined> {
   const order = arrange([...rows, ...more]);
   const picked = new Set(order.filter((r) => r.row.on));
   const ticked = () => order.filter((r) => picked.has(r)).map((r) => r.row);
@@ -91,7 +93,8 @@ export async function pickSync(screen: Screen, { title, rows, more = [], enter, 
     enter: () => (picked.size > 0 ? enter : enterEmpty),
     long: true,
     search: order.length > SEARCH_OVER,
-    wrapKeys: true,
+    moreName: "以前没选的",
+    actions,
     notes: () => notes(ticked()),
     onToggle: follow,
     onToggleAll: toggleAll,

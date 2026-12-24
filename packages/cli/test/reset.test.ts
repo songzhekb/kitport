@@ -220,8 +220,7 @@ describe("kp reset 的勾选画面", () => {
       "  ○ git",
       "  ○ gh       包括 GitHub 登录",
       "",
-      "  已选 3 项",
-      "  ↑↓ 移动   空格 勾选   回车 下一步   q 取消",
+      "  回车 下一步（已选 3 项）   空格 勾选   q 取消",
     ]);
     expect(frames[1]).toContain("将删除 3 项，不能撤销");
     expect(frames[1]).toContain("同时恢复用户 PATH");
@@ -255,7 +254,7 @@ describe("kp reset 的勾选画面", () => {
   test("确认页输入 no 返回勾选页，勾选还在；直接回车或输错时提示重新输入", async () => {
     const { removed, frames } = await runScreen(machine(RECORDS), "\rno\r\r\rye\ryes\r");
     expect(frames[1]).toContain("输入 yes 删除，no 返回：");
-    expect(frames[4]).toContain("已选 3 项");
+    expect(frames[4]).toContain("回车 下一步（已选 3 项）");
     expect(frames.filter((f) => f.includes("请输入 yes 或 no")).length).toBeGreaterThanOrEqual(2);
     expect(removed).toHaveLength(3);
   });
@@ -263,8 +262,9 @@ describe("kp reset 的勾选画面", () => {
   test("没有记录时什么都不勾选，不能直接往下走", async () => {
     const { removed, frames } = await runScreen(machine([]), "\ryes\r");
     expect(removed).toEqual([]);
-    expect(frames[0]).toContain("已选 0 项");
-    expect(frames[1]).toContain("还没有勾选");
+    // 一项没选时只写动词
+    expect(frames[0]).toEndWith("\n\n  回车 下一步   空格 勾选   q 取消");
+    expect(frames[1]).toEndWith("\n\n  还没有勾选，按空格勾选\n  回车 下一步   空格 勾选   q 取消");
   });
 
   test("窗口很矮时光标所在的行始终看得到，画面不超过窗口高度", async () => {
@@ -341,7 +341,7 @@ describe("kp reset：开发环境装在其他盘", () => {
     const sys = await onOtherDrive(DIR_RECORDS);
     const { code, frames, kept } = await runScreen(sys, "\ryes\r");
     expect(code).toBe(0);
-    expect(frames[0]).toContain("已选 3 项");
+    expect(frames[0]).toContain("回车 下一步（已选 3 项）");
     expect(kept[0]!.trim().split("\n")).toHaveLength(3);
     expect(sys.userEnvRemovals).toEqual(["MISE_DATA_DIR"]);
   });

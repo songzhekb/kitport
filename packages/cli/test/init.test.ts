@@ -17,6 +17,8 @@ interface Steps {
   kit?: string | string[];
   /** kp sync 的那一页：依次切换哪几行（名称一样时后面写上说明，如「Zed 的设置 用本机的」）；默认直接回车 */
   sync?: string[];
+  /** kp sync 没有要选的时最后那一页：依次按哪个操作（写名称，如「选择文件」）；空字符串是回车结束。每一页都要写明 */
+  end?: string[];
   /** 其他勾选页里的按键，默认直接回车 */
   remove?: string;
   replace?: string;
@@ -25,6 +27,7 @@ const KIT = "选择要保存的软件和设置";
 const LISTS = { remove: "勾选要从清单里删除的内容", replace: "勾选要用本机设置换掉的软件" } as const;
 const RESTORE_PAGE = "选择要还原的内容";
 const SYNC_PAGES = [RESTORE_PAGE, "清单有更新", "本机有变化", "清单和本机都有变化", "没有新的变化，这些还没有同步", "有几项需要你选择"];
+const END_PAGES = ["软件和设置都和清单一致", "没有新的变化", "没有要还原的"];
 const REMOVE = "从清单里删除本机没有的内容…";
 const RESELECT = "重新选择要同步的内容…";
 const RESTORE = "还原到本机";
@@ -58,11 +61,12 @@ function togglesOf(page: string, names: string[]): string {
 /** 勾选页里「软件设置」这一组 */
 const settingsGroup = (page: string) => page.slice(page.indexOf("\n  软件设置\n")).split("\n\n")[0]!;
 
-/** pages：每个单选页按键后的样子；page：最后一次的保存页。都去掉了行首空格。syncPage：kp sync 那一页刚出现时的样子，没有出现时为空 */
-async function kp(sys: Sys, args: string[], { choose = [], answers = [], kit = "\r", sync = [], ...lists }: Steps) {
+/** pages：每个单选页按键后的样子；page：最后一次的保存页。都去掉了行首空格。syncPage：kp sync 那一页刚出现时的样子；endPage：没有要选的时最后那一页，去掉了行首空格。没有出现时为空 */
+async function kp(sys: Sys, args: string[], { choose = [], answers = [], kit = "\r", sync = [], end = [], ...lists }: Steps) {
   const lines: string[] = [];
   const pages: string[] = [];
   let syncPage = "";
+  let endPage = "";
   const say = (t: string) => void lines.push(t);
   // runCli 会把抛出的错误变成退出码 1，所以另外记下来
   let missing: string | undefined;
@@ -75,7 +79,7 @@ async function kp(sys: Sys, args: string[], { choose = [], answers = [], kit = "
   const current = () => frames.at(-1)!.split("\n").map((l) => l.trim().replace(/^• /, ""));
   screen.readKeys = async (onKey) => {
     const shown = current();
-    if (!shown.at(-1)!.startsWith("↑↓ 选择")) {
+    if (!shown.at(-1)!.includes("   ↑↓ 选择   ")) {
       const isSync = SYNC_PAGES.includes(shown[0]!);
       if (isSync) syncPage = frames.at(-1)!;
       if (isSync || shown[0] === KIT) {
@@ -85,6 +89,14 @@ async function kp(sys: Sys, args: string[], { choose = [], answers = [], kit = "
         } catch (e) {
           return stop((e as Error).message);
         }
+      }
+      if (END_PAGES.includes(shown[0]!)) {
+        endPage = shown.join("\n");
+        const step = end.shift();
+        if (step === undefined) return stop(`没有准备最后一页按什么：\n${endPage}`);
+        const key = step === "" ? "\r" : shown.at(-1)!.split("   ").find((k) => k.slice(2) === step)?.[0];
+        if (key === undefined) return stop(`没有「${step}」这个操作：\n${endPage}`);
+        return fakeScreen(key).screen.readKeys(onKey);
       }
       const list = (Object.keys(LISTS) as (keyof typeof LISTS)[]).find((k) => shown[0]!.startsWith(LISTS[k]));
       if (!list) return stop(`没想到会出现这一页：\n${shown.join("\n")}`);
@@ -107,9 +119,9 @@ async function kp(sys: Sys, args: string[], { choose = [], answers = [], kit = "
   };
   const code = await runCli(args, sys, { out: say, err: say, ask, isInteractive: () => true, screen });
   expect(missing).toBeUndefined();
-  expect({ choose, answers }).toEqual({ choose: [], answers: [] });
+  expect({ choose, answers, end }).toEqual({ choose: [], answers: [], end: [] });
   if (sync.length > 0) expect(syncPage).not.toBe("");
-  return { code, text: lines.join("\n"), frames, pages, syncPage, page: pages.findLast((p) => p.startsWith("保存到哪里？")) ?? "" };
+  return { code, text: lines.join("\n"), frames, pages, syncPage, endPage, page: pages.findLast((p) => p.startsWith("保存到哪里？")) ?? "" };
 }
 const init = (sys: Sys, steps: Steps) => kp(sys, ["init"], steps);
 const exec = (sys: Sys, ...args: string[]) => sys.exec("gh", args);
@@ -133,7 +145,7 @@ describe("kp init", () => {
     const { code, text, page } = await init(sys, { choose: ["GitHub"], answers: [""] });
     expect(code).toBe(0);
     // 先选好内容，再登录
-    expect(page).toContain("软件 1 项，运行环境 1 项\n↑↓ 选择   回车 登录");
+    expect(page).toContain("软件 1 项，运行环境 1 项\n回车 登录   ↑↓ 选择");
     expect(text).toContain("✓ 已保存：https://github.com/alice/my-kit");
     expect(await savedKit(sys)).toContain('winget: "9P1WXPKB68KX"');
     expect(await sys.exists(DRAFT)).toBe(false);
@@ -204,11 +216,11 @@ describe("kp init", () => {
       expect((await init(sys, { choose: [""] })).page).not.toContain(REMOVE);
       await setKit(sys, `${await savedKit(sys)}  git: { winget: Git.Git }\n\nruntimes:\n  java: "17"\n`);
       const kept = await init(sys, { choose: [REMOVE, ""], remove: " q" });
-      expect(kept.page).toContain("清单没有变化\n↑↓ 选择   回车 结束");
+      expect(kept.page).toContain("清单没有变化\n回车 结束   ↑↓ 选择");
       expect(await savedKit(sys)).toContain("Git.Git");
 
       const { page } = await init(sys, { choose: [REMOVE, ""], remove: " \r" });
-      expect(page).toContain("\n从清单删除 1 项（所有电脑）：Git\n其余 3 项不变\n↑↓ 选择   回车 保存");
+      expect(page).toContain("\n从清单删除 1 项（所有电脑）：Git\n其余 3 项不变\n回车 保存   ↑↓ 选择");
       expect(await savedKit(sys)).not.toContain("Git.Git");
       expect(await savedKit(sys)).toContain('java: "17"');
     });
@@ -276,7 +288,7 @@ describe("kp init", () => {
     const same = await init(sys, { choose: [""] });
     expect(same.code).toBe(0);
     expect(same.text).toContain("✓ 清单没有变化：https://github.com/alice/my-kit");
-    expect(same.page).toContain("清单没有变化\n↑↓ 选择   回车 结束");
+    expect(same.page).toContain("清单没有变化\n回车 结束   ↑↓ 选择");
     expect(same.text).not.toContain("已保存");
     expect(sys.execCalls.slice(before).some((c) => c.args.includes("--method"))).toBe(false);
     expect(await sys.exists(DRAFT)).toBe(false);
@@ -307,7 +319,7 @@ describe("kp init", () => {
       await sys.writeFile(KIT_FILE, compact);
       const same = await init(sys, { choose: [""] });
       expect(same.page).toMatch(/❯ ● 文件 +文档\\kitport\.json\n/);
-      expect(same.page).toContain("清单没有变化\n↑↓ 选择   回车 结束");
+      expect(same.page).toContain("清单没有变化\n回车 结束   ↑↓ 选择");
       expect(same.text).toBe("✓ 清单没有变化：文档\\kitport.json");
       expect(await sys.readFile(KIT_FILE)).toBe(compact);
 
@@ -514,7 +526,7 @@ describe("kp init", () => {
         expect(syncPage).toStartWith(`  ${RESTORE_PAGE}\n`);
         expect(syncPage).toMatch(/❯ ● jq *\n+  软件设置\n  ○ Zed 的设置 +2 项，和本机现有的设置不同\n/);
         // 只勾设置也能继续
-        expect(frames.at(-1)).toMatch(/  ○ jq *\n+  软件设置\n❯ ● Zed 的设置 [^]*已选 1 项\n.*回车 还原/);
+        expect(frames.at(-1)).toMatch(/  ○ jq *\n+  软件设置\n❯ ● Zed 的设置 [^]*\n  回车 还原 1 项   空格 勾选/);
         expect(code).toBe(0);
         expect(text).toContain("✓ 已还原设置：Zed");
         expect(text).not.toContain("安装完成");
@@ -664,7 +676,7 @@ describe("kp init", () => {
       const before = await sys.readFile(KIT_FILE);
       const { page, text } = await init(sys, { choose: [""] });
       expect(page).toContain("清单没有变化\n");
-      const hint = /新发现 (\d+) 项，还没有加入：([^↑]+)/.exec(page)!;
+      const hint = /新发现 (\d+) 项，还没有加入：([^]+?)\n回车 /.exec(page)!;
       const found = hint[2]!.replace(/\s*\n\s*/g, "").split("、");
       expect(found.sort()).toEqual(["Node 20.11.0", "Obsidian", "Obsidian 的设置", "jq", "pnpm"].sort());
       expect(hint[1]).toBe("5");
@@ -841,11 +853,11 @@ describe("kp init", () => {
       expect(inRepo(repos).theme).toBe("Ayu");
       // 再运行一次也一样
       expect((await init(b, { choose: [""] })).page).toContain("较新");
-      await sync(a);
+      expect((await sync(a, { end: [""] })).endPage).toBe("没有要还原的\n回车 结束   c 切换同步方式");
       expect((await zed(a)).theme).toBe("Ayu");
       await sync(b);
       expect((await zed(b)).theme).toBe("Ayu");
-      expect((await init(b, { choose: [""] })).page).toEndWith("\n清单没有变化\n↑↓ 选择   回车 结束   q 取消");
+      expect((await init(b, { choose: [""] })).page).toEndWith("\n清单没有变化\n回车 结束   ↑↓ 选择   q 取消");
     });
 
     test("两台改了不同的项：都存进清单，同步后两台一样", async () => {
@@ -894,7 +906,7 @@ describe("kp init", () => {
         await init(sys, { choose: sys === a ? ["GitHub"] : ["GitHub", ""] });
       }
       // b 的仓库用着清单里的设置
-      await sync(b);
+      await sync(b, { end: [""] });
       await size(a, 18);
       await init(a, { choose: [""] });
       await size(b, 20);
@@ -955,7 +967,7 @@ describe("kp init", () => {
       const b = await computer(repos, { theme: "One Dark" });
       // 第一次就不选 7-Zip 和 Zed 的设置
       const { page } = await init(b, { choose: ["GitHub", ""], kit: ["7-Zip", "Zed 的设置"] });
-      expect(page).toContain("清单没有变化\n↑↓");
+      expect(page).toContain("清单没有变化\n回车 结束   ↑↓");
       expect(page).toContain(`○ ${REMOVE}`);
       expect(repos.get(REPO)!.file).toContain("7zip.7zip");
       expect(inRepo(repos)).toEqual({ theme: "One Dark" });
@@ -1220,13 +1232,15 @@ describe("两台电脑用文件来回传", () => {
     await sys.writeFile(ZED, JSON.stringify({ theme }));
     return sys;
   };
-  /** 把 from 存的文件传到 sys 的「下载」里，运行 kp sync；choose 写会出现的单选页，选文件时窗口里选中它。返回同步那一页 */
-  const receive = async (sys: Sys, from: Sys, choose: string[] = []) => {
+  /** 把 from 存的文件传到 sys 的「下载」里，运行 kp sync；choose 写会出现的单选页，end 写最后一页的操作，选文件时窗口里选中它。返回同步那一页 */
+  const receive = async (sys: Sys, from: Sys, choose: string[] = [], end: string[] = []) => {
     await sys.writeFile(DOWN, await from.readFile(KIT_FILE));
     const { exec } = sys;
     sys.exec = async (command, args = [], options) => (args.join(" ").includes("OpenFileDialog") ? { exitCode: 0, stdout: DOWN, stderr: "" } : exec(command, args, options));
-    const { syncPage } = await kp(sys, ["sync"], { choose });
+    const pickFile = end.includes("选择文件");
+    const { syncPage, endPage } = await kp(sys, ["sync"], { choose, end });
     sys.exec = exec;
+    if (pickFile) expect(endPage).toBe("软件和设置都和清单一致\n没有找到新的清单文件\n回车 结束   o 选择文件   c 切换同步方式");
     return syncPage;
   };
   const themeOf = async (sys: Sys) => JSON.parse(await sys.readFile(ZED)).theme;
@@ -1237,7 +1251,7 @@ describe("两台电脑用文件来回传", () => {
     await b.writeFile(KEYMAP, '[{"bindings":{"x":"y"}}]');
     for (const sys of [a, b]) await init(sys, { choose: [""] });
     // b 上次用的是自己那份：「下载」里的不是同一份，不会自己拿来用，要用户选
-    const page = await receive(b, a, ["选择文件"]);
+    const page = await receive(b, a, [], ["选择文件"]);
     expect(page).toStartWith(`  ${RESTORE_PAGE}\n`);
     expect(page).toMatch(/○ Zed 的设置 +1 项，快捷键（整份替换），和本机现有的设置不同/);
     expect(await themeOf(b)).toBe("B");

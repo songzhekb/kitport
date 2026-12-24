@@ -41,6 +41,8 @@ describe("软件、开发环境、软件设置在一页里选", () => {
   test("完整的一页：各组的顺序、默认勾选；隐藏的软件按 h 才显示，在最后", async () => {
     const { frames, apps, settings, versions } = await open({ keys: "h\r" });
     expect(frames[0]).not.toContain("Example.Company");
+    expect(frames[0]).toEndWith("\n\n  还有 1 项公司安装的、系统带来的，按 h 显示\n\n  回车 下一步（已选 7 项）   空格 勾选   q 取消\n  a 全选   f 搜索");
+    expect(frames[1]).toContain("\n\n  按 h 收起公司安装的、系统带来的\n\n  回车 ");
     const lines = frames[1]!.split("\n").map((l) => l.trimEnd());
     expect(lines[0]).toBe("  选择要保存的软件和设置");
     expect(lines.filter((l) => /^ {2}[^●○❯ ]/.test(l)).slice(1, 8)).toEqual(["  开发工具", "  工具软件", "  其他软件", "  运行环境", "  命令行工具", "  软件设置", "  默认隐藏的（公司安装的、系统带来的）"]);
@@ -91,7 +93,7 @@ describe("软件、开发环境、软件设置在一页里选", () => {
     test("按 a 全选、全部取消也一样，包括搜索时没显示出设置的", async () => {
       expect(await open({ keys: "aa\r" })).toMatchObject({ apps: [], settings: [] });
       // 只列出 Zed 这个软件，不含它的设置
-      const only = "/zedind\r";
+      const only = "fzedind\r";
       expect(await open({ keys: `${only}a\r` })).toMatchObject({ apps: [JQ.id, OBSIDIAN.id], settings: ["obsidian"] });
       expect((await open({ keys: `${only}aa\r` })).settings).toEqual(["zed", "obsidian"]);
     });
