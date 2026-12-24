@@ -4,6 +4,7 @@
 #       运行环境和版本管理器不放这里，见 filters.yaml 的 runtime。
 # - 键：写进清单的软件 ID
 # - winget：winget ID 或微软商店 ID，用来识别本机的软件，末尾可以写 *；安装用第一个不带 * 的
+# - editions：几个 winget ID 是不同的版本（如社区版和专业版），不能互相代替；不写时当作同一个软件
 # - brew / cask：macOS 的安装方式，只写一个；没写表示没有，或 Homebrew 已停用
 # 键和 ID 都不能重复。
 
@@ -25,8 +26,8 @@ dev:
   vscode: { name: Visual Studio Code, winget: [Microsoft.VisualStudioCode, XP9KHM4BK9FZ7Q], cask: visual-studio-code }
   vscode-insiders: { name: VS Code Insiders, winget: [Microsoft.VisualStudioCode.Insiders], cask: visual-studio-code@insiders }
   vscodium: { name: VSCodium, winget: [VSCodium.VSCodium], cask: vscodium }
-  visual-studio: { name: Visual Studio, winget: [Microsoft.VisualStudio.Community, Microsoft.VisualStudio.Professional, Microsoft.VisualStudio.Enterprise, Microsoft.VisualStudio.2022.Community, Microsoft.VisualStudio.2022.Professional, Microsoft.VisualStudio.2022.Enterprise, XPDCFJDKLZJLP8] }
-  visual-studio-build-tools: { name: Visual Studio Build Tools, winget: [Microsoft.VisualStudio.BuildTools, Microsoft.VisualStudio.2022.BuildTools] }
+  visual-studio: { name: Visual Studio, editions: true, winget: [Microsoft.VisualStudio.Community, Microsoft.VisualStudio.Professional, Microsoft.VisualStudio.Enterprise, Microsoft.VisualStudio.2022.Community, Microsoft.VisualStudio.2022.Professional, Microsoft.VisualStudio.2022.Enterprise, XPDCFJDKLZJLP8] }
+  visual-studio-build-tools: { name: Visual Studio Build Tools, editions: true, winget: [Microsoft.VisualStudio.BuildTools, Microsoft.VisualStudio.2022.BuildTools] }
   cursor: { name: Cursor, winget: [Anysphere.Cursor], cask: grok-build-app }   # Homebrew 上已改名，旧名是 cursor
   devin: { name: Devin（原 Windsurf）, winget: [CognitionAI.DevinDesktop], cask: devin-desktop }
   zed: { name: Zed, winget: [ZedIndustries.Zed], cask: zed }
@@ -34,8 +35,8 @@ dev:
   notepad-plus-plus: { name: Notepad++, winget: [Notepad++.Notepad++] }
   vim: { name: Vim, winget: [vim.vim], brew: vim }
   neovim: { name: Neovim, winget: [Neovim.Neovim], brew: neovim }
-  intellij-idea: { name: IntelliJ IDEA, winget: [JetBrains.IntelliJIDEA, JetBrains.IntelliJIDEA.Ultimate, JetBrains.IntelliJIDEA.Community], cask: intellij-idea }
-  pycharm: { name: PyCharm, winget: [JetBrains.PyCharm, JetBrains.PyCharm.Professional, JetBrains.PyCharm.Community], cask: pycharm }
+  intellij-idea: { name: IntelliJ IDEA, editions: true, winget: [JetBrains.IntelliJIDEA, JetBrains.IntelliJIDEA.Ultimate, JetBrains.IntelliJIDEA.Community], cask: intellij-idea }
+  pycharm: { name: PyCharm, editions: true, winget: [JetBrains.PyCharm, JetBrains.PyCharm.Professional, JetBrains.PyCharm.Community], cask: pycharm }
   webstorm: { name: WebStorm, winget: [JetBrains.WebStorm], cask: webstorm }
   goland: { name: GoLand, winget: [JetBrains.GoLand], cask: goland }
   clion: { name: CLion, winget: [JetBrains.CLion], cask: clion }
@@ -104,7 +105,7 @@ dev:
   mobaxterm: { name: MobaXterm, winget: [Mobatek.MobaXterm] }
   termius: { name: Termius, winget: [Termius.Termius], cask: termius }
   winmerge: { name: WinMerge, winget: [WinMerge.WinMerge] }
-  beyond-compare: { name: Beyond Compare, winget: [ScooterSoftware.BeyondCompare.5, ScooterSoftware.BeyondCompare.4], cask: beyond-compare }
+  beyond-compare: { name: Beyond Compare, editions: true, winget: [ScooterSoftware.BeyondCompare.5, ScooterSoftware.BeyondCompare.4], cask: beyond-compare }
   devtoys: { name: DevToys, winget: [DevToys-app.DevToys, "9PGCV4V3BK4W"], cask: devtoys }
   figma: { name: Figma, winget: [Figma.Figma], cask: figma }
   sysinternals: { name: Sysinternals Suite, winget: [Microsoft.Sysinternals.Suite, "9P7KNL5RWT25"] }
@@ -129,7 +130,7 @@ utility:
   alfred: { name: Alfred, cask: alfred }
   flow-launcher: { name: Flow Launcher, winget: [Flow-Launcher.Flow-Launcher] }
   utools: { name: uTools, winget: [Yuanli.uTools], cask: utools }
-  everything: { name: Everything, winget: [voidtools.Everything, voidtools.Everything.Lite, voidtools.Everything.Alpha] }
+  everything: { name: Everything, editions: true, winget: [voidtools.Everything, voidtools.Everything.Lite, voidtools.Everything.Alpha] }
   autohotkey: { name: AutoHotkey, winget: [AutoHotkey.AutoHotkey] }
   karabiner-elements: { name: Karabiner-Elements, cask: karabiner-elements }
   rectangle: { name: Rectangle, cask: rectangle }

@@ -55,6 +55,7 @@ import {
   planReset,
   resetChoices,
   findApp,
+  sameAppIds,
   appName,
   proxyEnvFor,
   documentsDir,
@@ -1684,7 +1685,7 @@ type Merged = MergedKit & { unchanged: boolean; /** 什么都没有选，那里�
 
 /** 新发现的里面，清单里还没有的：可能是从其他电脑同步过来的 */
 function notInKit(fresh: Fresh[], kit: KitContent, stored: StoredAppSettings[]): Fresh[] {
-  const ids = Object.values(kit.packages).flatMap((p) => [p.winget, p.brew, p.cask]).flatMap((id) => id?.toLowerCase() ?? []);
+  const ids = Object.values(kit.packages).flatMap((p) => [p.winget, ...(p.winget ? sameAppIds(p.winget) : []), p.brew, p.cask]).flatMap((id) => id?.toLowerCase() ?? []);
   return fresh.filter(({ kind, key }) => (kind === "packages" ? !ids.includes(key) : kind === "settings" ? !stored.some((s) => s.app === key) : !Object.hasOwn(kit[kind], key)));
 }
 
@@ -2113,7 +2114,7 @@ function onlyIn({ from, had }: Join, now: { kit: KitContent; settings: StoredApp
   const { packages, runtimes, tools } = parseManifest(from.kit, "清单").manifest!;
   const settings = (from.settings !== undefined && parseSettings(from.settings)) || [];
   const listed = (key: string) => rows.some((r) => r.key === key);
-  const idsOf = (kit: KitContent) => Object.values(kit.packages).flatMap((p) => [p.winget, p.brew, p.cask]).flatMap((id) => id?.toLowerCase() ?? []);
+  const idsOf = (kit: KitContent) => Object.values(kit.packages).flatMap((p) => [p.winget, ...(p.winget ? sameAppIds(p.winget) : []), p.brew, p.cask]).flatMap((id) => id?.toLowerCase() ?? []);
   const taken = [...idsOf(now.kit), ...(known ? idsOf(known) : [])];
   const row = (item: KitItem, here: boolean, also: KitItem[] = []): LocalChange => ({ type: "added", key: `${item.kind}:${item.key}`, ids: [], items: [item, ...also], on: true, name: item.name, detail: here ? had : `${had}，本机没装` });
   const missing = settings.filter((s) => !now.settings.some((o) => o.app === s.app) && !listed(`settings:${s.app}`)).map((s): KitItem => ({ kind: "settings", key: s.app, name: `${settingsName({ app: s.app })} 的设置` }));
@@ -2541,7 +2542,7 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
                 ...(steps > 0 ? [...(twoWay && sys.platform === "windows" && install.rows.some((r) => r.step.kind === "package" && keys.has(installKey(r.step))) ? [{ text: "弹出管理员授权时请选「是」" }] : []), ...install.notes(skipped)] : []),
                 ...found.notes(chosenSettings(keys)),
                 ...(local?.losesComments && now.some((r) => r.side !== "restore" && !r.key.includes(":settings:")) ? [{ text: "kit.yaml 里手写的注释不会保留，可在 GitHub 历史记录里找回。", warn: true }] : []),
-                ...(local && local.deleted.length > 0 ? [{ text: `其他电脑已从清单删除：${names(local.deleted)}，本机的保留` }] : []),
+                ...(local && local.deleted.length > 0 ? [{ text: `其他电脑从清单删除了 ${names(local.deleted)}，不影响本机` }] : []),
               ];
             },
           });

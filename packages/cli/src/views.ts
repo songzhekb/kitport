@@ -132,7 +132,7 @@ export function createPickList<T extends PickRow>(screen: Screen, options: PickL
       // 窗口够高时，组和组之间空一行
       const groups = shown.filter((r, i) => r.group !== undefined && r.group !== shown[i - 1]?.group).length;
       const notes = noteLines(options.notes?.() ?? [], screen.columns());
-      const roomy = groups > 0 && shown.length + groups * 2 + notes.length + 7 < screen.rows();
+      const roomy = groups > 0 && shown.length + groups * 2 + notes.length + 8 < screen.rows();
       for (const [i, row] of shown.entries()) {
         if (row.group !== undefined && row.group !== shown[i - 1]?.group) {
           if (roomy) body.push("");
@@ -163,6 +163,8 @@ export function createPickList<T extends PickRow>(screen: Screen, options: PickL
         "",
         ...hidden,
         ...notes,
+        // 窗口够高时，说明和操作之间空一行
+        ...(notes.length > 0 && notes.at(-1) !== "" && shown.length + groups + notes.length + 8 < screen.rows() ? [""] : []),
         ...(typing || query ? [`  ${accent("f")} ${query}${typing ? accent("▏") : ""}  ${gray(`找到 ${shown.length} 项`)}`] : []),
         ...(hint ? [`  ${yellow(hint)}`] : []),
         ...keys,

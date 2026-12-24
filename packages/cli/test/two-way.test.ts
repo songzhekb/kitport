@@ -263,7 +263,7 @@ describe("平时只有一页", () => {
     await install(a, DOCKER);
     const { page } = await kp(a);
     expect(page(SYNC)).toBe(
-      ["  清单和本机都有变化", "", "  还原到本机", "❯ ● Obsidian         其他电脑新加", "", "  保存到清单", "  ● Docker Desktop   新装的", "", "  还有 1 项以前没选的，按 h 显示", "", "  弹出管理员授权时请选「是」", "  回车 同步 2 项   空格 勾选   q 取消", "  a 全选   c 切换同步方式"].join("\n"),
+      ["  清单和本机都有变化", "", "  还原到本机", "❯ ● Obsidian         其他电脑新加", "", "  保存到清单", "  ● Docker Desktop   新装的", "", "  还有 1 项以前没选的，按 h 显示", "", "  弹出管理员授权时请选「是」", "", "  回车 同步 2 项   空格 勾选   q 取消", "  a 全选   c 切换同步方式"].join("\n"),
     );
   });
 
@@ -1252,5 +1252,34 @@ describe("换个地方存清单，不用加参数", () => {
     expect(titles).toEqual([SYNC, SWITCH]);
     const moved = (await readLastManifest(b)) === KIT_FILE;
     expect(text).toContain(moved ? "✓ 已改用文件" : "没有换地方");
+  });
+});
+
+// 真机发现（2026-12-24）：两台装的 Chrome 安装 ID 不同，互相覆盖清单，另一台就说没装
+describe("同一个软件，两台电脑的安装 ID 不同", () => {
+  const [CHROME, CHROME_EXE] = ["Google.Chrome", "Google.Chrome.EXE"];
+
+  test("算同一个软件：不说没装，不来回改清单；卸载了也认得出来", async () => {
+    for (const [first, second] of [[CHROME, CHROME_EXE], [CHROME_EXE, CHROME]] as const) {
+      const { repos, a, b } = await pair();
+      await install(a, first);
+      await install(b, second);
+      await kp(a);
+      const before = snapshot(repos);
+      for (const sys of [b, a, b, a]) expect([first, (await kp(sys)).titles]).toEqual([first, [END]]);
+      expect(snapshot(repos)).toEqual(before);
+      expect((await kp(b, {}, ["check"], { screen: false })).text).toContain("都和清单一致");
+      await remove(b, second);
+      expect((await kp(b)).rows).toEqual(["删除 ○ Google Chrome | 本机已卸载"]);
+    }
+  });
+
+  test("旧版已经改乱的清单：升级后就不再说没装", async () => {
+    const { repos, a } = await pair();
+    await install(a, CHROME);
+    await kp(a);
+    repos.get(REPO)!.file = kitOf(repos).replace(/google\.chrome\b/i, CHROME_EXE);
+    expect(kitOf(repos)).toContain(CHROME_EXE);
+    for (let i = 0; i < 2; i++) expect((await kp(a)).titles).toEqual([END]);
   });
 });

@@ -1,7 +1,7 @@
 // 扫描本机已安装的软件、运行环境和命令行工具（只读，不改动电脑）。
 // 所有系统访问均通过 Sys 接口完成，方便测试与后续换 Go。
 import { join } from "node:path";
-import { idsFromOtherSource } from "./apps.ts";
+import { sameAppIds } from "./apps.ts";
 import { findInstalledStoreIds } from "./store.ts";
 import type { Platform, Sys } from "./sys.ts";
 
@@ -221,9 +221,9 @@ export async function addStoreApps(sys: Sys, state: MachineState, ids: (string |
   const missing = ids.filter((id): id is string => id !== undefined && !state.wingetIds.has(id.toLowerCase()));
   if (state.platform !== "windows") return state;
   // 本机可能装的是另一个来源的同一个软件；已经有了就不用查
-  const others = missing.map(idsFromOtherSource);
+  const others = missing.map(sameAppIds);
   const wanted = missing.filter((_, i) => !others[i]!.some((o) => state.wingetIds.has(o)));
-  const { installed, warning } = await findInstalledStoreIds(sys, [...wanted, ...wanted.flatMap(idsFromOtherSource)], wanted);
+  const { installed, warning } = await findInstalledStoreIds(sys, [...wanted, ...wanted.flatMap(sameAppIds)], wanted);
   return {
     ...state,
     wingetIds: new Set([...state.wingetIds, ...installed]),

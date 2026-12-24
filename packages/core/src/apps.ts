@@ -19,6 +19,8 @@ export interface AppInfo {
 interface AppEntry {
   name: string;
   winget?: string[];
+  /** winget 里的几个是不同的版本，不能互相代替 */
+  editions?: boolean;
   brew?: string;
   cask?: string;
 }
@@ -59,12 +61,15 @@ export function categoryOf(source: "winget" | "msstore" | "brew" | "cask", id: s
   return findApp(source, id)?.category ?? "other";
 }
 
-/** 同一个软件在另一个来源（winget 或微软商店）的 ID，小写。同一来源的不算：可能是不同的版本或语言（如 Visual Studio 2022 / 2026） */
-export function idsFromOtherSource(id: string): string[] {
+/** 同一个软件的其他 winget、微软商店 ID（小写），如 Google.Chrome 和 Google.Chrome.EXE；装了哪个都算装了 */
+export function sameAppIds(id: string): string[] {
   const app = byId.get(`winget:${id.toLowerCase()}`);
   if (!app) return [];
-  return (file[app.category][app.key]!.winget ?? []).filter((o) => isStoreId(o) !== isStoreId(id) && !o.endsWith("*")).map((o) => o.toLowerCase());
+  const { winget = [], editions } = file[app.category][app.key]!;
+  return winget.filter((o) => !o.endsWith("*") && o.toLowerCase() !== id.toLowerCase() && (!editions || isStoreId(o) !== isStoreId(id))).map((o) => o.toLowerCase());
 }
+
+export const isSameApp = (a: string | undefined, b: string | undefined): boolean => a !== undefined && b !== undefined && (a.toLowerCase() === b.toLowerCase() || sameAppIds(a).includes(b.toLowerCase()));
 
 /** 转成清单允许的软件 ID：小写字母、数字、-，以字母或数字开头 */
 function slug(text: string): string {
