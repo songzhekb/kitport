@@ -82,8 +82,8 @@ Bun 运行时从 Bun 官方发布下载（`https://github.com/oven-sh/bun/releas
 
 1. 读 `release.json`，确定 kp 和 Bun 的版本。
 2. Bun：`runtime/` 里已经是这个版本就跳过；否则下载、校验、解压，替换 `runtime/bun`。
-   - Windows 上再用系统自带的 `compact /exe:xpress16k` 压缩 `bun.exe`：硬盘占用从约 155 MB 降到约 91 MB，多用不到 1 秒；下载量不变（约 78 MB）。不用 LZX：能降到约 76 MB，但要多等约 3 秒。跳过下载时也会压缩，所以以前装的重新运行一次安装命令就行。压缩失败不影响安装。
-   - Windows 上用系统自带的 `tar.exe` 解压，比 `Expand-Archive` 快约 1 秒；没有 `tar.exe` 或解压失败时改用 `Expand-Archive`。
+   - Windows 上用系统自带的 `tar.exe` 解压，比 `Expand-Archive` 快约 1 秒；没有 `tar.exe`、解压失败或没解出 `bun.exe` 时改用 `Expand-Archive`。
+   - Windows 上再用系统自带的 `compact /c /exe:xpress16k` 压缩 `bun.exe`：硬盘占用从约 155 MB 降到约 91 MB，多用不到 1 秒；下载量不变（约 78 MB）。不用 LZX：能降到约 76 MB，但要多等约 3 秒。跳过下载时也会压缩，所以以前装的重新运行一次安装命令就行。压缩失败不影响安装。
    - 2026-12-24 在一台公司电脑上实测：平时启动不变（约 460 毫秒），压缩后第一次启动可能慢 0～0.5 秒（几次测试结果不一致），文件内容和签名不变。重启后的启动时间还没测。
 3. kp：下载 `kp.js`、校验，先写临时文件再替换 `lib/kp.js`（中途失败不会留下半个文件）。
 4. 写启动脚本。

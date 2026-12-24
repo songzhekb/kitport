@@ -82,22 +82,31 @@
 
   # 用 Windows 自带的 XPRESS16K 压缩减少硬盘占用（约 155 MB → 91 MB；LZX 能到 76 MB，但要多等约 3 秒），文件内容和签名不变，运行时由系统在内存里解压。
   # 已经压缩过的会很快跳过；压缩不了（不是 NTFS、文件被独占打开等）不影响安装
+  # 两个函数都把 $LASTEXITCODE 恢复成 0：脚本在用户的会话里运行，这里失败不算安装失败
   function Compress-Exe([string]$path) {
+    $ErrorActionPreference = 'Continue'
     Status '正在压缩 Bun，减少硬盘占用…'
     try { & (Join-Path $env:SystemRoot 'System32\compact.exe') /c /exe:xpress16k /q $path 2>$null | Out-Null } catch {}
+    $global:LASTEXITCODE = 0
   }
 
   # 解压出 bun.exe 并返回它的路径。先用 Windows 自带的 tar（比 Expand-Archive 快约 1 秒）；老系统没有 tar 或解压失败时用 Expand-Archive
   function Expand-Bun([string]$zip, [string]$dir) {
     $tarDir = Join-Path $dir 'tar'
     New-Item -ItemType Directory -Force -Path $tarDir | Out-Null
-    $code = 1
-    try { & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $zip -C $tarDir 2>$null | Out-Null; $code = $LASTEXITCODE } catch {}
-    if ($code -ne 0) {
-      $tarDir = Join-Path $dir 'zip'
-      Expand-Archive -Path $zip -DestinationPath $tarDir -Force
+    # 5.1 在 Stop 下会把 tar 的普通警告当成错误，只在运行 tar 时改成 Continue
+    $code = & {
+      $ErrorActionPreference = 'Continue'
+      try { & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $zip -C $tarDir 2>$null | Out-Null; $LASTEXITCODE } catch { 1 }
     }
-    Get-ChildItem -Path $tarDir -Recurse -Filter 'bun.exe' | Select-Object -First 1
+    $global:LASTEXITCODE = 0
+    $exe = if ($code -eq 0) { Get-ChildItem -Path $tarDir -Recurse -Filter 'bun.exe' | Select-Object -First 1 } else { $null }
+    if (-not $exe) {
+      $zipDir = Join-Path $dir 'zip'
+      Expand-Archive -Path $zip -DestinationPath $zipDir -Force
+      $exe = Get-ChildItem -Path $zipDir -Recurse -Filter 'bun.exe' | Select-Object -First 1
+    }
+    $exe
   }
 
   try {
