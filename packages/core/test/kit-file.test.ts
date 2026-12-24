@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { createFakeSys, type FakeSysOptions } from "../src/fake-sys.ts";
-import { addVersion, bundlePlace, cloudFolder, compareBundle, downloadsDir, findDownloadedKits, findKitFiles, formatBundle, kitFilePath, knownVersions, parseBundle, pickKitFile, replaceKitFile, writeKitFile, type KitBundle, type KitVersion } from "../src/kit-file.ts";
+import { addVersion, bundlePlace, cloudFolder, compareBundle, downloadsDir, findDownloadedKits, findKitFiles, formatBundle, kitFilePath, knownVersions, parseBundle, pickKitFile, replaceKitFile, tidyKitBackups, writeKitFile, type KitBundle, type KitVersion } from "../src/kit-file.ts";
 import { createManifestReader } from "../src/manifest-reader.ts";
 import { parseManifest } from "../src/manifest.ts";
 import { formatStored, parseSettings, type StoredAppSettings } from "../src/settings-file.ts";
@@ -113,21 +113,135 @@ describe("replaceKitFile", () => {
     expect(backup === undefined ? undefined : await sys.readFile(backup)).toBe(kept ? before : undefined);
   });
 
-  test("只留最近 3 份和最早的一份", async () => {
-    const sys = createFakeSys({ files: { [FILE]: saved("", "0") } });
-    for (let i = 1; i <= 6; i++) await replaceKitFile(sys, FILE, saved("", String(i)), new Date(2026, 0, i));
-    expect([...sys.files.keys()].flatMap((f) => f.split("kitport-backup-")[1] ?? [])).toEqual(["20260101-000000", "20260104-000000", "20260105-000000", "20260106-000000"]);
+  const BACKUPS = "C:\\Users\\test\\.kitport\\backups";
+  const paths = (sys: ReturnType<typeof createFakeSys>) => [...sys.files.keys()].map((f) => f.replaceAll("/", "\\")).sort();
+  const sorted = (...files: string[]) => files.sort();
+
+  test.each([FILE, "E:\\U 盘\\我的清单.json"])("只留最近 1 份，放在 ~/.kitport/backups；同一秒内两次、时间往回调过也一样：%s", async (file) => {
+    const sys = createFakeSys({ files: { [file]: saved("", "0") } });
+    for (const [i, day] of [2, 3, 3, 1].entries()) {
+      const backup = await replaceKitFile(sys, file, saved("", String(i + 1)), new Date(2026, 0, day));
+      expect(backup).toBe(`${BACKUPS}\\kitport-2026010${day}-000000${i === 2 ? "-2" : ""}.json`);
+      expect(paths(sys)).toEqual(sorted(file, backup!));
+      expect(await sys.readFile(backup!)).toBe(saved("", String(i)));
+    }
   });
 
-  test("备份写不进去：不换", async () => {
-    const sys = createFakeSys({ files: { [FILE]: saved("", "A") } });
-    const { writeFile } = sys;
+  test("先写好新备份、换好清单，再删旧的", async () => {
+    const last = `${BACKUPS}\\kitport-20250101-000000.json`;
+    const sys = createFakeSys({ files: { [FILE]: saved("", "A"), [last]: saved("", "0") } });
+    const { removeFile } = sys;
+    const removed: string[] = [];
+    sys.removeFile = async (path) => {
+      expect(await sys.readFile(`${BACKUPS}\\kitport-20260101-000000.json`)).toBe(saved("", "A"));
+      expect(await sys.readFile(FILE)).toBe(saved("", "B"));
+      removed.push(path);
+      return removeFile(path);
+    };
+    await replaceKitFile(sys, FILE, saved("", "B"), new Date(2026, 0, 1));
+    expect(removed).toEqual([last]);
+  });
+
+  test.each(["写不进去", "写坏了", "清单换不了"])("%s：旧清单和旧备份都还在，不多留文件", async (problem) => {
+    const files = { [FILE]: saved("", "A"), [`${BACKUPS}\\kitport-20250101-000000.json`]: saved("", "0"), [`${FILE}.kitport-backup-20240101-000000`]: saved("", "1") };
+    const sys = createFakeSys({ files });
+    const before = new Map(sys.files);
+    const { writeFile, renameFile } = sys;
     sys.writeFile = async (path, text) => {
-      if (path.includes("backup")) throw new Error("磁盘已满");
-      return writeFile(path, text);
+      if (problem === "写不进去" && path.includes("backups")) throw new Error("磁盘已满");
+      return writeFile(path, problem === "写坏了" && path.includes("backups") ? text.slice(1) : text);
+    };
+    sys.renameFile = async (from, to) => {
+      if (problem === "清单换不了" && to === FILE) throw (await sys.removeFile(from), new Error("正在使用"));
+      return renameFile(from, to);
     };
     await expect(replaceKitFile(sys, FILE, saved("", "B"))).rejects.toThrow();
-    expect(await sys.readFile(FILE)).toBe(saved("", "A"));
+    expect(sys.files).toEqual(before);
+  });
+
+  test("原来的不是 UTF-8、备份会丢内容：不换", async () => {
+    const sys = createFakeSys({ files: { [FILE]: "\uFFFD\uFFFD" } });
+    await expect(replaceKitFile(sys, FILE, saved(""))).rejects.toThrow();
+    expect([...sys.files.values()]).toEqual(["\uFFFD\uFFFD"]);
+  });
+
+  describe("tidyKitBackups：以前留在清单旁边的", () => {
+    const beside = (stamp: string, name = "kitport.json") => `D:\\${name}.kitport-backup-${stamp}`;
+    const own = (stamp: string) => `${BACKUPS}\\kitport-${stamp}.json`;
+    const all = (...files: string[]) => Object.fromEntries([FILE, ...files].map((f, i) => [f, saved("", String(i))]));
+
+    test("最新的 1 份挪过去，其余删掉；再运行一次不变", async () => {
+      const latest = beside("20261224-000000-10");
+      const files = all(beside("20261224-000000-9"), latest, beside("20250101-000000"), beside("20261223-000000", "kitport (1).json"), own("20261220-000000"));
+      const sys = createFakeSys({ files });
+      for (let i = 0; i < 2; i++) {
+        await tidyKitBackups(sys, FILE);
+        expect(paths(sys)).toEqual(sorted(FILE, own("20261224-000000")));
+        expect(await sys.readFile(own("20261224-000000"))).toBe(files[latest]!);
+      }
+    });
+
+    test("新位置的更新、或已经挪过时，旁边的直接删掉", async () => {
+      for (const stamp of ["20261225-000000", "20261224-000000"]) {
+        const files = all(beside("20261224-000000"), own(stamp));
+        const sys = createFakeSys({ files });
+        await tidyKitBackups(sys, FILE);
+        expect(paths(sys)).toEqual(sorted(FILE, own(stamp)));
+        expect(await sys.readFile(own(stamp))).toBe(files[own(stamp)]!);
+      }
+    });
+
+    test("换清单时一起处理；不用备份时也处理", async () => {
+      const sys = createFakeSys({ files: all(beside("20261224-000000")) });
+      const backup = await replaceKitFile(sys, FILE, saved("", "新"), new Date(2026, 0, 1));
+      expect(paths(sys)).toEqual(sorted(FILE, backup!));
+      await sys.writeFile(beside("20261224-000000"), saved(""));
+      expect(await replaceKitFile(sys, FILE, saved("", "新"))).toBeUndefined();
+      expect(paths(sys)).toEqual(sorted(FILE, own("20261224-000000")));
+    });
+
+    test("名字相近的、链接、文件夹、认不出的都不碰", async () => {
+      const link = beside("20270101-000000");
+      const ownLink = own("20270102-000000");
+      const others = [
+        beside("20260101"), beside("20260101-000000-x"), `${beside("20260101-000000")}.txt`, beside("20260101-000000", "my-kitport.json"), beside("20260101-000000", "settings.json"),
+        `${beside("20270103-000000")}\\a.txt`, link, ownLink, own("最早的"), `${BACKUPS}\\my-kitport-20260101-000000.json`, `${own("20270104-000000")}\\a.txt`, `${BACKUPS}\\user-path-20260101-000000.txt`,
+      ];
+      const bad = { [beside("20270105-000000")]: "{}", [beside("20270106-000000")]: NEWER };
+      const sys = createFakeSys({ files: { ...all(...others, beside("20261224-000000")), ...bad }, links: [link, ownLink] });
+      await tidyKitBackups(sys, FILE);
+      expect(paths(sys)).toEqual(sorted(FILE, ...others, ...Object.keys(bad), own("20261224-000000")));
+    });
+
+    test("直接拿备份当清单用时，不删它", async () => {
+      const kit = own("20260101-000000");
+      const sys = createFakeSys({ files: { [kit]: saved(""), [own("20260102-000000")]: saved(""), [own("20260103-000000")]: saved("") } });
+      await tidyKitBackups(sys, kit);
+      expect(paths(sys)).toEqual([kit, own("20260103-000000")]);
+    });
+
+    test("挪不动时一份都不删；删不掉、读不了文件夹时不抛异常", async () => {
+      for (const broken of ["writeFile", "removeFile", "readDir"] as const) {
+        const files = all(beside("20261224-000000"), beside("20261223-000000"));
+        const sys = createFakeSys({ files });
+        sys[broken] = async () => {
+          throw new Error("EPERM");
+        };
+        // 多运行几次也不会越来越多
+        for (let i = 0; i < 2; i++) await tidyKitBackups(sys, FILE);
+        expect(paths(sys)).toEqual(sorted(...Object.keys(files), ...(broken === "removeFile" ? [own("20261224-000000")] : [])));
+      }
+    });
+
+    test("没有要处理的：不读文件", async () => {
+      const sys = createFakeSys({ files: all(own("20261224-000000")) });
+      sys.readFile = async () => expect.unreachable();
+      sys.isLink = async () => expect.unreachable();
+      const before = new Map(sys.files);
+      await tidyKitBackups(sys, FILE);
+      await tidyKitBackups(createFakeSys(), FILE);
+      expect(sys.files).toEqual(before);
+    });
   });
 });
 

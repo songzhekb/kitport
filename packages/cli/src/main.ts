@@ -62,6 +62,8 @@ import {
   bundlePlace,
   resolvePath,
   formatBundle,
+  isKitBackupPath,
+  listFonts,
   kitFilePath,
   pickKitFile,
   ADDED,
@@ -71,6 +73,9 @@ import {
   formatOff,
   readBundle,
   replaceKitFile,
+  clearScanCache,
+  startScanCache,
+  tidyKitBackups,
   readInitChoices,
   saveInitChoices,
   readKitFileDir,
@@ -2904,9 +2909,9 @@ async function readGivenKit(arg: string, sys: Sys, io: CliIO): Promise<{ path: s
   return 1;
 }
 
-/** 收到的文件以后存在哪里：「下载」里的可能会被删掉，存进自己那一份；其他地方（U 盘、网盘文件夹）就在原处 */
+/** 收到的文件以后存在哪里：「下载」里的可能会被删掉，kp 的备份只留最近一份，都存进自己那一份；其他地方（U 盘、网盘文件夹）就在原处 */
 async function ownFile(path: string, last: string | undefined, sys: Sys): Promise<string> {
-  if (!(await isDownloaded(path, sys))) return path;
+  if (!isKitBackupPath(path, sys) && !(await isDownloaded(path, sys))) return path;
   if (last !== undefined && !isGitHubRef(last) && !(await isDownloaded(last, sys)) && typeof (await readBundle(sys, last)) === "object") return last;
   const own = await kitFilePath(sys);
   // 新版 kp 存的看不懂，不能换掉：仍然用收到的那份
@@ -2942,6 +2947,25 @@ async function findOnlyKit(sys: Sys, io: CliIO): Promise<{ path: string; bundle:
 }
 
 /** kp sync：第一次先问保存还是还原；以后两边的变化放在一页里，先还原、再保存 */
+/** 同一轮里只扫一遍本机；换了 kp 存备份的地方，顺便收好以前留在清单旁边的 */
+async function syncOnce(args: string[], sys: Sys, io: CliIO): Promise<number> {
+  const endScan = startScanCache(sys);
+  try {
+    // 后面一定会用到的先查着，和扫描同时进行；一个接一个，不同时开很多 PowerShell
+    if (sys.platform === "windows" && (await readLastManifest(sys)) !== undefined) void documentsDir(sys).then(() => listFonts(sys)).catch(() => {});
+    const code = await handleSync(args, sys, io);
+    const last = await readLastManifest(sys);
+    if (last !== undefined && !args.includes("--dry-run")) {
+      const docs = await kitFilePath(sys);
+      await tidyKitBackups(sys, docs);
+      if (!isGitHubRef(last) && last !== docs) await tidyKitBackups(sys, last);
+    }
+    return code;
+  } finally {
+    endScan();
+  }
+}
+
 async function handleSync(args: string[], sys: Sys, io: CliIO, byHand = false): Promise<number> {
   const usage = "用法：kp sync [文件] [--choose] [--save] [--restore] [--dry-run] [--yes] [--dir 位置]";
   const taken = takeDir(args);
@@ -2977,7 +3001,10 @@ async function handleSync(args: string[], sys: Sys, io: CliIO, byHand = false): 
   }
   const flags = { yes, dryRun, dir, command: given === undefined ? "kp sync" : `kp sync ${quoteArg(given)}` };
   const run = (input: SyncInput) => runSync({ ...input, only }, flags, last, memo, sys, io);
-  const other = () => handleSync(args, sys, io, true);
+  const other = () => {
+    clearScanCache(sys);
+    return handleSync(args, sys, io, true);
+  };
   /** 原来的账号读不到了：用本机记着的那份清单接着换 */
   const moveHere = async (): Promise<number> => {
     const record = (await readSyncedKit(sys, last!))!;
@@ -3096,7 +3123,7 @@ async function keepKitFile(path: string, bundle: KitBundle, { own = path, twoWay
     // 同一份清单，本机的更新时不换掉
     if (twoWay || typeof old !== "object" || old.id !== bundle.id || old.savedAt <= bundle.savedAt) {
       const backup = await replaceKitFile(sys, own, await sys.readFile(path));
-      if (backup && !twoWay) io.out(`「文档」里原来的清单有这份没有的内容，已备份为 ${backup.split(/[\\/]/).at(-1)}`);
+      if (backup && !twoWay) io.out(`「文档」里原来的清单有这份没有的内容，已备份到 ${backup}`);
     }
     return own;
   } catch {
@@ -3222,7 +3249,7 @@ async function dispatch(argv: string[], sys: Sys, io: CliIO, scriptPath: string)
     case "init":
       return handleInit(rest, sys, io);
     case "sync":
-      return handleSync(rest, sys, io);
+      return syncOnce(rest, sys, io);
     default:
       io.err(`未知命令：${cmd}\n运行 kp help 查看用法。`);
       return 1;

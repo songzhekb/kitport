@@ -751,6 +751,45 @@ describe("用文件来回传", () => {
     for (const sys of [a, b]) expect(await kp(sys)).toMatchObject({ titles: [END], text: NO_FILE });
   });
 
+  test("以前留在清单旁边的备份：同步一次就收好，只留最新的 1 份；预览时不动", async () => {
+    const { b } = await files();
+    const old = (day: string) => `${KIT_FILE}.kitport-backup-202612${day}-153715`;
+    const text = (id: string) => formatBundle({ kit: "schema_version: 1\npackages:\n  jq: { winget: jqlang.jq }\n", id }, new Date("2026-12-20T00:00:00Z"));
+    for (const day of ["21", "22", "23"]) await b.writeFile(old(day), text(day));
+    await kp(b, {}, ["sync", "--dry-run"]);
+    expect(await b.exists(old("21"))).toBe(true);
+    await kp(b);
+    const left = [...b.files.keys()].filter((f) => /backup/i.test(f));
+    expect(left).toHaveLength(1);
+    expect(left[0]).toEndWith("/.kitport/backups/kitport-20261223-153715.json");
+    expect(b.files.get(left[0]!)).toBe(text("23"));
+  });
+
+  test("直接用 kp 留的备份同步：存进「文档」，不把备份当成以后的清单", async () => {
+    const { b } = await files();
+    const backup = "C:\\Users\\demo\\.kitport\\backups\\kitport-20261223-153715.json";
+    await b.writeFile(backup, await b.readFile(KIT_FILE));
+    await kp(b, {}, ["sync", backup]);
+    expect(await readLastManifest(b)).toBe(KIT_FILE);
+  });
+
+  test("一次同步里，软件列表只读一遍；装完以后重新读", async () => {
+    const { a, b } = await files();
+    const exports = async () => {
+      const { exec } = b;
+      let n = 0;
+      b.exec = (command, args = [], options) => (command === "winget" && args[0] === "export" && n++, exec(command, args, options));
+      await kp(b);
+      b.exec = exec;
+      return n;
+    };
+    expect(await exports()).toBe(1);
+    await install(a, OBSIDIAN);
+    await kp(a);
+    await send(a, b);
+    expect(await exports()).toBeGreaterThan(1);
+  });
+
   test("两台各自存过、还没互传：先收到的一边也不会把自己新加的当成别处删掉了", async () => {
     const { a, b } = await files();
     await install(a, OBSIDIAN);
@@ -860,7 +899,7 @@ describe("用文件来回传", () => {
     const c = simulatedMachine("new", 0);
     await c.writeFile(KIT_FILE, formatBundle({ kit: "schema_version: 1\npackages:\n  jq: { winget: jqlang.jq }\n", id: "另一份" }, new Date("2030-01-01T00:00:00Z")));
     await send(a, c);
-    expect((await kp(c, { [WHAT]: RESTORE })).text).toContain("已备份为 kitport.json.kitport-backup-");
+    expect((await kp(c, { [WHAT]: RESTORE })).text).toMatch(/已备份.*kitport-\d{8}-\d{6}\.json/);
     await install(c, DOCKER);
     expect((await kp(c)).titles).toEqual([SYNC]);
   });
@@ -1037,7 +1076,7 @@ describe("换个地方存清单，不用加参数", () => {
     await a.writeFile(KIT_FILE, formatBundle({ kit: "schema_version: 1\npackages:\n  bun: { winget: Oven-sh.Bun }\n", id: "旧的" }));
     await install(a, DOCKER);
     await kp(a, { [SYNC]: "c", [SWITCH]: "文件" });
-    expect([...a.files.keys()].some((f) => f.includes("kitport.json.kitport-backup-"))).toBe(true);
+    expect([...a.files.keys()].some((f) => /\/\.kitport\/backups\/kitport-\d{8}-\d{6}\.json$/.test(f))).toBe(true);
     expect(packagesOf(await a.readFile(KIT_FILE))).toContain("docker-desktop");
   });
 

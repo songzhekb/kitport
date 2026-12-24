@@ -4,9 +4,8 @@ import { isDeepStrictEqual } from "node:util";
 import { backupStamp, joinFor } from "./common.ts";
 import { expandWindowsEnv } from "./deps.ts";
 import { documentsDir } from "./new-vault.ts";
-import { pruneBackups } from "./settings-restore.ts";
 import { parseSettings, type StoredAppSettings } from "./settings-file.ts";
-import { isObject } from "./settings.ts";
+import { baseName, isObject } from "./settings.ts";
 import type { Sys } from "./sys.ts";
 
 const VERSION = 1;
@@ -221,6 +220,80 @@ function includes(a: unknown, b: unknown): boolean {
   return isDeepStrictEqual(a, b);
 }
 
+/** 清单的备份：~/.kitport/backups/kitport-20261224-093005.json，同一秒内的加编号 */
+const BACKUP_NAME = /^kitport-(\d{8}-\d{6})(?:-(\d+))?\.json$/;
+/** 0.4.4 及以前的备份放在清单旁边，文件名是清单的名字加上这个 */
+const OLD_BACKUP_SUFFIX = /\.kitport-backup-(\d{8}-\d{6})(?:-(\d+))?$/;
+
+export const isKitBackup = (name: string): boolean => BACKUP_NAME.test(name);
+
+const backupDir = (sys: Sys) => joinFor(sys.platform, sys.homeDir, ".kitport", "backups");
+
+/** 是不是 kp 自己留的那份清单备份 */
+export const isKitBackupPath = (path: string, sys: Sys): boolean =>
+  isKitBackup(baseName(path)) && path.replaceAll("/", "\\").toLowerCase() === joinFor(sys.platform, backupDir(sys), baseName(path)).replaceAll("/", "\\").toLowerCase();
+
+/** 写好并核对后返回位置；不成时抛出异常，不留下写了一半的 */
+async function saveBackup(sys: Sys, text: string, stamp: string): Promise<string> {
+  // 不是 UTF-8 的，读成文字时已经丢了内容
+  if (text.includes("\uFFFD")) throw new Error("读不了原来的内容，没有备份");
+  const at = (n: number) => joinFor(sys.platform, backupDir(sys), `kitport-${stamp}${n === 1 ? "" : `-${n}`}.json`);
+  let n = 1;
+  while (await sys.exists(at(n))) n++;
+  const file = at(n);
+  try {
+    await writeKitFile(sys, file, text);
+    if ((await sys.readFile(file)) !== text) throw new Error("备份没有成功");
+  } catch (e) {
+    for (const f of [`${file}.kitport-tmp`, file]) await sys.removeFile(f).catch(() => {});
+    throw e;
+  }
+  return file;
+}
+
+/**
+ * 清单的备份只留 1 份：留 keep，没给时留最新的。path 是清单的位置，以前留在它旁边的备份也算，要留的是那里的就挪到 ~/.kitport/backups。
+ * 没有要处理的时只列两个文件夹；不抛异常，处理不了的下次再试。
+ */
+export async function tidyKitBackups(sys: Sys, path: string, keep?: string): Promise<void> {
+  try {
+    const kitName = baseName(path);
+    const kitDir = path.slice(0, path.length - kitName.length);
+    const list = (dir: string) => sys.readDir(dir).catch(() => [] as string[]);
+    const [ownNames, besideNames] = await Promise.all([list(backupDir(sys)), list(kitDir)]);
+    const own = ownNames.flatMap((name) => {
+      const [, stamp, n = "1"] = BACKUP_NAME.exec(name) ?? [];
+      const file = joinFor(sys.platform, backupDir(sys), name);
+      // 用户直接拿备份当清单用时，不能当成备份删掉
+      return stamp === undefined || file.toLowerCase() === path.toLowerCase() ? [] : [{ file, stamp, n: Number(n), old: false }];
+    });
+    const beside = besideNames.flatMap((name) => {
+      const [suffix, stamp, n = "1"] = OLD_BACKUP_SUFFIX.exec(name) ?? [];
+      const of = suffix === undefined ? "" : name.slice(0, -suffix.length);
+      return stamp === undefined || !(KIT_NAME.test(of) || of.toLowerCase() === kitName.toLowerCase()) ? [] : [{ file: `${kitDir}${name}`, stamp, n: Number(n), old: true }];
+    });
+    if (beside.length === 0 && own.length <= 1) return;
+
+    const found: ((typeof own)[number] & { text: string })[] = [];
+    for (const b of [...own, ...beside]) {
+      if (await sys.isLink(b.file)) continue;
+      // 读不了的可能是文件夹，不碰
+      const text = await sys.readFile(b.file).catch(() => undefined);
+      if (text === undefined || (b.old && (text.includes("\uFFFD") || typeof parseBundle(text) !== "object"))) continue;
+      found.push({ ...b, text });
+    }
+    // 时间一样时留已经挪过去的
+    found.sort((a, b) => (a.stamp !== b.stamp ? (a.stamp < b.stamp ? 1 : -1) : Number(a.old) - Number(b.old) || b.n - a.n));
+    const latest = found[0];
+    if (!latest) return;
+    // 先挪好再删；挪不成时一份都不删
+    const kept = keep ?? (latest.old ? await saveBackup(sys, latest.text, latest.stamp) : latest.file);
+    for (const { file } of found) if (file !== kept) await sys.removeFile(file).catch(() => {});
+  } catch {
+    // 挪不动：下次再试
+  }
+}
+
 /** 换掉本机自己的清单。原来的里面有新文件没有的内容时先备份，返回备份的位置；备份不成时抛出异常，不换 */
 export async function replaceKitFile(sys: Sys, path: string, text: string, now?: Date): Promise<string | undefined> {
   const before = (await sys.exists(path)) ? await sys.readFile(path) : undefined;
@@ -228,16 +301,16 @@ export async function replaceKitFile(sys: Sys, path: string, text: string, now?:
   if (before !== undefined && before !== text) {
     const [old, next] = [parseBundle(before), parseBundle(text)];
     const content = (b: typeof old) => (typeof b === "object" ? { kit: JSON.parse(b.kit), ...(b.settings !== undefined && { settings: JSON.parse(b.settings) }) } : undefined);
-    if (!old || !next || !includes(content(next), content(old))) {
-      const base = `${path}.kitport-backup-${backupStamp(now)}`;
-      backup = base;
-      for (let n = 2; await sys.exists(backup); n++) backup = `${base}-${n}`;
-      await sys.writeFile(backup, before);
-      if ((await sys.readFile(backup)) !== before) throw new Error("备份没有成功");
-    }
+    if (!old || !next || !includes(content(next), content(old))) backup = await saveBackup(sys, before, backupStamp(now));
   }
-  await writeKitFile(sys, path, text);
-  if (backup !== undefined) await pruneBackups(sys, path, backup);
+  try {
+    await writeKitFile(sys, path, text);
+  } catch (e) {
+    // 没换成，原来的还在：这份备份不用留，免得以后把上一份挤掉
+    if (backup !== undefined && (await sys.readFile(path).catch(() => undefined)) === before) await sys.removeFile(backup).catch(() => {});
+    throw e;
+  }
+  await tidyKitBackups(sys, path, backup);
   return backup;
 }
 

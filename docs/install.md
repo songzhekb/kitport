@@ -26,7 +26,7 @@ curl -fsSL https://kitport.kelvoid.com/install.sh | sh
   runtime/bun(.exe)             Bun 运行时（官方签名），版本由发布文件决定
   lib/kp.js                     kp 本体
   bin/kp.cmd 或 bin/kp          启动脚本：bun --use-system-ca kp.js 参数…
-  backups/                      改用户 PATH / shell 配置前的备份（永不自动删除）
+  backups/                      改用户 PATH / shell 配置前的备份（永不自动删除）；换掉清单文件前的备份 kitport-日期-时间.json（只留最近 1 份，0.4.5 起）
   init-draft.json               kp sync 勾选好但还没保存时，记着勾了哪些（保存后删除）
   synced-kit.json               上次保存或同步时的清单，用来分清是哪台电脑改的，只存在本机；清单存成文件时，还记着最近 10 个版本（0.4.0 起）
   logs/                         最近 10 次安装每一项的用时，只存在本机
@@ -105,7 +105,7 @@ kp uninstall
 - 默认只卸载 kp 本身：去掉 PATH 里 kp 的那一条，删除 `~/.kitport` 里 kp 建的文件。装过的软件和开发环境不依赖 kp，可以照常使用；mise、它的 PATH 和位置、软件设置、用户的清单都不动。
 - 选「连同 kp 装的软件」时，接着勾选要删除哪些（和 `kp reset` 同一页）。有没删掉的就保留 kp 和记录，处理好后可以再运行一次。
 - `--yes` 不提问，只卸载 kp。
-- `~/.kitport` 里不是 kp 建的文件会留着，并告诉用户。PATH 的旧备份会一起删掉；`backups/` 里软件设置的备份（`.reg`）是用户原来的设置，留着。
+- `~/.kitport` 里不是 kp 建的文件会留着，并告诉用户。PATH 的旧备份会一起删掉；`backups/` 里软件设置的备份（`.reg`）和清单的备份（`kitport-日期-时间.json`）是用户的内容，留着。
 - 用 `KITPORT_HOME` 装到别的文件夹时，那里只删 kp 自己的文件。
 - 以后重新安装时，kp 当作第一次使用，不再知道以前装过什么。
 
