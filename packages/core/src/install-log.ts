@@ -6,6 +6,8 @@ export interface InstallTiming {
   name: string;
   kind: "package" | "runtime" | "tool";
   ok: boolean;
+  /** 没装成功的原因 */
+  error?: string;
   /** 从开始处理到结束的毫秒数 */
   totalMs: number;
   /** 其中等下载的毫秒数；不知道时不写 */

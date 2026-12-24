@@ -54,8 +54,8 @@ export interface InstallProgressView extends ProgressSink {
 
 const DEP_DETAIL: Record<string, string> = { gh: "登录 GitHub 用", mise: "管理开发环境用", Homebrew: "安装软件用" };
 
-/** deps：先要装的（如 mise）；和后面的内容连成一个列表 */
-export function showInstallProgress(deps: string[], steps: InstallStep[], screen: Screen): InstallProgressView {
+/** deps：先要装的（如 mise）；和后面的内容连成一个列表。failedText：没装上时写什么 */
+export function showInstallProgress(deps: string[], steps: InstallStep[], screen: Screen, failedText?: string): InstallProgressView {
   const rows: (ProgressRow & { label: string })[] = [
     ...deps.map((name) => ({ name, detail: DEP_DETAIL[name], label: name })),
     ...steps.map((s) => ({
@@ -64,7 +64,7 @@ export function showInstallProgress(deps: string[], steps: InstallStep[], screen
       label: stepLabel(s),
     })),
   ];
-  const view = createProgressView(rows, screen);
+  const view = createProgressView(rows, screen, { failedText });
   // 前面的准备没成功时可能跳过几项，所以按名称找，不按顺序数
   const waiting = new Set(rows.keys());
   let current: number | undefined;

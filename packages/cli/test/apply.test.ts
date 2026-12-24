@@ -191,7 +191,7 @@ describe("CLI kp apply", () => {
     const code = await runCli(["apply", "./team.kit.yaml"], sys, io);
     expect(code).toBe(0);
     expect(prompts).toHaveLength(0);
-    expect(out.join("\n")).toContain("✓ 本机和清单一致");
+    expect(out.join("\n")).toContain("✓ 软件和开发环境都和清单一致");
     // 不需要下载任何东西：不检查网络，也不执行任何安装
     expect(sys.httpCalls).toEqual([]);
     expect(sys.execCalls.some((c) => c.args[0] === "install" || c.args[0] === "use")).toBe(false);
@@ -657,7 +657,7 @@ describe("CLI kp apply：计划与提示", () => {
     const text = out.join("\n");
     expect(text).toContain("kitport 不读取密码和令牌");
     expect(text).toContain("✓ 已登录 GitHub");
-    expect(text).toContain("✓ 本机和清单一致");
+    expect(text).toContain("✓ 软件和开发环境都和清单一致");
     expect(text).not.toContain("新终端");
     expect(JSON.parse(await sys.readFile("C:\\Users\\alice\\.kitport\\state.json"))).toEqual({
       lastManifest: "github:acme/team-env",
@@ -671,7 +671,7 @@ describe("CLI kp apply：计划与提示", () => {
       const { err, io } = captureIO();
       const code = await runCli(["apply", "github:acme/team-env", "--yes"], sys, { ...io, isInteractive: () => interactive });
       expect(code).toBe(1);
-      expect(err.join("\n")).toContain("请先运行 gh auth login，再重新运行 kp apply github:acme/team-env");
+      expect(err.join("\n")).toContain(interactive ? "GitHub 登录没有完成。重新运行 kp apply github:acme/team-env 再试" : "请先运行 gh auth login，再重新运行 kp apply github:acme/team-env");
       expect(sys.execCalls.some((c) => c.args[1] === "login")).toBe(interactive);
       expect(sys.execCalls.some((c) => c.args.includes("jdx.mise"))).toBe(false);
     }

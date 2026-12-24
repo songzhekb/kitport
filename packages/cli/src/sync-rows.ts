@@ -25,6 +25,8 @@ export interface SyncRowsInput {
   /** 双向同步：按去向分组；只还原时按软件、设置分组 */
   twoWay: boolean;
   only?: Direction;
+  /** 换地方时第一次对一遍：lacks 如「GitHub 上没有」 */
+  join?: { lacks: string };
 }
 
 export const installKey = (step: InstallStep) => `restore:${failedKey(step)}`;
@@ -41,7 +43,7 @@ export interface SyncRows {
   tied: Map<string, string>;
 }
 
-export function syncRows({ install, appOf, settings, local, offline, isLater, failed, twoWay, only = "both" }: SyncRowsInput): SyncRows {
+export function syncRows({ install, appOf, settings, local, offline, isLater, failed, twoWay, only = "both", join }: SyncRowsInput): SyncRows {
   const rows: SyncRow[] = [];
   const more: SyncRow[] = [];
   const tied = new Map<string, string>();
@@ -60,7 +62,7 @@ export function syncRows({ install, appOf, settings, local, offline, isLater, fa
       side: "restore",
       section: "restore",
       name,
-      detail: detail || (!twoWay ? "" : off ? "本机没装" : failed.includes(failedKey(step)) ? "上次没有装" : ADDED),
+      detail: detail || (!twoWay ? "" : off || join ? "本机没装" : failed.includes(failedKey(step)) ? "上次没有装" : ADDED),
       ...(!twoWay && { group }),
       on: !off && !(offline && step.kind !== "package"),
       ...(removable && { pair: `gone:${removable.key}` }),
@@ -70,6 +72,7 @@ export function syncRows({ install, appOf, settings, local, offline, isLater, fa
     add(row, removed !== undefined || (twoWay && inUse === true));
   }
 
+  const both = join && { group: "两边不同，选一个" };
   for (const row of settings) {
     const parent = install.find((r) => appOf(r.step) === row.app);
     // 软件默认不装时不单独列：勾上软件，设置跟着还原
@@ -79,15 +82,15 @@ export function syncRows({ install, appOf, settings, local, offline, isLater, fa
     }
     const mine = twoWay ? local.rows.find((r) => r.key === `settings:${row.app}` && r.type !== "gone") : undefined;
     const base = { key: settingKey(row), side: "restore" as const, name: `${row.name} 的设置`, ...(parent && { parent: installKey(parent.step) }), ...(!twoWay && { group: row.group }) };
-    if (row.conflict && mine) add({ ...base, section: "conflict", detail: "用清单的", on: false, pair: `settings:${row.app}` });
+    if (row.conflict && mine) add({ ...base, ...both, section: "conflict", detail: "用清单的", on: false, pair: `settings:${row.app}` });
     else add({ ...base, section: "restore", detail: twoWay ? (row.conflict ?? (row.vault || !row.changes.some((c) => c.before !== undefined) ? "" : "其他电脑改过")) : row.detail, on: isDefault(row) && !(twoWay && isLater(row)) }, row.missing);
   }
 
   for (const row of local.rows) {
     const conflict = rows.find((r) => r.section === "conflict" && r.pair === row.key);
     if (row.type === "gone") add({ key: localKey(row), side: "remove", section: "remove", name: row.name, detail: "本机已卸载", on: false, pair: `gone:${row.key}` });
-    else if (conflict) add({ key: localKey(row), side: "save", section: "conflict", name: row.name, detail: "用本机的", on: false, pair: row.key });
-    else add({ key: localKey(row), side: "save", section: "save", name: row.name, detail: row.detail, on: row.on });
+    else if (conflict) add({ ...both, key: localKey(row), side: "save", section: "conflict", name: row.name, detail: "用本机的", on: false, pair: row.key });
+    else add({ key: localKey(row), side: "save", section: "save", name: row.name, detail: join && row.type === "added" && row.ids.length > 0 ? join.lacks : row.detail, on: row.on });
   }
   for (const row of local.hidden) add({ key: localKey(row), side: "save", section: "save", name: row.name, detail: "以前没选", on: false }, true);
   for (const row of local.removable.filter((r) => install.some(({ step }) => isStep(r, step)))) add({ key: localKey(row), side: "remove", section: "remove", name: row.name, detail: "本机没装", on: false, pair: `gone:${row.key}` }, true);
