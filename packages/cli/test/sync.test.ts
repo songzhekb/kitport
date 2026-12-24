@@ -307,17 +307,19 @@ describe("清单保存在文件里", () => {
     const less = bundle("2026-12-21T00:00:00Z", "schema_version: 1\npackages:\n  jq: { winget: jqlang.jq }\n");
     const { sys } = await withFiles({ [DOCS]: NEW, [DOWNLOADED]: less });
     const { text } = await sync(sys, [DOWNLOADED, "--yes"]);
-    const backups = [...sys.files.keys()].filter((f) => f.includes("kitport.json.kitport-backup-"));
+    const kept = () => [...sys.files.keys()].filter((f) => /kitport-(backup-)?\d{8}-/.test(f));
+    const backups = kept();
     expect(backups).toHaveLength(1);
+    expect(backups[0]).toContain("/.kitport/backups/");
     expect(sys.files.get(backups[0]!)).toBe(NEW);
-    expect(text).toContain(`已备份为 ${backups[0]!.split("/").at(-1)}`);
+    expect(text).toMatch(new RegExp(`已备份.*${backups[0]!.split("/").at(-1)}`));
     expect(await sys.readFile(DOCS)).toBe(less);
 
     const more = bundle("2026-12-22T00:00:00Z");
     await sys.writeFile(DOWNLOADED, more);
-    expect((await sync(sys, [DOWNLOADED, "--yes"])).text).not.toContain("已备份为");
+    expect((await sync(sys, [DOWNLOADED, "--yes"])).text).not.toContain("已备份");
     expect(await sys.readFile(DOCS)).toBe(more);
-    expect([...sys.files.keys()].filter((f) => f.includes("kitport.json.kitport-backup-"))).toEqual(backups);
+    expect(kept()).toEqual(backups);
   });
 
   describe("连不上 GitHub", () => {

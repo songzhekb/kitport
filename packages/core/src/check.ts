@@ -6,6 +6,7 @@ import { pathContainsDir, placeholderFix, SYSTEM_ENV_KEY, WINDOWS_USER_ENV_KEY, 
 import { lookupMiseEntries, platformLabel, shortSource, VERSION_MANAGER_PATTERNS, type ManagerPattern } from "./common.ts";
 import { scanNpmGlobals } from "./npm-globals.ts";
 import type { ResolvedManifest } from "./manifest.ts";
+import { cachedExec } from "./scan-cache.ts";
 import { scanFor, type MachineState } from "./scan.ts";
 import type { Platform, Sys } from "./sys.ts";
 
@@ -256,7 +257,7 @@ export function actualVersionMatches(wanted: string, actual: string): boolean {
 
 export async function locateExecutable(sys: Sys, command: string): Promise<ExecutableOrigin | undefined> {
   const locator = sys.platform === "windows" ? "where" : "which";
-  const res = await sys.exec(locator, [command], { cwd: sys.homeDir, timeoutMs: 5000 });
+  const res = await cachedExec(sys, locator, [command], { cwd: sys.homeDir, timeoutMs: 5000 });
   if (res.exitCode !== 0) return undefined;
   const first = res.stdout
     .split(/\r?\n/)
@@ -276,7 +277,7 @@ export interface ProbeResult {
 }
 
 export async function probeCommand(sys: Sys, spec: CommandProbeSpec, timeoutMs: number): Promise<ProbeResult> {
-  const run = () => sys.exec(spec.command, spec.args, { cwd: sys.homeDir, timeoutMs });
+  const run = () => cachedExec(sys, spec.command, spec.args, { cwd: sys.homeDir, timeoutMs });
   const [firstRes, origin] = await Promise.all([run(), locateExecutable(sys, spec.command)]);
   // 刚装好的工具第一次运行可能很慢（例如杀毒软件在扫描），超时后再试一次
   const verRes = firstRes.timedOut ? await run() : firstRes;
@@ -371,7 +372,7 @@ export function parseProvidedCommands(jsonText: string, toolName: string, platfo
 
 /** 不知道怎么读版本的工具：找出它提供的命令，看实际会运行哪一份。查不了时返回 undefined */
 async function locateProvided(sys: Sys, name: string, version: string): Promise<{ found: boolean; foreign?: ExecutableOrigin } | undefined> {
-  const res = await sys.exec("mise", ["bin-paths", "--bin-names", "--json", `${name}@${version}`], { cwd: sys.homeDir, timeoutMs: 15000 });
+  const res = await cachedExec(sys, "mise", ["bin-paths", "--bin-names", "--json", `${name}@${version}`], { cwd: sys.homeDir, timeoutMs: 15000 });
   if (res.exitCode !== 0) return undefined;
   const { names, dirs } = parseProvidedCommands(res.stdout, name, sys.platform);
   if (names.length === 0) return undefined;

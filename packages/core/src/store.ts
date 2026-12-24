@@ -1,6 +1,7 @@
 // 从微软商店装的软件：winget export 列不出来，用 Get-AppxPackage 找到它们，再到商店接口换成能安装的 ID。
 // 接口没有正式文档，可能会变：查不到或出错时只影响商店软件，由调用方列出名称让用户手动处理。
 import { detectProxy } from "./network.ts";
+import { cached, cachedExec } from "./scan-cache.ts";
 import type { Sys } from "./sys.ts";
 
 const CATALOG = "https://displaycatalog.mp.microsoft.com/v7.0/products";
@@ -43,7 +44,7 @@ export const LIST_STORE_PACKAGES_PS = [
 
 /** 读不到时返回 undefined */
 export async function listStorePackages(sys: Sys): Promise<InstalledStorePackages | undefined> {
-  const res = await sys.exec("powershell", ["-NoProfile", "-NonInteractive", "-Command", LIST_STORE_PACKAGES_PS], { timeoutMs: 30000 });
+  const res = await cachedExec(sys, "powershell", ["-NoProfile", "-NonInteractive", "-Command", LIST_STORE_PACKAGES_PS], { timeoutMs: 30000 });
   if (res.exitCode !== 0) return undefined;
   try {
     const data = JSON.parse(res.stdout.trim().replace(/^\uFEFF/, "")) as { region?: unknown; language?: unknown; packages?: unknown };
@@ -80,8 +81,12 @@ export function parseStoreProducts(jsonText: string): StoreProduct[] | undefined
 
 async function queryCatalog(sys: Sys, path: string, query: Record<string, string>, where: InstalledStorePackages, proxy?: string) {
   const params = new URLSearchParams({ ...query, market: where.region, languages: `${where.language},en-US`, fieldsTemplate: "Details" });
-  const res = await sys.httpRequest(`${CATALOG}${path}?${params}`, { timeoutMs: LOOKUP_TIMEOUT_MS, proxy });
-  return res.ok && res.status === 200 ? parseStoreProducts(res.body ?? "") : undefined;
+  const url = `${CATALOG}${path}?${params}`;
+  const lookup = async () => {
+    const res = await sys.httpRequest(url, { timeoutMs: LOOKUP_TIMEOUT_MS, proxy });
+    return res.ok && res.status === 200 ? parseStoreProducts(res.body ?? "") : undefined;
+  };
+  return cached(sys, JSON.stringify(["catalog", url, proxy]), lookup, (products) => products !== undefined);
 }
 
 export type StoreLookup = { package: StorePackage } & ({ status: "found"; product: StoreProduct } | { status: "not-found" | "error" });
@@ -103,19 +108,22 @@ export async function lookupStorePackages(sys: Sys, installed: InstalledStorePac
 /** 商店 ID（9 开头 12 位）。XP 开头的不算：那是普通安装程序，winget export 能列出来 */
 const STORE_ID = /^9[a-z0-9]{11}$/i;
 
+/** winget export 列不出来、要另外查的 */
+export const needsStoreLookup = (id: string) => STORE_ID.test(id);
+
 /**
  * 清单里写的商店软件，本机装了哪些（返回小写 ID）。
  * mustKnow：查不到时要提醒用户的 ID；其他的只是顺便查。
+ * listing：已经在读的本机商店软件，不用再读一遍。
  * 反过来用清单里的 ID 查包名，再和本机对比：一次就能查完，也不用把本机装了什么发出去。
  */
-export async function findInstalledStoreIds(sys: Sys, ids: string[], mustKnow: string[] = ids): Promise<{ installed: string[]; warning?: string }> {
-  const wanted = [...new Set(ids.filter((id) => STORE_ID.test(id)).map((id) => id.toUpperCase()))];
+export async function findInstalledStoreIds(sys: Sys, ids: string[], mustKnow: string[] = ids, listing?: Promise<InstalledStorePackages | undefined>): Promise<{ installed: string[]; warning?: string }> {
+  const wanted = [...new Set(ids.filter(needsStoreLookup).map((id) => id.toUpperCase()))];
   if (wanted.length === 0) return { installed: [] };
   const unsure = wanted.filter((id) => mustKnow.some((m) => m.toUpperCase() === id));
   const failed = { installed: [], warning: unsure.length > 0 ? `无法确认商店软件装没装（${unsure.join("、")}）` : undefined };
-  const local = await listStorePackages(sys);
+  const [local, { url: proxy }] = await Promise.all([listing ?? listStorePackages(sys), detectProxy(sys)]);
   if (!local) return failed;
-  const proxy = (await detectProxy(sys)).url;
   const groups = Array.from({ length: Math.ceil(wanted.length / IDS_PER_REQUEST) }, (_, i) => wanted.slice(i * IDS_PER_REQUEST, (i + 1) * IDS_PER_REQUEST));
   const replies = await Promise.all(groups.map((g) => queryCatalog(sys, "", { bigIds: g.join(",") }, local, proxy)));
   const families = new Set(local.packages.map((p) => p.family.toLowerCase()));

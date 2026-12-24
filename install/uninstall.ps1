@@ -42,10 +42,10 @@
       }
     }
     if (Test-Path -LiteralPath $own) {
-      # 软件设置的备份（.reg）是用户原来的设置，留着
+      # 软件设置的备份（.reg）和清单的备份是用户的内容，留着
       $backups = Join-Path $own 'backups'
       if (Test-Path -LiteralPath $backups) {
-        Get-ChildItem -LiteralPath $backups -Force | Where-Object { -not $_.PSIsContainer -and $_.Extension -ne '.reg' } | Remove-Item -Force
+        Get-ChildItem -LiteralPath $backups -Force | Where-Object { -not $_.PSIsContainer -and $_.Extension -ne '.reg' -and $_.Name -notmatch '^kitport-\d{8}-\d{6}(-\d+)?\.json$' } | Remove-Item -Force
         if (& $isEmpty $backups) { Remove-Item -LiteralPath $backups -Force }
       }
       foreach ($item in @(Get-ChildItem -LiteralPath $own -Force)) {

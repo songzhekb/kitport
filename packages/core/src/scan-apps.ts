@@ -1,6 +1,7 @@
 // 扫描本机装了哪些能重装的软件（kp init / sync / snapshot 共用）。只读，不改动电脑。
 import { classifyBrew, classifyStore, classifyWindows, type Verdict } from "./filters.ts";
 import { scanBrew, scanWinget } from "./scan.ts";
+import { cachedExec } from "./scan-cache.ts";
 import { listStorePackages, lookupStorePackages, type StorePackage, type StoreProduct } from "./store.ts";
 import type { Sys } from "./sys.ts";
 
@@ -44,7 +45,7 @@ export function isSameApp(wingetId: string, pkg: StorePackage, product?: StorePr
 
 /** winget export 不给名称：XP 开头的商店 ID 看不出是什么，单独查一下。第一行是「Found PowerToys [XP…]」，开头的词随系统语言变化 */
 async function wingetStoreName(sys: Sys, id: string): Promise<string | undefined> {
-  const res = await sys.exec("winget", ["show", "--id", id, "-e", "-s", "msstore", "--accept-source-agreements"], { timeoutMs: 20000 });
+  const res = await cachedExec(sys, "winget", ["show", "--id", id, "-e", "-s", "msstore", "--accept-source-agreements"], { timeoutMs: 20000 });
   const line = res.stdout.split(/[\r\n]+/).find((l) => l.trimEnd().endsWith(`[${id}]`));
   return line?.trim().slice(0, -id.length - 2).trim().replace(/^\S+\s+(?=\S)/, "") || undefined;
 }

@@ -11,6 +11,7 @@ import {
 } from "./check.ts";
 import { MANIFEST_VERSION, scanNpmGlobals, type ScannedTool } from "./npm-globals.ts";
 import { parseMiseList, type InstalledMiseEntry } from "./scan.ts";
+import { cachedExec } from "./scan-cache.ts";
 import type { Sys } from "./sys.ts";
 
 export interface ScannedRuntime {
@@ -155,7 +156,7 @@ async function scanRuntime(sys: Sys, name: string, mise: Promise<MiseTools>): Pr
 }
 
 async function readMise(sys: Sys, warnings: string[]): Promise<MiseTools> {
-  const res = await sys.exec("mise", ["ls", "--json"], { cwd: sys.homeDir, timeoutMs: MISE_TIMEOUT_MS });
+  const res = await cachedExec(sys, "mise", ["ls", "--json"], { cwd: sys.homeDir, timeoutMs: MISE_TIMEOUT_MS });
   if (res.exitCode === 0) return parseMiseList(res.stdout);
   if (!res.notFound) warnings.push(`无法读取 mise 管理的工具：${res.timedOut ? "超时" : `退出码 ${res.exitCode}`}`);
   return {};

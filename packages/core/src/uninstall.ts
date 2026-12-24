@@ -1,6 +1,7 @@
 // kp uninstall：删除 kp 本身。装过的软件、mise 和它的 PATH、软件设置、用户的清单都不动。
 import { backupStamp, joinFor } from "./common.ts";
 import { removeKpFromPath } from "./deps.ts";
+import { isKitBackup } from "./kit-file.ts";
 import type { Sys } from "./sys.ts";
 
 /** ~/.kitport 里 kp 自己建的；别的东西可能是用户放的，不删 */
@@ -47,9 +48,9 @@ export async function uninstallKp(sys: Sys, home: string, now?: Date): Promise<U
 
   // 记录都在用户文件夹里，不管 kp 装在哪
   if (await sys.exists(own)) {
-    // 软件设置的备份（.reg）是用户原来的设置，留着；PATH 的旧备份不用了
+    // 软件设置的备份（.reg）和清单的备份是用户的内容，留着；PATH 的旧备份不用了
     const backups = join(own, "backups");
-    for (const name of await sys.readDir(backups).catch(() => [])) if (!/\.reg$/i.test(name)) await sys.removeFile(join(backups, name)).catch(() => {});
+    for (const name of await sys.readDir(backups).catch(() => [])) if (!/\.reg$/i.test(name) && !isKitBackup(name)) await sys.removeFile(join(backups, name)).catch(() => {});
     if ((await sys.exists(backups)) && (await isEmpty(backups))) await sys.removeDir(backups).catch(() => {});
     for (const name of await sys.readDir(own).catch(() => [])) {
       if (OWN_DIRS.includes(name)) await sys.removeDir(join(own, name)).catch(() => {});

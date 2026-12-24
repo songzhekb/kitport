@@ -1,5 +1,6 @@
 // npm 全局安装的命令行工具（只读）。
 import { joinFor } from "./common.ts";
+import { cachedExec } from "./scan-cache.ts";
 import type { Sys } from "./sys.ts";
 
 export interface ScannedTool {
@@ -19,7 +20,7 @@ const BUNDLED_PACKAGES = new Set(["npm", "corepack"]);
 /** 读全局 node_modules 目录里各个包的 package.json（`npm ls -g` 要十几秒） */
 export async function scanNpmGlobals(sys: Sys): Promise<{ tools: ScannedTool[]; warnings: string[] }> {
   // 全局目录可以由用户改，也随 nvm 等切换，所以问 npm，不从 node 的路径推
-  const res = await sys.exec("npm", ["config", "get", "prefix"], { cwd: sys.homeDir, timeoutMs: NPM_TIMEOUT_MS });
+  const res = await cachedExec(sys, "npm", ["config", "get", "prefix"], { cwd: sys.homeDir, timeoutMs: NPM_TIMEOUT_MS });
   if (res.notFound) return { tools: [], warnings: [] };
   const prefix = res.stdout.trim().split(/\r?\n/).at(-1)?.trim();
   if (res.exitCode !== 0 || !prefix) {

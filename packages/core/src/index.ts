@@ -1,4 +1,4 @@
-export const VERSION = "0.4.4";
+export const VERSION = "0.4.5";
 
 export { classifyBrew, classifyStore, classifyWindows, filtersSchemaVersion } from "./filters.ts";
 export type { Verdict, WindowsItem } from "./filters.ts";
@@ -48,6 +48,7 @@ export type { CreateManifestReaderOptions, GitHubManifestRef } from "./manifest-
 
 export { parseBrewInstalled, parseMiseList, parseWingetExport, rescanMise, addStoreApps, scanFor, scanMachine } from "./scan.ts";
 export type { InstalledMiseEntry, MachineState, WingetPackage } from "./scan.ts";
+export { cached, cachedExec, clearScanCache, startScanCache } from "./scan-cache.ts";
 export { isSameApp, scanApps } from "./scan-apps.ts";
 export type { AppScan, AppSource, ScannedApp } from "./scan-apps.ts";
 export { detectJavaVendor, scanRuntimes } from "./scan-runtimes.ts";
@@ -158,13 +159,13 @@ export type { RestoreChange, RestorePlan, RestoreResult, RestoreSkip } from "./s
 export { changedItems, mergeManifests, mergeSettings, ownershipOf, ownItems, sameMajor, removeFromManifest, removeFromSettings, settingsLabel } from "./merge-kit.ts";
 export type { ChangedItem, DeletedItem, KitChanges, KitContent, KitItem, SettingsChanges, SettingsConflict } from "./merge-kit.ts";
 export { resolvePath } from "./common.ts";
-export { addVersion, bundlePlace, cloudFolder, compareBundle, downloadsDir, findDownloadedKits, findKitFiles, formatBundle, kitFilePath, knownVersions, parseBundle, pickKitFile, readBundle, replaceKitFile, writeKitFile } from "./kit-file.ts";
+export { addVersion, bundlePlace, cloudFolder, compareBundle, downloadsDir, findDownloadedKits, findKitFiles, formatBundle, isKitBackupPath, kitFilePath, knownVersions, parseBundle, pickKitFile, readBundle, replaceKitFile, tidyKitBackups, writeKitFile } from "./kit-file.ts";
 export type { FoundKit, KitBundle, KitVersion } from "./kit-file.ts";
 export { documentsDir, newVaultPath } from "./new-vault.ts";
 export { pickFolder } from "./pick-folder.ts";
 export { appsRoot, checkDrive, devRoot, listDrives, parseInstallDir, systemDrive } from "./drives.ts";
 export type { Drive } from "./drives.ts";
-export { findMissingFonts } from "./fonts.ts";
+export { findMissingFonts, listFonts } from "./fonts.ts";
 export type { MissingFont } from "./fonts.ts";
 export { formatSettings, formatStored, parseSettings, SETTINGS_FILE } from "./settings-file.ts";
 export type { StoredAppSettings } from "./settings-file.ts";

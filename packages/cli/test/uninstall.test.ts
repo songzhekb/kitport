@@ -91,12 +91,12 @@ describe("kp uninstall", () => {
     expect(uninstalls(sys)).toEqual([]);
   });
 
-  test("软件设置的备份留着；装在别的文件夹时，只删 kp 自己的文件", async () => {
+  test("软件设置和清单的备份留着；装在别的文件夹时，只删 kp 自己的文件", async () => {
     const sys = await machine();
-    await sys.writeFile(`${KP}\\backups\\7zip-20261223-100000.reg`, "x");
+    for (const f of ["7zip-20261223-100000.reg", "kitport-20261224-100000.json", "kitport-20261224-100000-2.json", "kitport-20261224-100000.json.kitport-tmp"]) await sys.writeFile(`${KP}\\backups\\${f}`, "x");
     const { text } = await run(sys, [], [], ["--yes"]);
     expect(text).toContain(`还有文件留在 ${KP}`);
-    expect([...sys.files.keys()].filter((f) => f.includes(".kitport")).map((f) => f.split("/").at(-1))).toEqual(["7zip-20261223-100000.reg"]);
+    expect([...sys.files.keys()].filter((f) => f.includes(".kitport")).map((f) => f.split("/").at(-1))).toEqual(["7zip-20261223-100000.reg", "kitport-20261224-100000.json", "kitport-20261224-100000-2.json"]);
 
     const other = simulatedMachine("new", 0);
     const TOOLS = "D:\\Tools";

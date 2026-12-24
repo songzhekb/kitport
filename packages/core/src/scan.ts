@@ -2,7 +2,8 @@
 // 所有系统访问均通过 Sys 接口完成，方便测试与后续换 Go。
 import { join } from "node:path";
 import { sameAppIds } from "./apps.ts";
-import { findInstalledStoreIds } from "./store.ts";
+import { cached, cachedExec } from "./scan-cache.ts";
+import { findInstalledStoreIds, listStorePackages, needsStoreLookup } from "./store.ts";
 import type { Platform, Sys } from "./sys.ts";
 
 export interface InstalledMiseEntry {
@@ -159,7 +160,17 @@ export function parseMiseList(jsonText: string): Record<string, InstalledMiseEnt
   return result;
 }
 
-export async function scanWinget(sys: Sys): Promise<{ available: boolean; packages: WingetPackage[]; warning?: string }> {
+interface WingetScan {
+  available: boolean;
+  packages: WingetPackage[];
+  warning?: string;
+}
+
+export function scanWinget(sys: Sys): Promise<WingetScan> {
+  return cached(sys, "winget-export", () => exportWinget(sys), (scan) => scan.available && scan.warning === undefined);
+}
+
+async function exportWinget(sys: Sys): Promise<WingetScan> {
   const tempFile = join(sys.tempDir, `kitport-winget-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`);
   try {
     const res = await sys.exec("winget", ["export", "-o", tempFile, "--accept-source-agreements"], {
@@ -186,7 +197,7 @@ export async function scanWinget(sys: Sys): Promise<{ available: boolean; packag
 
 export async function scanBrew(sys: Sys): Promise<BrewInstalled & { available: boolean; warning?: string }> {
   const nothing = { formulas: new Set<string>(), casks: new Set<string>(), packages: [] };
-  const res = await sys.exec("brew", ["info", "--json=v2", "--installed"], { timeoutMs: 30000 });
+  const res = await cachedExec(sys, "brew", ["info", "--json=v2", "--installed"], { timeoutMs: 30000 });
   if (res.notFound) return { available: false, ...nothing };
   if (res.exitCode !== 0 || !isJson(res.stdout)) {
     const why = res.exitCode !== 0 ? firstLine(res) : "结果不是有效的 JSON";
@@ -201,7 +212,7 @@ async function scanMise(
 ): Promise<{ installed: boolean; tools: Record<string, InstalledMiseEntry[]>; warning?: string }> {
   // 在主目录运行：active 表示「在当前目录生效的版本」，项目目录的 .mise.toml 会改变它；
   // kitport 管的是全局默认版本，所以固定在主目录看
-  const res = await sys.exec("mise", ["ls", "--json"], { cwd: sys.homeDir, timeoutMs: 15000 });
+  const res = await cachedExec(sys, "mise", ["ls", "--json"], { cwd: sys.homeDir, timeoutMs: 15000 });
   if (res.notFound) return { installed: false, tools: {} };
   if (res.exitCode !== 0 || !isJson(res.stdout)) {
     const why = res.exitCode !== 0 ? firstLine(res) : "结果不是有效的 JSON";
@@ -216,14 +227,14 @@ export async function rescanMise(sys: Sys, state: MachineState): Promise<Machine
   return { ...state, miseInstalled: mise.installed, miseTools: mise.tools };
 }
 
-/** 把清单里写的、本机已装的商店软件加进扫描结果；清单里没有商店软件时不联网 */
-export async function addStoreApps(sys: Sys, state: MachineState, ids: (string | undefined)[]): Promise<MachineState> {
+/** 把清单里写的、本机已装的商店软件加进扫描结果；清单里没有商店软件时不联网。listing：已经在读的本机商店软件 */
+export async function addStoreApps(sys: Sys, state: MachineState, ids: (string | undefined)[], listing?: ReturnType<typeof listStorePackages>): Promise<MachineState> {
   const missing = ids.filter((id): id is string => id !== undefined && !state.wingetIds.has(id.toLowerCase()));
   if (state.platform !== "windows") return state;
   // 本机可能装的是另一个来源的同一个软件；已经有了就不用查
   const others = missing.map(sameAppIds);
   const wanted = missing.filter((_, i) => !others[i]!.some((o) => state.wingetIds.has(o)));
-  const { installed, warning } = await findInstalledStoreIds(sys, [...wanted, ...wanted.flatMap(sameAppIds)], wanted);
+  const { installed, warning } = await findInstalledStoreIds(sys, [...wanted, ...wanted.flatMap(sameAppIds)], wanted, listing);
   return {
     ...state,
     wingetIds: new Set([...state.wingetIds, ...installed]),
@@ -233,7 +244,12 @@ export async function addStoreApps(sys: Sys, state: MachineState, ids: (string |
 
 /** 扫描本机，并认出清单里写的商店软件 */
 export async function scanFor(sys: Sys, manifest: { packages: Record<string, { winget?: string }> }): Promise<MachineState> {
-  return addStoreApps(sys, await scanMachine(sys), Object.values(manifest.packages).map((p) => p.winget));
+  const ids = Object.values(manifest.packages).map((p) => p.winget);
+  // 读本机的商店软件要一两秒，不等 winget export 完
+  const listing = sys.platform === "windows" && ids.some((id) => id !== undefined && needsStoreLookup(id)) ? listStorePackages(sys) : undefined;
+  // 扫描先出错时没有人等它
+  listing?.catch(() => {});
+  return addStoreApps(sys, await scanMachine(sys), ids, listing);
 }
 
 /** 并行扫描本机已安装的软件、运行环境和命令行工具；不认从微软商店装的软件，要认时用 scanFor */
