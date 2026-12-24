@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import rawApps from "../../../catalog/apps.yaml";
-import { categoryOf, findApp, packageKeyFor } from "../src/apps.ts";
+import { categoryOf, findApp, packageKeyFor, sameAppIds } from "../src/apps.ts";
 import { classifyBrew, classifyWindows } from "../src/filters.ts";
 import { parseManifest } from "../src/manifest.ts";
 
@@ -99,4 +99,12 @@ describe("apps.yaml 数据", () => {
       if (cask) expect(classifyBrew("cask", cask), cask).not.toMatch(/hide|runtime/);
     }
   });
+});
+
+test("sameAppIds：同一个软件的不同 ID 可以互相代替；社区版和专业版这类不同的版本不行，只认另一个来源的", () => {
+  expect(sameAppIds("google.chrome.exe")).toEqual(["google.chrome"]);
+  expect(sameAppIds("Mozilla.Firefox")).toContain("mozilla.firefox.zh-cn");
+  expect(sameAppIds("JetBrains.PyCharm.Community")).toEqual([]);
+  expect(sameAppIds("Microsoft.VisualStudio.2022.Community")).toEqual(["xpdcfjdklzjlp8"]);
+  expect(sameAppIds("Example.Unknown")).toEqual([]);
 });

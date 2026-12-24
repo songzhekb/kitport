@@ -1,5 +1,5 @@
 // 把本机选好的内容合并进仓库里已有的清单。和上次同步时的比较，看出是哪边改的：只改本机改过的，别的电脑改的不动。
-import { appName } from "./apps.ts";
+import { appName, isSameApp } from "./apps.ts";
 import { versionMatches } from "./apply.ts";
 import { stripVendor } from "./check.ts";
 import type { Manifest, PackageSpec } from "./manifest.ts";
@@ -47,12 +47,12 @@ const own = <T>(record: Record<string, T> | undefined, key: string): T | undefin
 /** 用同一个安装 ID 的就是同一个软件：手写的清单里名称可能不一样 */
 function samePackage(packages: Record<string, PackageSpec>, id: string, spec: PackageSpec): string {
   if (Object.hasOwn(packages, id)) return id;
-  const sameId = (p: PackageSpec) => (["winget", "brew", "cask"] as const).some((k) => p[k] !== undefined && p[k]!.toLowerCase() === spec[k]?.toLowerCase());
+  const sameId = (p: PackageSpec) => isSameApp(p.winget, spec.winget) || (["brew", "cask"] as const).some((k) => p[k] !== undefined && p[k]!.toLowerCase() === spec[k]?.toLowerCase());
   return Object.keys(packages).find((key) => sameId(packages[key]!)) ?? id;
 }
 const findPackage = (packages: Record<string, PackageSpec> | undefined, id: string, spec: PackageSpec) => packages && own(packages, samePackage(packages, id, spec));
-/** a 里已经有 b 的全部安装 ID */
-const includesIds = (a: PackageSpec, b: PackageSpec) => Object.entries(b).every(([k, v]) => a[k as keyof PackageSpec]?.toLowerCase() === v.toLowerCase());
+/** a 里已经有 b 的全部安装 ID。同一个软件的不同 ID 算一样，几台电脑不会来回改 */
+const includesIds = (a: PackageSpec, b: PackageSpec) => Object.entries(b).every(([k, v]) => (k === "winget" && isSameApp(a.winget, v)) || a[k as keyof PackageSpec]?.toLowerCase() === v.toLowerCase());
 
 /** 次版本之间就可能不兼容、常常要并存的 */
 const MINOR_MATTERS = ["python", "ruby", "php"];

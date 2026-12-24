@@ -1,5 +1,5 @@
 // 保存时的画面：扫描结果列表，选择软件、运行环境和软件设置。
-import { appName, baseName, composeManifest, describeApp, findApp, settingsLabel, type AppCategory, type AppScan, type AppSettings, type KitContent, type KitItem, type RuntimeScan, type ScannedApp, type ScannedRuntime, type ScannedTool, type SettingsConflict, type SettingsScan } from "@kitport/core";
+import { appName, sameAppIds, baseName, composeManifest, describeApp, findApp, settingsLabel, type AppCategory, type AppScan, type AppSettings, type KitContent, type KitItem, type RuntimeScan, type ScannedApp, type ScannedRuntime, type ScannedTool, type SettingsConflict, type SettingsScan } from "@kitport/core";
 import { bold, gray, padTo, yellow, type Screen } from "./screen.ts";
 import { columnWidth, createPickList, type Note, type PickListOptions, type PickRow } from "./views.ts";
 
@@ -186,7 +186,7 @@ export function scannedItems(scan: AppScan, env: RuntimeScan, settings: Settings
 export function choiceIdOf(kind: KitItem["kind"], key: string, kit: KitContent, scan: AppScan): string | undefined {
   if (kind === "settings") return settingsId(key);
   if (kind !== "packages") return `${kind === "runtimes" ? "runtime" : "tool"}:${key}`;
-  const ids = Object.values(kit.packages[key] ?? {}).map((id: string) => id.toLowerCase());
+  const ids = Object.values(kit.packages[key] ?? {}).flatMap((id: string) => [id.toLowerCase(), ...sameAppIds(id)]);
   const app = [...scan.apps, ...scan.optional].find((a) => ids.includes(a.id.toLowerCase()));
   return app && appId(app);
 }

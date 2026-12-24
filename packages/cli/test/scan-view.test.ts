@@ -130,7 +130,7 @@ describe("软件、开发环境、软件设置在一页里选", () => {
       settings: { apps: [settingsOf("zed", { skipped: ["proxy"] }), settingsOf("obsidian", { conflicts: ["fontSize"] })], warnings: ["Zed 的快捷键读不了"] },
     };
     const { frames } = await open(input);
-    const notes = frames[0]!.split("\n\n").at(-1)!.split("\n").map((l) => l.trim());
+    const notes = frames[0]!.split("\n\n").at(-2)!.split("\n").map((l) => l.trim());
     expect(notes.slice(0, 6)).toEqual([
       "• Obsidian 有 1 项各仓库不同，以最近打开的为准",
       "• 不会同步：Zed 的 proxy",

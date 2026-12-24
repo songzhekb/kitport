@@ -1,4 +1,4 @@
-export const VERSION = "0.4.2";
+export const VERSION = "0.4.3";
 
 export { classifyBrew, classifyStore, classifyWindows, filtersSchemaVersion } from "./filters.ts";
 export type { Verdict, WindowsItem } from "./filters.ts";
@@ -145,7 +145,7 @@ export { formatManifest } from "./manifest-writer.ts";
 export type { ManifestContent } from "./manifest-writer.ts";
 export { createKitRepo, currentAccount, DEFAULT_KIT_REPO_NAME, findKitRepos, inspectRepo, readSettingsFile, saveKitFiles } from "./kit-repo.ts";
 export type { GitHubAccount, KitFile, KitRepo, KitRepoFailure, KitRepoFailureReason, KitRepoOptions, KitRepoResult, RepoInspection } from "./kit-repo.ts";
-export { appName, categoryOf, findApp, packageKeyFor } from "./apps.ts";
+export { appName, sameAppIds, categoryOf, findApp, packageKeyFor } from "./apps.ts";
 export type { AppCategory, AppInfo } from "./apps.ts";
 export { composeManifest, describeApp, withoutCurrent } from "./compose.ts";
 export { parseJsonc, pickKeys, baseName, fontsIn, isBlank, listVaults, readVault, scanSettings, settingsRules } from "./settings.ts";
