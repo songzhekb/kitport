@@ -28,7 +28,7 @@ describe("软件装到哪个盘", () => {
     expect((await sys.readUserEnv("Path")).value).toContain(`${DATA}\\shims`);
     expect(await savedDir(sys)).toBe("D:");
     // 装好的版本认得出来，再运行不重装
-    expect((await run(sys, ["apply"])).text).toContain("本机和清单一致");
+    expect((await run(sys, ["apply"])).text).toContain("软件和开发环境都和清单一致");
     expect((await run(sys, ["check"])).code).toBe(0);
     expect(reads(sys)).toBe(1);
   });

@@ -335,11 +335,11 @@ describe("formatCheckReport 分组与合并修复步骤", () => {
       [
         "清单：team.kit.yaml",
         "✗ 3 项和清单不一致",
-        "• zed：未安装",
+        "• Zed：未安装",
         "• python：要求 3.12，现在用的是 3.11.9（C:\\Python311\\python.exe）",
         "• go：已装好，但当前终端找不到",
         "怎么修：",
-        "1. 运行 kp apply，处理 zed",
+        "1. 运行 kp apply，处理 Zed",
         "2. python：卸载原来那份，或把 C:\\Python311 移到 PATH 的最后",
         "3. 打开新终端再试 go；还不行就运行 kp apply",
         "⚠ node 正在用 nvm 的 24.22.1，清单的 22.11.0 没有生效",
@@ -710,15 +710,15 @@ describe("onlySelected：用 kp sync 选过要装什么", () => {
   test("没装的都是没有选：不算不一致，也不建议安装；自己装的其他版本也一样", async () => {
     const report = onlySelected(await setup(), []);
     expect(report.ok).toBe(true);
-    expect(formatCheckReport(report)).toBe("清单：team.kit.yaml\n本机没有选：jq、zed、node、go\n✓ 其余 1 项正常");
-    expect(checkDetails(report)).toMatchObject({ rows: [], fixes: [], unselectedText: "本机没有选：jq、zed、node、go", okText: "其余 1 项正常" });
+    expect(formatCheckReport(report)).toBe("清单：team.kit.yaml\n本机没有选：jq、Zed、node、go\n✓ 其余 1 项正常");
+    expect(checkDetails(report)).toMatchObject({ rows: [], fixes: [], unselectedText: "本机没有选：jq、Zed、node、go", okText: "其余 1 项正常" });
   });
 
   test("上次没装成功的照常算，用 kp sync 处理", async () => {
     const report = onlySelected(await setup(), ["packages:jq", "runtimes:go", "tools:node"]);
     expect(report.ok).toBe(false);
     const text = formatCheckReport(report);
-    expect(text).toContain("✗ 2 项和清单不一致\n• jq：未安装\n• go：未安装（要求 1.23）\n怎么修：运行 kp sync\n本机没有选：zed、node\n");
+    expect(text).toContain("✗ 2 项和清单不一致\n• jq：未安装\n• go：未安装（要求 1.23）\n怎么修：运行 kp sync\n本机没有选：Zed、node\n");
     expect(checkDetails(report).fixes).toEqual(["运行 kp sync 安装"]);
   });
 

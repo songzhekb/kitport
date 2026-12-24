@@ -139,15 +139,15 @@ describe("kp check 自己的清单", () => {
   test("说明设置是哪边改的，不影响退出码", async () => {
     const [A, B, C] = ["A", "B", "C"].map((theme) => zed({ theme })) as [StoredAppSettings, StoredAppSettings, StoredAppSettings];
     for (const [stored, base, local, expected] of [
-      [A, A, "B", "• Zed：本机改过，运行 kp sync 存到清单"],
-      [B, A, "A", "• Zed：清单里的较新，运行 kp sync 取回"],
-      [C, A, "B", "• Zed：两边都改过，运行 kp sync 选择"],
+      [A, A, "B", "• Zed：本机改过"],
+      [B, A, "A", "• Zed：清单里的较新"],
+      [C, A, "B", "• Zed：两边都改过"],
     ] as const) {
       const sys = await github([stored], [base]);
       await sys.writeFile(ZED, JSON.stringify({ theme: local }));
       const { code, text } = await check(sys);
       expect(code).toBe(0);
-      expect(text).toEndWith(`✓ 软件和开发环境都和清单一致（1 项）\n设置和清单不同：\n${expected}`);
+      expect(text).toEndWith(`✓ 软件和开发环境都和清单一致（1 项）\n设置和清单不同：\n${expected}\n\n运行 kp sync 处理`);
     }
     const sys = await github([A], [A]);
     await sys.writeFile(ZED, '{"theme": "A", "proxy": "本机"}');
@@ -160,7 +160,7 @@ describe("kp check 自己的清单", () => {
     const { text } = await check(sys);
     expect(text).not.toContain("设置");
     await sys.writeFile(ZED, '{"theme": "B"}');
-    expect((await check(sys)).text).toContain("• Zed：和清单不同，运行 kp sync 选择");
+    expect((await check(sys)).text).toContain("• Zed：和清单不同");
   });
 
   test("Obsidian：没用清单设置的仓库和清单不同时，不说本机改过", async () => {
@@ -171,7 +171,7 @@ describe("kp check 自己的清单", () => {
       await sys.writeFile(`D:\\${v}\\.obsidian\\appearance.json`, JSON.stringify({ baseFontSize: size }));
     }
     await saveVaultChoices(sys, ["D:\\a"], true);
-    expect((await check(sys)).text).toContain("• Obsidian：有的仓库和清单不同，运行 kp sync 选择");
+    expect((await check(sys)).text).toContain("• Obsidian：有的仓库和清单不同");
     await saveVaultChoices(sys, ["D:\\b"], false);
     expect((await check(sys)).text).toEndWith(SAME);
   });
@@ -185,7 +185,7 @@ describe("kp check 自己的清单", () => {
     await saveSyncedKit(sys, { place: REF, kit: KIT, synced: true });
     const { code, text, err } = await check(sys);
     expect(code).toBe(0);
-    expect(text).toContain("• Zed：本机改过，运行 kp sync 存到清单");
+    expect(text).toContain("• Zed：本机改过");
     expect(err).not.toContain("⚠");
     await sys.writeFile(ZED, '{"theme": "A"}');
     expect((await check(sys)).text).toEndWith("✓ 软件和开发环境都和清单一致（1 项）");
@@ -199,11 +199,11 @@ describe("kp check 自己的清单", () => {
     expect(before.code).toBe(1);
     expect(before.text).toContain("怎么修：运行 kp apply");
     await saveSyncedKit(sys, { place: REF, kit, synced: true });
-    expect(await check(sys)).toMatchObject({ code: 0, text: expect.stringContaining("\n本机没有选：jq、zed\n✓ 其余 1 项正常") });
+    expect(await check(sys)).toMatchObject({ code: 0, text: expect.stringContaining("\n本机没有选：jq、Zed\n✓ 其余 1 项正常") });
     await saveSyncedKit(sys, { place: REF, kit, synced: true, failed: ["packages:jq"] });
     const { code, text } = await check(sys);
     expect(code).toBe(1);
-    expect(text).toContain("• jq：未安装\n怎么修：运行 kp sync\n本机没有选：zed\n");
+    expect(text).toContain("• jq：未安装\n怎么修：运行 kp sync\n本机没有选：Zed\n");
   });
 
   test("清单文件：和里面的设置比较；有画面时分段显示", async () => {
@@ -218,6 +218,6 @@ describe("kp check 自己的清单", () => {
     expect(printed.at(-1)).toBe("    本机没有选：jq\n  ✓ 其余 1 项正常");
     expect(steps).toHaveLength(1);
     expect(steps[0]).toStartWith("检查 ");
-    expect(out.at(-1)).toBe("设置和清单不同：\n• Zed：和清单不同，运行 kp sync 选择");
+    expect(out.at(-1)).toBe("设置和清单不同：\n• Zed：和清单不同\n\n运行 kp sync 处理");
   });
 });

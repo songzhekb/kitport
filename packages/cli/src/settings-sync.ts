@@ -249,16 +249,16 @@ export async function compareSettings(sys: Sys, place: string, stored: StoredApp
     // 没装、也没有设置文件：不是要用户处理的事
     if (!base && !installed.includes(item.app) && !(await hasLocalSettings(sys, item.app))) continue;
     if (await isBlank(sys, item.app)) {
-      say("本机还没有这些设置，运行 kp sync 取回");
+      say("本机还没有这些设置");
       continue;
     }
     const local = others.some((v) => v.edited) || (base !== undefined && ((await planRestore(sys, [base], undefined, { use })).changes.length > 0 || changes.some((c) => replacesOwn(c, base))));
     const remote = base !== undefined && !sameContent(base, item);
-    if (local && remote) say("两边都改过，运行 kp sync 选择");
-    else if (local) say("本机改过，运行 kp sync 存到清单");
-    else if (changes.length === 0) say("有的仓库和清单不同，运行 kp sync 选择");
-    else if (remote || changes.every((c) => !c.replaced)) say("清单里的较新，运行 kp sync 取回");
-    else say("和清单不同，运行 kp sync 选择");
+    if (local && remote) say("两边都改过");
+    else if (local) say("本机改过");
+    else if (changes.length === 0) say("有的仓库和清单不同");
+    else if (remote || changes.every((c) => !c.replaced)) say("清单里的较新");
+    else say("和清单不同");
   }
   return { lines, same };
 }

@@ -1,5 +1,6 @@
 // kp check 核心逻辑：检查软件是否已安装，以及运行环境/命令行工具「实际执行到的版本」是否与清单一致。
 // 固定在用户主目录（sys.homeDir）下运行版本命令，避免项目目录的 .mise.toml 干扰全局检查。
+import { appName } from "./apps.ts";
 import { defaultFixFor, planApply, versionMatches, type PackagePlanItem } from "./apply.ts";
 import { pathContainsDir, placeholderFix, SYSTEM_ENV_KEY, WINDOWS_USER_ENV_KEY, type PlaceholderFix } from "./deps.ts";
 import { lookupMiseEntries, platformLabel, shortSource, VERSION_MANAGER_PATTERNS, type ManagerPattern } from "./common.ts";
@@ -745,7 +746,7 @@ const MAX_UNSELECTED = 8;
 function unselectedText({ unselected = [] }: CheckReport): string | undefined {
   if (unselected.length === 0) return undefined;
   const more = unselected.length > MAX_UNSELECTED;
-  return `本机没有选：${unselected.slice(0, MAX_UNSELECTED).join("、")}${more ? ` 等 ${unselected.length} 项` : ""}`;
+  return `本机没有选：${unselected.slice(0, MAX_UNSELECTED).map(appName).join("、")}${more ? ` 等 ${unselected.length} 项` : ""}`;
 }
 
 /** 软件设置和清单比较的结果；没有设置可比时没有 */
@@ -765,7 +766,7 @@ export function checkDetails(report: CheckReport, settings?: SettingsState): Che
   const missing = report.packages.filter((p) => p.status === "install");
   const failed = items.filter((i) => !i.ok);
   const rows: CheckRow[] = [
-    ...missing.map((p) => ({ name: p.id, text: "未安装", failed: true })),
+    ...missing.map((p) => ({ name: appName(p.id), text: "未安装", failed: true })),
     ...failed.map((i) => ({ name: i.displayName, wanted: wantedOf(i), text: failureDetail(i), failed: true })),
     ...items
       .filter((i) => i.managedMismatch)
@@ -815,7 +816,7 @@ function fixSteps(report: CheckReport): string[] {
   const failed = allItems(report).filter((i) => !i.ok);
   // 原因都是 PATH 还没更新，合成一条
   const unseen = failed.filter((i) => i.failure === "not-found" && (!i.storeAlias || i.storeAlias === "terminal"));
-  const byApply = [...report.packages.filter((p) => p.status === "install").map((p) => p.id), ...failed.filter(needsApply).map((i) => i.displayName)];
+  const byApply = [...report.packages.filter((p) => p.status === "install").map((p) => appName(p.id)), ...failed.filter(needsApply).map((i) => i.displayName)];
   const others = [
     ...pathSteps(failed),
     ...aliasSteps(failed.filter((i) => i.storeAlias === "manual")),
@@ -843,7 +844,7 @@ export function formatCheckReport(report: CheckReport, settings?: SettingsState)
   if (report.warnings.length > 0) blocks.push([...report.warnings.map((w) => `⚠ ${w}`), "以下结果可能不准确。"].join("\n"));
 
   const rows: [string, string][] = [
-    ...missingPkgs.map((p): [string, string] => [p.id, "未安装"]),
+    ...missingPkgs.map((p): [string, string] => [appName(p.id), "未安装"]),
     ...failed.map((i): [string, string] => [i.displayName, failureText(i)]),
   ];
   if (rows.length > 0) {

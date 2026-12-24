@@ -276,7 +276,7 @@ export interface ProgressView {
 }
 
 /** 每项一行，原地更新 */
-export function createProgressView(list: ProgressRow[], screen: Screen, options: { showTime?: boolean } = {}): ProgressView {
+export function createProgressView(list: ProgressRow[], screen: Screen, options: { showTime?: boolean; failedText?: string } = {}): ProgressView {
   type State = { status: "waiting" | "active" | "done" | "failed"; text: string; startedAt: number; seconds: number };
   const states = list.map((): State => ({ status: "waiting", text: "", startedAt: 0, seconds: 0 }));
   const nameCol = columnWidth(list.map((r) => r.name));
@@ -295,7 +295,7 @@ export function createProgressView(list: ProgressRow[], screen: Screen, options:
         case "done":
           return `  ${green("✓")} ${name}${detail}${options.showTime ? gray(formatSeconds(s.seconds)) : ""}`;
         case "failed":
-          return `  ${red("✗")} ${name}${detail}${red("没有成功")}`;
+          return `  ${red("✗")} ${name}${detail}${red(options.failedText ?? "没有成功")}`;
         case "active":
           return `  ${final ? red("✗") : spinnerAt(frame)} ${name}${detail}${final ? red("没有完成") : accent(s.text)}`;
         default:

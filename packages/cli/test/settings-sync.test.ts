@@ -1112,7 +1112,7 @@ describe("Snipaste：设置文件夹由安装过程创建", () => {
       if (config) await sys.writeFile(`${STORE}\\config.ini`, config);
       const check: string[] = [];
       await runCli(["check"], sys, { out: (t) => void check.push(t), err: () => {} });
-      expect(check.join("\n")).toContain("Snipaste：本机还没有这些设置，运行 kp sync 取回");
+      expect(check.join("\n")).toContain("Snipaste：本机还没有这些设置");
       const { text } = await sync(sys, [], [""]);
       expect(text).not.toMatch(/本机改过|变化没有存到清单/);
       expect(text).toContain("✓ 已还原设置：Snipaste");

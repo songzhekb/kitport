@@ -55,6 +55,7 @@ import {
   planReset,
   resetChoices,
   findApp,
+  appName,
   proxyEnvFor,
   documentsDir,
   bundlePlace,
@@ -351,6 +352,8 @@ interface NetCheckMemo {
   justLoggedIn?: boolean;
   /** 这次运行里换过 gh 的账号 */
   switched?: boolean;
+  /** gh 现在登录的账号 */
+  login?: string;
   /** 开始时有几条安装记录；用来判断取消前有没有装过 gh */
   recordsBefore?: number;
 }
@@ -438,12 +441,13 @@ async function withInstallProgress<T>(
   run: (progress: ProgressSink) => Promise<T>,
   /** 前面已经有标题时不用再写 */
   step: string | undefined = "安装",
+  failedText?: string,
 ): Promise<T> {
   const total = countInstallActions(depsPlan) + steps.length;
   // 只改 PATH 时没有要显示的项
   if (!io.screen || total === 0) return run(new InstallProgress(total, { line: io.err, status: io.status }));
   if (step) io.screen.step(step);
-  const view: InstallProgressView = showInstallProgress(depNames(depsPlan), steps, io.screen);
+  const view: InstallProgressView = showInstallProgress(depNames(depsPlan), steps, io.screen, failedText);
   try {
     return await run(view);
   } finally {
@@ -566,7 +570,7 @@ async function ensureGitHubLogin(
     io.out("✓ 已登录 GitHub");
     return true;
   }
-  io.err(`GitHub 登录没有完成。${manual}`);
+  io.err(`GitHub 登录没有完成。重新运行 ${command} 再试`);
   return false;
 }
 
@@ -597,7 +601,7 @@ async function switchAccount(current: string, proxyUrl: string | undefined, sys:
   }
   const now = await currentAccount(sys, { proxyUrl });
   if (!now.ok) io.err(`✗ ${now.message}`);
-  else if (now.login !== current) io.out(`✓ 已换成 ${now.login}（gh 也一起换）`);
+  else if (now.login !== current) io.out(`✓ 已换成 ${now.login}`);
   else if (!picked) io.out(`现在还是 ${current}，没有换。`);
 }
 
@@ -634,8 +638,8 @@ interface SyncContext {
   changed?: boolean;
   /** 全部做完后再告诉用户的，如重新打开终端 */
   closing: string[];
-  /** 停下来先选文件，不说「已取消」 */
-  pickFile?: boolean;
+  /** 停下来先做别的，如选文件、换地方；不说「已取消」 */
+  next?: () => Promise<number>;
   /** 用户取消勾选的软件 */
   skipped: string[];
   /** 这次要安装的软件 */
@@ -768,7 +772,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
   const memo: NetCheckMemo = sync?.memo ?? {};
   memo.recordsBefore ??= (await readInstalled(sys)).length;
   const cancel = async (): Promise<number> => {
-    if (!sync?.pickFile) {
+    if (!sync?.next) {
       const text = await cancelledText(memo, sys);
       io.out(text, cancelledLook(text));
     }
@@ -942,13 +946,16 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
     const notes = [...[...driveNotes, ...reviewNotes(plan, depsPlan)].map((n) => n.text), ...leftOut];
     if (notes.length > 0) io.out(notes.join("\n"));
   } else {
-    const review = [formatReview(plan, depsPlan, { hideSource }), ...driveNotes.map((n) => n.text), ...leftOut].filter(Boolean);
+    // 没有要装的时，画面里清单名写成一步
+    const asStep = screen && !sync && planned.length + depsPlan.actions.length === 0;
+    if (asStep) screen.step("读取清单", reviewRows(plan).source.replace(/^清单：/, ""));
+    const review = [formatReview(plan, depsPlan, { hideSource: hideSource || Boolean(asStep) }), ...driveNotes.map((n) => n.text), ...leftOut].filter(Boolean);
     if (review.length > 0) io.out(review.join("\n"));
   }
   if (depsPlan.actions.length === 0 && listInstallSteps(plan).length === 0) {
     const report = await checkActualVersions(manifest, machine, deps.miseShimsDir, sys, io);
     const shadowed = report && formatShadowedVersions(report);
-    const nothing = sync ? (sync.nothing ?? "✓ 软件和开发环境都已装好。") : "✓ 本机和清单一致。";
+    const nothing = sync ? (sync.nothing ?? "✓ 软件和开发环境都已装好") : "✓ 软件和开发环境都和清单一致";
     if (shadowed) io.out(`✓ 清单里的内容都已经装好。\n${shadowed}`);
     else if (!report || report.ok) nothing && io.out(nothing, { end: nothing.replace(/^✓ /, "") });
     else io.out("✓ 清单里的内容都已经装好。可以运行 kp check 确认实际用到的版本。");
@@ -1031,11 +1038,11 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
       if (depsResult.needNewTerminal) await sys.refreshPath();
     }
     return steps.length > 0 ? executeInstallPlan(plan, sys, { proxyUrl, miseUnavailable, progress, onStepDone: recordStep, appsRoot: installDir && appsRoot(installDir) }) : undefined;
-  });
+  }, undefined, sync && "没有装上，下次同步会再试");
   if (problemText) io.out(problemText);
   const totalMs = Date.now() - startedAt.getTime();
   if (installResult) {
-    const items = installResult.results.map((r) => ({ name: r.step.name, kind: r.step.kind, ok: r.status === "done", totalMs: r.totalMs ?? 0, waitMs: r.waitMs, prefetched: r.prefetched }));
+    const items = installResult.results.map((r) => ({ name: r.step.name, kind: r.step.kind, ok: r.status === "done", ...(r.error !== undefined && { error: r.error }), totalMs: r.totalMs ?? 0, waitMs: r.waitMs, prefetched: r.prefetched }));
     await saveInstallLog(sys, { version: VERSION, startedAt: startedAt.toISOString(), totalMs, items });
   }
 
@@ -1056,7 +1063,9 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
     const below = others.join("\n\n");
     // kp sync 后面还有别的步骤：装好的上面已经列了，要做的事留到最后说
     if (sync && ok && below) sync.closing.push(below);
-    io.out(text, sync ? { lines: ok ? [] : [text] } : { end: first.replace(/^[✓✗] /, ""), tone: ok ? "ok" : "warn", lines: below ? [below] : [] });
+    // 没装上的上面已经写了；只补充看得懂的原因
+    const reasons = results.flatMap((r) => (r.status === "failed" && r.error && !/^退出码/.test(r.error) ? [`• ${r.step.kind === "package" ? appName(r.step.name) : r.step.name}：${r.error.replace(/（退出码 -?\d+）$/, "")}`] : []));
+    io.out(text, sync ? { lines: ok ? [] : [...reasons, ...(others.at(-1)?.startsWith("处理好后") ? [] : others.slice(others.findIndex((t) => t.startsWith("处理好后")) + 1))] } : { end: first.replace(/^[✓✗] /, ""), tone: ok ? "ok" : "warn", lines: below ? [below] : [] });
     await offerAliasSettings(report, yes, sys, io);
   };
 
@@ -1293,14 +1302,18 @@ async function handleCheck(args: string[], sys: Sys, io: CliIO): Promise<number>
     };
   });
   const state = settings?.same ? "same" : settings && settings.lines.length > 0 ? "differ" : undefined;
+  const differ = settings !== undefined && settings.lines.length > 0;
   if (io.screen) {
     const details = checkDetails(report, state);
+    // 设置也要处理时，下面统一写一次
+    if (differ) details.fixes = details.fixes.filter((f) => !/^运行 kp sync( \S+)?$/.test(f));
     io.screen.step("检查", details.source);
     io.screen.print(checkLines(details, io.screen.columns() - 2));
   }
   else io.out(formatCheckReport(report, state));
-  if (settings && settings.lines.length > 0) {
-    io.out(["设置和清单不同：", ...settings.lines].join("\n"), { step: "设置和清单不同", lines: settings.lines });
+  if (differ) {
+    const lines = [...settings.lines, "", "运行 kp sync 处理"];
+    io.out(["设置和清单不同：", ...lines].join("\n"), { step: "设置和清单不同", lines });
   }
   const todos = await pendingTodos(sys);
   if (todos.length > 0) {
@@ -1595,7 +1608,7 @@ async function fileTarget(last: string | undefined, sys: Sys): Promise<SaveTarge
 }
 
 /** old 是那里现在的内容；versions 是本机知道的版本，包括 old */
-async function fileTargetAt(path: string, old: KitBundle | undefined, versions: KitVersion[] | undefined, sys: Sys): Promise<SaveTarget> {
+async function fileTargetAt(path: string, old: KitBundle | undefined, versions: KitVersion[] | undefined, sys: Sys, write: (sys: Sys, path: string, text: string) => Promise<unknown> = writeKitFile): Promise<SaveTarget> {
   const label = await shortPath(path, sys);
   const id = old?.id ?? crypto.randomUUID();
   const target: SaveTarget = {
@@ -1610,7 +1623,7 @@ async function fileTargetAt(path: string, old: KitBundle | undefined, versions: 
     save: async (next) => {
       const text = formatBundle({ ...next, id, from: sys.env("COMPUTERNAME"), history: knownVersions(versions) });
       try {
-        await writeKitFile(sys, path, text);
+        await write(sys, path, text);
       } catch {
         return `写不进 ${label}，文件可能正在使用，或没有权限。`;
       }
@@ -1994,7 +2007,7 @@ const hashOf = (value: unknown) => Bun.hash(JSON.stringify(value)).toString(36);
 const laterRestore = (row: RestoreRow) => `restore:${row.key}#${hashOf(row.stored)}`;
 
 /** 只看不改。target.record 是上次同步时的记录，later 是上次没勾的 */
-async function planLocalChanges(target: SaveTarget, scans: Scans, sys: Sys): Promise<LocalPlan | { error: string }> {
+async function planLocalChanges(target: SaveTarget, scans: Scans, sys: Sys, join?: Join): Promise<LocalPlan | { error: string }> {
   const { file, settings: storedFile, record } = target;
   const old = file && parseManifest(file.text, "清单").manifest;
   const stored = storedFile ? parseSettings(storedFile.text) : [];
@@ -2039,7 +2052,9 @@ async function planLocalChanges(target: SaveTarget, scans: Scans, sys: Sys): Pro
   const visible = all.filter((r) => !quiet.includes(r.key));
   const isHidden = (r: LocalChange) => r.type === "added" && r.ids.some((id) => hidden.includes(id));
   const rows = visible.filter((r) => !isHidden(r)).map((r) => (r.type !== "gone" && later.includes(laterKey(r)) ? { ...r, on: false } : r));
-  const hiddenRows = visible.filter(isHidden);
+  const extras = join ? onlyIn(join, { kit: old, settings: stored }, rows, record.base, (id) => items.some((i) => i.id === id)) : [];
+  rows.push(...extras);
+  const hiddenRows = visible.filter((r) => isHidden(r) && !extras.some((e) => e.key === r.key));
   const removable = changesFor(full.undecided.filter((i) => i.kind !== "settings" && !full.gone.some((g) => isSame(g, i)))).filter((r) => r.type === "gone");
 
   const merge = (ticked: LocalChange[], seen: Set<string>) => {
@@ -2058,6 +2073,7 @@ async function planLocalChanges(target: SaveTarget, scans: Scans, sys: Sys): Pro
       plan.synced.settings = removeFromSettings(plan.synced.settings, orphans);
       plan.removed = [...plan.removed, ...orphans];
     }
+    if (join) plan.next = addFrom(plan.next, join.from, ticked.filter((r) => extras.includes(r)));
     const wasSeen = (r: LocalChange) => seen.has(localKey(r));
     const decided = seen.size > 0;
     const dropped = [
@@ -2081,7 +2097,7 @@ async function planLocalChanges(target: SaveTarget, scans: Scans, sys: Sys): Pro
       removed: plan.removed,
       apps,
       settings: plan.synced.settings,
-      later: left.filter((r) => r.type !== "gone" && r.type !== "conflict" && !isHidden(r) && (wasSeen(r) || later.includes(laterKey(r)))).map(laterKey),
+      later: left.filter((r) => r.type !== "gone" && r.type !== "conflict" && !isHidden(r) && !extras.includes(r) && (wasSeen(r) || later.includes(laterKey(r)))).map(laterKey),
     };
     return { plan, remember };
   };
@@ -2089,13 +2105,50 @@ async function planLocalChanges(target: SaveTarget, scans: Scans, sys: Sys): Pro
   return { target, rows, hidden: hiddenRows, removable, deleted: full.deleted.map((d) => d.name), losesComments: full.losesComments, others, merge };
 }
 
-/** 存好以后告诉用户存了什么；文件要自己传，写明在哪里、下一步做什么 */
-function savedText(target: SaveTarget, ticked: LocalChange[], cloud: string | undefined): string {
+/** 原来那份清单里有、新地方和本机都没有的。known：新地方上次有、现在没有了，是别处删掉的 */
+function onlyIn({ from, had }: Join, now: { kit: KitContent; settings: StoredAppSettings[] }, rows: LocalChange[], known: KitContent | undefined, installed: (id: string) => boolean): LocalChange[] {
+  const { packages, runtimes, tools } = parseManifest(from.kit, "清单").manifest!;
+  const settings = (from.settings !== undefined && parseSettings(from.settings)) || [];
+  const listed = (key: string) => rows.some((r) => r.key === key);
+  const idsOf = (kit: KitContent) => Object.values(kit.packages).flatMap((p) => [p.winget, p.brew, p.cask]).flatMap((id) => id?.toLowerCase() ?? []);
+  const taken = [...idsOf(now.kit), ...(known ? idsOf(known) : [])];
+  const row = (item: KitItem, here: boolean, also: KitItem[] = []): LocalChange => ({ type: "added", key: `${item.kind}:${item.key}`, ids: [], items: [item, ...also], on: true, name: item.name, detail: here ? had : `${had}，本机没装` });
+  const missing = settings.filter((s) => !now.settings.some((o) => o.app === s.app) && !listed(`settings:${s.app}`)).map((s): KitItem => ({ kind: "settings", key: s.app, name: `${settingsName({ app: s.app })} 的设置` }));
+  const apps = Object.entries(packages)
+    .filter(([key, p]) => !listed(`packages:${key}`) && ![p.winget, p.brew, p.cask].some((id) => id !== undefined && taken.includes(id.toLowerCase())))
+    // 软件和它的设置一起存
+    .map(([key, p]) => row({ kind: "packages", key, name: appName(key) }, p.winget !== undefined && installed(`app:winget:${p.winget.toLowerCase()}`), missing.filter((s) => s.key === key)));
+  const versions = Object.entries(runtimes).flatMap(([name, all]) => {
+    const has = [...(now.kit.runtimes[name] ?? []), ...(known?.runtimes[name] ?? [])];
+    const left = all.filter((v) => !has.some((o) => sameMajor(name, o, v)));
+    return left.length > 0 && !listed(`runtimes:${name}`) ? [row({ kind: "runtimes", key: name, name: `${name} ${left.join("、")}`, detail: left.join(" ") }, installed(`runtime:${name}`))] : [];
+  });
+  const commands = Object.keys(tools).filter((name) => now.kit.tools[name] === undefined && known?.tools[name] === undefined && !listed(`tools:${name}`)).map((name) => row({ kind: "tools", key: name, name: name.replace(/^[^:]+:/, "") }, installed(`tool:${name}`)));
+  const alone = missing.filter((s) => !apps.some((a) => a.key === `packages:${s.key}`)).map((s) => ({ ...row(s, true), detail: had }));
+  return [...apps, ...versions, ...commands, ...alone];
+}
+
+/** 把 rows 里的内容从原来那份清单原样加进去 */
+function addFrom(next: KitText, from: KitText, rows: LocalChange[]): KitText {
+  const items = rows.flatMap((r) => r.items);
+  if (items.length === 0) return next;
+  const [now, old] = [parseManifest(next.kit, "清单").manifest!, parseManifest(from.kit, "清单").manifest!];
+  for (const { kind, key, detail = "" } of items) {
+    if (kind === "packages") now.packages[key] = old.packages[key]!;
+    if (kind === "tools") now.tools[key] = old.tools[key]!;
+    if (kind === "runtimes") now.runtimes[key] = [...(now.runtimes[key] ?? []), ...detail.split(" ")];
+  }
+  const added = ((from.settings !== undefined && parseSettings(from.settings)) || []).filter((s) => items.some((i) => i.kind === "settings" && i.key === s.app));
+  const settings = added.length > 0 ? formatStored([...((next.settings !== undefined && parseSettings(next.settings)) || []), ...added]) : next.settings;
+  return { kit: formatManifest(now), ...(settings !== undefined && { settings }) };
+}
+
+/** 存好以后告诉用户存了什么 */
+function savedText(ticked: LocalChange[]): string {
   const [saved, removed] = [ticked.filter((r) => r.type !== "gone"), ticked.filter((r) => r.type === "gone")];
   return [
     ...(saved.length > 0 ? [`✓ 已保存到清单：${changeNames(saved)}`] : []),
     ...(removed.length > 0 ? [`✓ 已从清单删除：${names(removed.map((r) => r.name))}`] : []),
-    ...nextStep(target, cloud),
   ].join("\n");
 }
 
@@ -2105,7 +2158,7 @@ function doneLines(rows: LocalChange[]): string[] {
   return rows.map((r) => `✓ ${r.detail && r.type !== "gone" ? padTo(r.name, width) + r.detail : r.name}`);
 }
 
-/** 清单存成文件时，接下来要用户做的 */
+/** 第一次存成文件时，接下来要用户做的；以后不再提 */
 function nextStep(target: SaveTarget, cloud: string | undefined): string[] {
   if (target.place !== "file") return [];
   return [cloud ? `清单在 ${target.label}，等 ${cloud} 同步完，再到另一台电脑运行 kp sync` : `下一步：把 ${target.label} 传到另一台电脑，在那里运行 kp sync`];
@@ -2125,6 +2178,193 @@ interface SyncInput {
   only?: Direction;
   /** kp 自己找到的清单：可能不是用户要的，可以改选别的 */
   other?: () => Promise<number>;
+  /** 正在换地方：第一次和这份清单对一遍 */
+  join?: Join & { moved: Moved };
+}
+
+/** 换个地方存清单：GitHub、GitHub 的别的账号、文件 */
+type MoveKind = "github" | "account" | "file";
+
+/** 新地方已经有清单时，和它对一遍；原来那份清单里的内容不能悄悄丢掉 */
+interface Join {
+  /** 原来的清单 */
+  from: KitText;
+  /** 原来的同步记录：没装、卸载过的，不能因为换了地方又默认装上 */
+  record?: SyncedKit;
+  title: string;
+  /** 新地方没有的，如「GitHub 上没有」 */
+  lacks: string;
+  /** 只在原来那份里的，如「原文件有」 */
+  had: string;
+}
+
+/** 换好以后说的话 */
+interface Moved {
+  end: string;
+  detail?: string;
+}
+
+/** 新地方：还没有清单时整份存过去（target），已经有时先对一遍（source） */
+type NewPlace = { moved: Moved } & ({ target: SaveTarget } | { target?: undefined; address: string; source: string | KitBundle; own?: string });
+
+const isEntry = (key: string) => key.startsWith("place:");
+const placeKey = (kind: MoveKind) => `place:${kind}`;
+
+/** 同步页最后的入口。换地方很少见，用 GitHub 时放在隐藏行里 */
+function placeRows(isFile: boolean, login: string | undefined): SyncRow[] {
+  const base = { side: "remove" as const, section: "remove" as const, group: "清单存在哪里", on: false };
+  if (isFile) return [{ ...base, key: placeKey("github"), pair: "place", name: "改用 GitHub", detail: "不用再传文件" }];
+  return [
+    { ...base, key: placeKey("file"), pair: "place", name: "改用文件", detail: "不用登录，要自己传文件" },
+    // 二选一：side 不同才互斥
+    { ...base, key: placeKey("account"), pair: "place", side: "restore", name: "换 GitHub 账号", ...(login !== undefined && { detail: `现在是 ${login}` }) },
+  ];
+}
+
+/** 登录并找到新的位置。sure：账号刚选过，不用再问。不换、不能换时为 undefined，原因已经说明 */
+async function findNewPlace(kind: MoveKind, last: string | undefined, memo: NetCheckMemo, sys: Sys, io: CliIO, sure = false): Promise<NewPlace | undefined> {
+  if (kind === "file") return newFilePlace(sys, io);
+  if (!(await withBusy(io, "正在检查网络…", () => ensureGitHubReachable(sys, memo, false)))) {
+    io.err(formatGitHubCheckResult(memo.failure!, "kp sync"));
+    return undefined;
+  }
+  if ((await setUpGitHubAccess("kp sync", "改用 GitHub 要登录", false, memo, sys, io)) !== undefined) return undefined;
+  const { proxyUrl } = memo;
+  const loginOf = async () => {
+    const account = await currentAccount(sys, { proxyUrl });
+    if (!account.ok) io.err(`✗ ${account.message}`);
+    return account.ok ? account.login : undefined;
+  };
+  let login = await loginOf();
+  if (login === undefined) return undefined;
+  // 没有换成时换回这个账号
+  memo.login ??= login;
+  /** 换账号；没有换成时为 false */
+  const change = async () => {
+    const before = login!;
+    await switchAccount(before, proxyUrl, sys, io);
+    login = await loginOf();
+    if (login === undefined || login === before) return false;
+    memo.switched = true;
+    return true;
+  };
+  if (kind === "account" && !(await change())) return undefined;
+  let known = sure || kind === "account" || memo.justLoggedIn === true;
+  const existing = (name: string, moved: Moved): NewPlace => {
+    io.out(`✓ 找到你的清单 ${name}`, { step: "读取清单", detail: name });
+    return { moved, address: `github:${name}`, source: name };
+  };
+  for (;;) {
+    const found = await withBusy(io, "正在查找你的清单…", () => findKitRepos(sys, { proxyUrl }));
+    if (!found.ok) {
+      io.err(`✗ ${found.message}`);
+      return undefined;
+    }
+    const moved: Moved = kind === "account" || sure ? { end: `已改用 ${login} 的 GitHub` } : { end: "已改用 GitHub" };
+    const repos = found.repos.filter((r) => `github:${r.fullName}`.toLowerCase() !== last?.toLowerCase());
+    let name = DEFAULT_KIT_REPO_NAME;
+    if (repos.length > 0) {
+      const picked = await pickKitRepo(repos, !known, undefined, io);
+      if (!picked) return undefined;
+      if (picked === "switch") {
+        if (!(await change())) return undefined;
+        known = true;
+        continue;
+      }
+      name = picked.fullName;
+    } else if (!known) {
+      // 电脑上原来登录的可能是别的账号，不能悄悄在那里建仓库
+      const rows = [{ name: login!, other: false }, { name: "其他 GitHub 账号", other: true }];
+      const row = await chooseOne("存到哪个 GitHub 账号？", rows, rows[0]!, "下一步", io);
+      if (!row) return undefined;
+      known = true;
+      if (row.other) {
+        if (!(await change())) return undefined;
+        continue;
+      }
+    }
+    if (repos.length > 0) {
+      const res = await withBusy(io, "正在查看 GitHub 上的仓库…", () => inspectRepo(sys, name, { proxyUrl }));
+      if (!res.ok || res.info.status !== "kitport") {
+        io.err(`✗ ${res.ok ? `${name} 是公开的，不能用来保存清单。请先在 GitHub 上改为私有` : res.message}`);
+        return undefined;
+      }
+      const { file, settings } = res.info;
+      return file ? existing(name, moved) : { moved, target: await repoTarget({ fullName: name, settings }, proxyUrl, sys) };
+    }
+    const repo = await chooseRepo(login!, name, proxyUrl, sys, io);
+    if (!repo) return undefined;
+    if (repo.file) return existing(repo.fullName, moved);
+    return { moved, target: await repoTarget(repo, proxyUrl, sys, () => createKitRepo(sys, { name: repo.name, proxyUrl })) };
+  }
+}
+
+async function newFilePlace(sys: Sys, io: CliIO): Promise<NewPlace | undefined> {
+  // 另一台先改用文件、传过来的
+  for (const { path, bundle } of await findDownloadedKits(sys)) {
+    const known = await readSyncedKit(sys, bundlePlace(bundle));
+    if (!compareBundle(bundle, known?.versions).isNew) continue;
+    tellFile(path, bundle, io);
+    const own = await ownFile(path, undefined, sys);
+    return { moved: { end: "已改用文件", detail: await shortPath(own, sys) }, address: path, source: bundle, own };
+  }
+  const path = await kitFilePath(sys);
+  const old = await readBundle(sys, path);
+  if (old === "newer") {
+    io.err(`✗ ${await shortPath(path, sys)} 是新版 kp 保存的，运行 kp update 升级后再试。`);
+    return undefined;
+  }
+  const known = old && (await readSyncedKit(sys, bundlePlace(old)));
+  // 以前用文件时留下的：里面有别的内容时先备份再换
+  const target = await fileTargetAt(path, old, old && addVersion(known?.versions, old), sys, replaceKitFile);
+  return { moved: { end: "已改用文件", detail: target.label }, target };
+}
+
+/** 清单文件里是 JSON；存到仓库时和平时一样写成 kit.yaml、settings.json */
+const asFiles = ({ kit, settings }: KitText): KitText => ({ kit: formatManifest(parseManifest(kit, "清单").manifest!), ...(settings !== undefined && { settings: formatStored(parseSettings(settings) ?? []) }) });
+
+const describeText = ({ kit, settings }: KitText) => describeKit(parseManifest(kit, "清单").manifest!, settings);
+
+/** 换不成时：账号换过就换回去，仍然用原来的地方 */
+async function stayPut(login: string | undefined, memo: NetCheckMemo, sys: Sys, io: CliIO): Promise<void> {
+  if (login !== undefined && memo.switched) {
+    const now = await currentAccount(sys, { proxyUrl: memo.proxyUrl });
+    if (now.ok && now.login !== login && (await switchGhAccount(sys, login)) === undefined) memo.switched = false;
+  }
+  io.out("没有换地方，仍然用原来的清单。", { end: "没有换地方", detail: "仍然用原来的清单", tone: "idle" });
+}
+
+/** 新地方还没有清单、也没有别的变化要存：整份存过去，同步的记录也带过去 */
+async function copyKit(from: KitText, record: SyncedKit, { target, moved }: NewPlace & { target: SaveTarget }, sys: Sys, io: CliIO): Promise<boolean> {
+  const problem = await withBusy(io, "正在保存…", () => target.save(asFiles(from)));
+  if (problem !== undefined) {
+    io.err(`✗ ${problem}`);
+    return false;
+  }
+  const { versions: _, ...rest } = record;
+  await saveSyncedKit(sys, { ...rest, place: target.syncedAs, kit: from.kit, ...(target.versions && { versions: target.versions }) });
+  await saveLastManifest(sys, target.ref);
+  tellCopied(from, target, [], io);
+  tellMoved(moved, false, [], io);
+  return true;
+}
+
+/** 整份存过去的那一步；ticked 是同时存的本机变化 */
+function tellCopied(from: KitText, target: SaveTarget, ticked: LocalChange[], io: CliIO): void {
+  const isFile = target.place === "file";
+  const lines = [`✓ ${isFile ? "GitHub 上的清单" : "原来的清单"}   ${describeText(from)}`, ...doneLines(ticked.filter((r) => r.type !== "gone"))];
+  io.out(lines.join("\n"), { step: isFile ? "保存成文件" : "保存到 GitHub", detail: isFile ? undefined : target.name, lines });
+}
+
+function tellMoved({ end, detail }: Moved, left: boolean, lines: string[], io: CliIO): void {
+  io.out([`✓ ${end}${detail === undefined ? "" : `：${detail}`}`, ...lines].join("\n"), { end: left ? `${end}，还有几项没有处理` : end, detail, tone: left ? "warn" : "ok", lines });
+}
+
+/** 原来那份清单里、本机以前没装或卸载过的；没装成功的除外 */
+function declinedIn({ from, record }: Join): string[] {
+  const { packages, runtimes, tools } = parseManifest(from.kit, "清单").manifest!;
+  const all = [...Object.keys(packages).map((k) => `packages:${k}`), ...Object.keys(runtimes).map((k) => `runtimes:${k}`), ...Object.keys(tools).map((k) => `tools:${k}`)];
+  return [...new Set([...all, ...(record?.gone ?? [])])].filter((k) => !record?.failed?.includes(k));
 }
 
 /** 一页里「选择传来的文件…」那一行 */
@@ -2148,7 +2388,7 @@ function sinceShared(synced: SyncedKit, bundle: KitBundle): SyncedKit {
 
 /** 还原、保存、从清单删除放在一页里选，然后先还原、再保存 */
 async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean; dir?: string; command: string }, last: string | undefined, memo: NetCheckMemo, sys: Sys, io: CliIO): Promise<number> {
-  const { target, source, twoWay, only = "both" } = input;
+  const { target, source, twoWay, only = "both", join } = input;
   const { yes, dryRun, dir } = flags;
   const canAskUser = io.isInteractive?.() !== false && !yes && !dryRun;
   const screen = canAskUser ? io.screen : undefined;
@@ -2161,6 +2401,8 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
   }
   const versions = typeof source === "string" ? undefined : addVersion(known?.versions, source);
   const synced = known && typeof source !== "string" ? sinceShared(known, source) : known;
+  // 第一次用这个地方时没有记录：原来那份里有、本机没装的，都是用户以前没装或卸载过的
+  const forInstall: SyncedKit | undefined = synced ?? (join && { place, kit: EMPTY_KIT, gone: declinedIn(join) });
   const baseSettings = synced?.settings ?? (await settingsSyncedWith(sys, place));
 
   // 不能提问又没加 --yes 时，下面会说明并停下，不用看设置
@@ -2197,7 +2439,7 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
       ...(synced && { known: parseManifest(synced.kit, "清单").manifest }),
       settings: record?.settings ?? baseSettings,
     };
-    const plan = await planLocalChanges(saveTo, scans, sys);
+    const plan = await planLocalChanges(saveTo, scans, sys, join);
     if ("error" in plan) {
       io.err(`✗ ${plan.error}`);
       return undefined;
@@ -2224,11 +2466,13 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
   let waiting: string[] = [];
   /** 两边都改过、这次没有选的 */
   let open: string[] = [];
+  /** 要整份存过去的新地方 */
+  let move: (NewPlace & { target: SaveTarget }) | undefined;
   const selection = () => ({ skipped: sync.skipped, installing: sync.installing, place, base: baseSettings });
   const sync: SyncContext = {
     memo,
     command: flags.command,
-    synced,
+    synced: forInstall,
     hasSettings: Boolean(settings),
     skipped: [],
     installing: [],
@@ -2263,7 +2507,11 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
           failed: synced?.failed ?? [],
           twoWay,
           only,
+          join,
         });
+        const quiet = more.length === 0;
+        const places = twoWay && !join ? placeRows(typeof source !== "string", memo.login) : [];
+        if (typeof source === "string") more.push(...places);
         const settingOf = new Map(found.rows.map((r) => [settingKey(r), r]));
         const chosenSettings = (ticked: Set<string>) => found.rows.filter((r) => ticked.has(settingKey(r)) || ticked.has(tied.get(settingKey(r)) ?? ""));
         let ticked = new Set<string>();
@@ -2274,8 +2522,9 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
           const has = (side: SyncRow["side"]) => rows.some((r) => r.on && r.side === side);
           const fresh = rows.some((r) => r.on || r.section === "conflict" || r.section === "remove");
           if (byFile) rows.push({ key: PICK_FILE, side: "remove", section: "remove", group: "没有找到新的清单文件", name: "选择文件", detail: "从其他电脑传来的", on: false });
+          if (typeof source !== "string") rows.push(...places);
           const answer = await pickSync(screen, {
-            title: !twoWay ? "选择要还原的内容" : !fresh ? "没有新的变化，这些还没有同步" : has("restore") && has("save") ? "清单和本机都有变化" : has("restore") ? "清单有更新" : has("save") ? "本机有变化" : "有几项需要你选择",
+            title: join ? join.title : !twoWay ? "选择要还原的内容" : !fresh ? "没有新的变化，这些还没有同步" : has("restore") && has("save") ? "清单和本机都有变化" : has("restore") ? "清单有更新" : has("save") ? "本机有变化" : "有几项需要你选择",
             rows,
             more,
             enter: twoWay ? "同步" : "还原",
@@ -2296,8 +2545,17 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
           if (!answer) return "cancel";
           ticked = new Set(answer.map((r) => r.key));
           if (ticked.has(PICK_FILE)) {
-            sync.pickFile = true;
+            sync.next = input.other ?? (() => pickAnother());
             return "cancel";
+          }
+          const entry = (["github", "account", "file"] as const).find((kind) => ticked.has(placeKey(kind)));
+          if (entry) {
+            const found = await findNewPlace(entry, last, memo, sys, io);
+            if (found?.target) move = { ...found, target: found.target };
+            else {
+              sync.next = () => (found ? joinPlace(found) : stay().then(() => 0));
+              return "cancel";
+            }
           }
           pageShown = true;
         }
@@ -2311,7 +2569,7 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
           seen: new Set(rows.map((r) => r.key)),
           later: [...settingOf].flatMap(([key, r]) => (rows.some((o) => o.key === key && o.section === "restore") && !ticked.has(key) ? [laterRestore(r)] : [])),
         };
-        if (twoWay) sync.nothing = rows.length > 0 ? "" : more.length === 0 ? "✓ 软件和设置都和清单一致" : typeof source === "string" ? "✓ 没有新的变化" : "";
+        if (twoWay) sync.nothing = rows.length > 0 || join ? "" : quiet ? "✓ 软件和设置都和清单一致" : typeof source === "string" ? "✓ 没有新的变化" : "";
         return install.rows.filter((r) => !ticked.has(installKey(r.step))).map((r) => r.step);
       },
     }),
@@ -2330,14 +2588,28 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
     if (would.length > 0) io.out(`会存到清单的本机变化：${changeNames(would)}`);
     return exitCode;
   }
+  const oldKit = (): KitText => (saveTo ? { kit: saveTo.file!.text, ...(saveTo.settings && { settings: saveTo.settings.text }) } : { kit: sync.kit! });
+  const stay = () => stayPut(memo.login, memo, sys, io);
+  /** 新地方已经有清单：先对一遍，确认了才算换过去 */
+  const joinPlace = async (found: NewPlace & { target?: undefined }): Promise<number> => {
+    const isFile = typeof found.source !== "string";
+    const kept = await readSyncedKit(sys, place);
+    const had = typeof source === "string" ? "原清单有" : "原文件有";
+    const code = await runSync(
+      { target: found.address, source: found.source, twoWay: true, received: true, own: found.own, join: { from: oldKit(), record: kept, title: `和${isFile ? "文件里" : " GitHub 上"}的清单对一遍`, lacks: isFile ? "文件里没有" : "GitHub 上没有", had, moved: found.moved } },
+      flags, last, memo, sys, io,
+    );
+    if ((await readLastManifest(sys))?.toLowerCase() === last?.toLowerCase()) await stay();
+    return code;
+  };
   const pickAnother = async (): Promise<number> => {
     const found = await chooseKitFile(source as KitBundle, false, sys, io);
     if (typeof found === "number") return found;
     return runSync({ target: found.path, source: found.bundle, twoWay: found.bundle.id === (source as KitBundle).id, received: true, own: await ownFile(found.path, input.own, sys), only }, flags, last, {}, sys, io);
   };
-  if (sync.pickFile) {
+  if (sync.next) {
     await saveLastManifest(sys, last);
-    return input.other ? input.other() : pickAnother();
+    return sync.next();
   }
   if (sync.cancelled || !sync.loaded || !sync.failed) {
     // 没有做完：仍然用原来的清单，下次还会列出来
@@ -2369,6 +2641,8 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
 
   /** 画面最后的一步：做完了没有，还有什么要用户做 */
   const finishPage = (code: number, left: boolean) => {
+    const moved = move?.moved ?? join?.moved;
+    if (moved) return tellMoved(moved, code !== 0 || left, sync.closing, io);
     if (!screen || !pageShown || (twoWay && picked!.local.size === 0)) return;
     const what = twoWay ? "同步" : "还原";
     const tone: Tone = code !== 0 || left ? "warn" : "ok";
@@ -2389,23 +2663,25 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
   const all = [...plan.rows, ...plan.hidden, ...plan.removable];
   const ticked = all.filter((r) => picked?.local.has(localKey(r)));
   const { plan: next, remember } = plan.merge(ticked, new Set([...(picked?.seen ?? [])].filter((k) => !k.startsWith("restore:"))));
-  if (ticked.length > 0) {
-    const problem = await withBusy(io, "正在保存…", () => plan.target.save(next.next));
+  // 换地方时整份存到新地方，原来的不再更新
+  const dest = move ? { ...move.target, record: plan.target.record } : plan.target;
+  if (move || ticked.length > 0) {
+    const problem = await withBusy(io, "正在保存…", () => (move ? move.target.save(asFiles(next.next)) : plan.target.save(next.next)));
     if (problem !== undefined) {
       io.err(`✗ ${problem}`);
+      if (move) await stay();
       return 1;
     }
   }
-  await rememberSaved(sys, plan.target, remember);
-  if (ticked.length > 0) {
-    const cloud = cloudFolder(sys, plan.target.ref);
+  await rememberSaved(sys, { ...dest, versions: (move ?? plan).target.versions }, remember);
+  if (move) tellCopied(oldKit(), move.target, ticked, io);
+  else if (ticked.length > 0) {
     const [saved, removed] = [ticked.filter((r) => r.type !== "gone"), ticked.filter((r) => r.type === "gone")];
     const looks = [...(saved.length > 0 ? [{ step: "保存到清单", lines: doneLines(saved) }] : []), ...(removed.length > 0 ? [{ step: "从清单删除", lines: doneLines(removed) }] : [])];
-    io.out(savedText(plan.target, ticked, cloud), looks[0]);
+    io.out(savedText(ticked), looks[0]);
     if (looks[1]) io.screen?.step(looks[1].step), io.screen?.print(looks[1].lines.map((l) => paint(l)));
-    sync.closing.push(...nextStep(plan.target, cloud));
   } else if (!picked && twoWay && plan.rows.length > 0) io.out(`本机有 ${plan.rows.length} 项变化没有存到清单，运行 kp sync 选择`);
-  if (pageShown && twoWay && picked!.local.size === 0) io.out("没有改动。", { end: "没有改动", tone: "idle" });
+  if (pageShown && twoWay && !move && !join && picked!.local.size === 0) io.out("没有改动。", { end: "没有改动", tone: "idle" });
   // 免得以为已经完全一致
   if (open.length > 0) {
     const text = `! 还没有同步：${names(open)}（两边都改过，下次再选）`;
@@ -2420,9 +2696,14 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
   finishPage(code, open.length > 0);
   // 没有新文件时，文件可能放在别处，只有用户知道
   if (screen && twoWay && typeof source !== "string" && !input.received && !pageShown) {
-    const rows = [{ name: "结束", more: false }, { name: "选择文件", more: true }];
+    const rows = [{ name: "结束", go: "" }, { name: "选择文件", detail: "从其他电脑传来的", go: "file" }, { name: "改用 GitHub", detail: "不用再传文件", go: "github" }];
     const row = await chooseOne("没有找到新的清单文件", rows, rows[0]!, "确定", io);
-    if (row?.more) return pickAnother();
+    if (row?.go === "file") return pickAnother();
+    if (row?.go === "github") {
+      const found = await findNewPlace("github", last, memo, sys, io);
+      if (found && !found.target) return joinPlace(found);
+      if (!found?.target || !(await copyKit(oldKit(), (await readSyncedKit(sys, place))!, { ...found, target: found.target }, sys, io))) await stay();
+    }
   }
   return code;
 }
@@ -2445,7 +2726,7 @@ async function pickKitRepo(repos: KitRepo[], canSwitch: boolean, last: string | 
 }
 
 /** 登录 GitHub 并找到清单仓库；switchFirst：先换账号。不能继续时返回退出码 */
-async function findGitHubKit(options: { yes: boolean; dryRun: boolean; canSwitch: boolean; switchFirst: boolean }, memo: NetCheckMemo, sys: Sys, io: CliIO): Promise<KitRepo | number> {
+async function findGitHubKit(options: { yes: boolean; dryRun: boolean; canSwitch: boolean; switchFirst: boolean; /** 清单在别的账号下、用户选了改用现在的账号 */ moveHere?: () => Promise<number> }, memo: NetCheckMemo, sys: Sys, io: CliIO): Promise<KitRepo | number> {
   const { yes, dryRun, canSwitch } = options;
   if (!(await withBusy(io, "正在检查网络…", () => ensureGitHubReachable(sys, memo, false)))) {
     io.err(formatGitHubCheckResult(memo.failure!, "kp sync"));
@@ -2476,6 +2757,27 @@ async function findGitHubKit(options: { yes: boolean; dryRun: boolean; canSwitch
       return 1;
     }
     const { account, repos } = found;
+    memo.login = account.login;
+    // 清单在别的账号下：可能是在别处换过 gh 的账号
+    const owner = last !== undefined && isGitHubRef(last) ? last.slice("github:".length).split("/")[0]! : undefined;
+    if (options.moveHere && owner !== undefined && owner.toLowerCase() !== account.login.toLowerCase() && !repos.some((r) => `github:${r.fullName}`.toLowerCase() === last!.toLowerCase())) {
+      const rows = [{ name: `换回 ${owner}`, back: true }, { name: `改用 ${account.login} 的清单`, back: false }];
+      const row = await chooseOne(`现在登录的是 ${account.login}，清单在 ${owner} 下`, rows, rows[0]!, "确定", io);
+      if (!row) {
+        io.out(CANCELLED, cancelledLook(CANCELLED));
+        return 0;
+      }
+      if (!row.back) return options.moveHere();
+      const { logins } = await listGhAccounts(sys, memo.proxyUrl);
+      const saved = logins.find((l) => l.toLowerCase() === owner.toLowerCase());
+      const error = saved === undefined ? void (await runGhLogin(sys, memo.proxyUrl)) : await switchGhAccount(sys, saved);
+      if (error) {
+        io.err(`✗ 没有换成 ${owner}：${error}`);
+        return 1;
+      }
+      memo.switched = true;
+      continue;
+    }
     if (from !== undefined && account.login !== from) memo.switched = true;
     from = account.login;
     if (repos.length === 0) {
@@ -2641,6 +2943,18 @@ async function handleSync(args: string[], sys: Sys, io: CliIO, byHand = false): 
   const flags = { yes, dryRun, dir, command: given === undefined ? "kp sync" : `kp sync ${quoteArg(given)}` };
   const run = (input: SyncInput) => runSync({ ...input, only }, flags, last, memo, sys, io);
   const other = () => handleSync(args, sys, io, true);
+  /** 原来的账号读不到了：用本机记着的那份清单接着换 */
+  const moveHere = async (): Promise<number> => {
+    const record = (await readSyncedKit(sys, last!))!;
+    const from: KitText = { kit: record.kit, ...(record.settings && { settings: formatStored(record.settings) }) };
+    const found = await findNewPlace("github", last, memo, sys, io, true);
+    if (found?.target) return (await copyKit(from, record, { ...found, target: found.target }, sys, io)) ? 0 : 1;
+    if (!found) {
+      await stayPut(undefined, memo, sys, io);
+      return 1;
+    }
+    return run({ target: found.address, source: found.source, twoWay: true, join: { from, record, title: "和 GitHub 上的清单对一遍", lacks: "GitHub 上没有", had: "原清单有", moved: found.moved } });
+  };
 
   // 选好了还没保存的要接着保存
   const hasDraft = given === undefined && interactive && (await readInitDraft(sys)) !== undefined;
@@ -2732,7 +3046,7 @@ async function handleSync(args: string[], sys: Sys, io: CliIO, byHand = false): 
     return 1;
   }
   // 自己找到的不再问是不是这个账号
-  const repo = await findGitHubKit({ yes, dryRun, canSwitch: canAskUser && !foundOnline, switchFirst: place === "account" }, memo, sys, io);
+  const repo = await findGitHubKit({ yes, dryRun, canSwitch: canAskUser && !foundOnline, switchFirst: place === "account", ...(canAskUser && usedRepo !== undefined && { moveHere }) }, memo, sys, io);
   if (typeof repo === "number") return repo;
   // 选的是别的仓库（如换了账号）时只还原
   return run({ target: `github:${repo.fullName}`, source: repo.fullName, twoWay: usedRepo !== undefined && repo.fullName.toLowerCase() === usedRepo.toLowerCase(), ...(foundOnline && { other }) });

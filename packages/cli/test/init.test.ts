@@ -1280,7 +1280,7 @@ describe("两台电脑用文件来回传", () => {
     // b 没有运行过 init，直接 kp sync 就能存
     const saved = await kp(b, ["sync"], {});
     expect(saved.syncPage).toMatch(/^  本机有变化\n+  保存到清单\n❯ ● Zed 的设置 +改过\n/);
-    expect(saved.text).toContain("✓ 已保存到清单：Zed 的设置\n下一步：把 文档\\kitport.json 传到另一台电脑");
+    expect(saved.text).toContain("✓ 已保存到清单：Zed 的设置");
     // a 不用选文件，「下载」里的自己会找到
     expect(await receive(a, b)).toMatch(/^  清单有更新\n+  还原到本机\n❯ ● Zed 的设置 +其他电脑改过\n/);
     expect(await themeOf(a)).toBe("B 改的");
