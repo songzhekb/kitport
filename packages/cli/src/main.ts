@@ -1,4 +1,5 @@
 import { createInterface } from "node:readline/promises";
+import { isDeepStrictEqual } from "node:util";
 import {
   addInstalled,
   blockedNames,
@@ -61,6 +62,8 @@ import {
   formatBundle,
   kitFilePath,
   pickKitFile,
+  ADDED,
+  GONE,
   defaultsOff,
   failedKey,
   formatOff,
@@ -72,6 +75,16 @@ import {
   saveKitFileDir,
   writeKitFile,
   type KitBundle,
+  type KitVersion,
+  addVersion,
+  cloudFolder,
+  compareBundle,
+  downloadsDir,
+  findDownloadedKits,
+  findKitFiles,
+  knownVersions,
+  parseBundle,
+  readLastFileId,
   readInitDraft,
   saveSyncedKit,
   settingsSyncedWith,
@@ -79,6 +92,7 @@ import {
   forgetSyncedApps,
   readInstallDir,
   saveInstallDir,
+  saveVaultChoices,
   saveVaultsSeen,
   appsRoot,
   checkDrive,
@@ -88,6 +102,8 @@ import {
   pickFolder,
   mergeManifests,
   mergeSettings,
+  ownItems,
+  sameMajor,
   removeFromManifest,
   removeFromSettings,
   formatStored,
@@ -106,6 +122,7 @@ import {
   type StoredAppSettings,
   systemDrive,
   readInstalled,
+  readLastAction,
   readLastManifest,
   readVaultHistory,
   removeInstalled,
@@ -117,6 +134,7 @@ import {
   reviewRows,
   saveInitDraft,
   saveKitFiles,
+  saveLastAction,
   saveLastManifest,
   saveSyncedSettings,
   addStoreApps,
@@ -165,22 +183,28 @@ import {
 import { pickReset, showResetProgress } from "./reset-view.ts";
 import { pickInstall, showInstallProgress, type InstallProgressView } from "./apply-view.ts";
 import { checkLines } from "./check-view.ts";
-import { compareSettings, pendingTodos, prepareSettings, todoText, type Restore } from "./settings-sync.ts";
-import { choiceIdOf, choicesOf, pickApps, pickAsBefore, pickEnvironment, pickRemovals, pickReplacements, presentOf, scanLines, settingsLines, settingsName, type Choices, type EnvironmentPick, type Fresh, type Picked } from "./scan-view.ts";
-import { createScreen, paint, stripColor, type Screen } from "./screen.ts";
-import { pickOne, startSpinner, type ChoiceRow } from "./views.ts";
+import { compareSettings, pendingTodos, prepareSettings, todoText, type Restore, type RestoreRow } from "./settings-sync.ts";
+import { changeNames, localChanges, type LocalChange } from "./push-view.ts";
+import { pickSync, type SyncRow } from "./sync-page.ts";
+import { installKey, localKey, settingKey, syncRows, type Direction, type InstallRow } from "./sync-rows.ts";
+import { choiceIdOf, choicesOf, scannedItems, pickAsBefore, pickKit, pickRemovals, pickReplacements, presentOf, scanLines, settingsLines, settingsName, type Choices, type EnvironmentPick, type Fresh, type Picked } from "./scan-view.ts";
+import { createScreen, padTo, paint, stripColor, type Look, type Screen, type Tone } from "./screen.ts";
+import { columnWidth, pickOne, startSpinner, type ChoiceRow, type Note } from "./views.ts";
 
 const MANIFEST_GUIDE = "https://github.com/songzhekb/kitport/blob/main/docs/manifest.md";
 
 const HELP = `kitport ${VERSION}
-  kp init          保存本机的软件、开发环境和软件设置，存成文件或存到 GitHub
-    --dry-run      只看会记录什么，不保存
-  kp sync [文件]   在其他电脑上按清单安装，并还原软件设置（确认后才改动）
-  kp apply [清单]  安装清单里的内容（先列出来，确认后才安装）
+  kp sync [文件]   保存或还原软件和设置，以后用它同步
+    --save         只保存本机的变化
+    --restore      只还原到本机
+    --choose       重新选择要同步什么、存在哪里
+    --dry-run      只看会改什么，不改动
+    --yes          不提问，只还原，不保存
+    --dir 位置     换安装位置并记住，如 D 或 D:\\Tools
+  kp apply [清单]  按团队清单安装（先列出来，确认后才安装）
     --dev-only     只装开发工具，不装软件
     --dry-run      只看会装什么，不安装
     --yes          不提问，直接安装
-    --dir 位置     换安装位置并记住，如 D 或 D:\\Tools（kp sync 也可以用）
   kp check [清单]  检查本机和清单是否一致
   kp update        升级 kp 本身
   kp uninstall     卸载 kp，装过的软件默认保留
@@ -188,7 +212,8 @@ const HELP = `kitport ${VERSION}
 清单怎么写：${MANIFEST_GUIDE}`;
 
 export interface CliIO {
-  out: (text: string) => void;
+  /** look：在终端画面里换成这个样子 */
+  out: (text: string, look?: Look) => void;
   err: (text: string) => void;
   /** 向用户提问并返回输入的文字；未提供时从标准输入读取 */
   ask?: (prompt: string) => Promise<string>;
@@ -216,15 +241,24 @@ function styled(stream: NodeJS.WriteStream, text: string): string {
 }
 
 const defaultIO: CliIO = {
-  out: (text) => {
-    console.log(styled(process.stdout, text));
-    defaultIO.screen?.wrote();
+  out: (text, look) => {
+    const { screen } = defaultIO;
+    if (!screen) return console.log(styled(process.stdout, text));
+    if (look?.step !== undefined) screen.step(look.step, look.detail);
+    if (look?.end !== undefined) screen.end(look.end, look.detail, look.tone);
+    const lines = look ? (look.lines ?? (look.step === undefined && look.end === undefined ? [text] : [])) : [text];
+    if (lines.length > 0) screen.print(paint(lines.join("\n"), screen.columns() - 2).split("\n"));
   },
   err: (text) => {
+    const { screen } = defaultIO;
+    if (screen && process.stderr.isTTY) return screen.print(paint(text, screen.columns() - 2).split("\n"));
     console.error(styled(process.stderr, text));
-    defaultIO.screen?.wrote();
+    screen?.wrote();
   },
-  ask: (prompt) => defaultAsk(styled(process.stdout, prompt)),
+  ask: (prompt) => {
+    const text = styled(process.stdout, prompt);
+    return defaultAsk(defaultIO.screen?.indent(text) ?? text);
+  },
   isInteractive: () => process.stdin.isTTY === true,
   // 只在终端里显示；输出到文件时会留下一堆控制符
   status: process.stderr.isTTY ? (text) => process.stderr.write(`\r\x1b[2K${text ?? ""}`) : undefined,
@@ -243,7 +277,7 @@ async function resolveTarget(target: string | undefined, command: "apply" | "che
   }
   const last = await readLastManifest(sys);
   if (last) return last;
-  io.err(`请写上清单，例如 kp ${command} owner/repo 或 kp ${command} kit.yaml\n还没有清单？运行 kp init 生成一份，或参考示例自己写：${MANIFEST_GUIDE}`);
+  io.err(`请写上清单，例如 kp ${command} owner/repo 或 kp ${command} kit.yaml\n还没有清单？运行 kp sync 生成一份，或参考示例自己写：${MANIFEST_GUIDE}`);
   return undefined;
 }
 
@@ -277,6 +311,7 @@ async function askUntilValid<T>(prompt: string, parse: (answer: string) => T | u
 
 const SCANNING = "正在扫描本机…";
 const CANCELLED = "已取消，本机没有改动。";
+const cancelledLook = (text: string): Look => ({ end: "已取消", tone: "idle", detail: text.replace(/^已取消，|。$/g, "") });
 
 /** fallback：直接回车时的回答 */
 async function confirm(prompt: string, io: CliIO, fallback = true): Promise<boolean> {
@@ -401,10 +436,13 @@ async function withInstallProgress<T>(
   steps: InstallStep[],
   io: CliIO,
   run: (progress: ProgressSink) => Promise<T>,
+  /** 前面已经有标题时不用再写 */
+  step: string | undefined = "安装",
 ): Promise<T> {
   const total = countInstallActions(depsPlan) + steps.length;
   // 只改 PATH 时没有要显示的项
   if (!io.screen || total === 0) return run(new InstallProgress(total, { line: io.err, status: io.status }));
+  if (step) io.screen.step(step);
   const view: InstallProgressView = showInstallProgress(depNames(depsPlan), steps, io.screen);
   try {
     return await run(view);
@@ -469,16 +507,16 @@ async function setUpGitHubAccess(command: string, why: string, yes: boolean, mem
       io.err(`✗ ${plan.blocker}`);
       return 1;
     }
-    io.screen?.section();
-    io.out(`${why}，要先安装 ${plan.actions.map((a) => `${a.label}（${a.detail}）`).join("、")}`);
+    const text = `${why}，要先安装 ${plan.actions.map((a) => `${a.label}（${a.detail}）`).join("、")}`;
+    io.out(text, { step: "登录 GitHub", lines: [text] });
     if (!yes) {
       if (!canAsk(command, io)) return 1;
       if (!(await confirm("安装并登录？[Y/n] ", io))) {
-        io.out(CANCELLED);
+        io.out(CANCELLED, cancelledLook(CANCELLED));
         return 0;
       }
     }
-    const result = await withInstallProgress(plan, [], io, (progress) => executeDepsPlan(plan, sys, { proxyUrl: memo.proxyUrl, progress }));
+    const result = await withInstallProgress(plan, [], io, (progress) => executeDepsPlan(plan, sys, { proxyUrl: memo.proxyUrl, progress }), "");
     if (!result.ok) {
       // 没有画面时，进度里已经写了原因
       if (io.screen) io.err(formatDepsProblems(result));
@@ -588,6 +626,16 @@ interface SyncContext {
   failedApps: string[];
   /** 哪一份清单，见 SyncedKit.place */
   place: string;
+  /** 有画面时：和要还原的设置、本机的变化放在一页里选。返回不装的；cancel 是整个取消 */
+  choose?: (install: InstallRows) => Promise<InstallStep[] | "cancel">;
+  /** 什么都不用做时说的话；没有时写「软件和开发环境都已装好」 */
+  nothing?: string;
+  /** 本机有没有装过东西：装了要重新扫描 */
+  changed?: boolean;
+  /** 全部做完后再告诉用户的，如重新打开终端 */
+  closing: string[];
+  /** 停下来先选文件，不说「已取消」 */
+  pickFile?: boolean;
   /** 用户取消勾选的软件 */
   skipped: string[];
   /** 这次要安装的软件 */
@@ -596,6 +644,16 @@ interface SyncContext {
   askSettings: () => Promise<"cancel" | undefined>;
   /** 用户在确认时取消了：后面的软件设置也不动 */
   cancelled?: boolean;
+}
+
+/** 可以装的，给一页同步用 */
+interface InstallRows {
+  rows: InstallRow[];
+  /** 如 zed */
+  appOf: (step: InstallStep) => string | undefined;
+  offline: boolean;
+  /** 跳过这些时要告诉用户的 */
+  notes: (skipped: InstallStep[]) => Note[];
 }
 
 /** 取出 --dir D:\Tools（也可以写 --dir=…）；后面没写时 dir 为空字符串 */
@@ -710,7 +768,10 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
   const memo: NetCheckMemo = sync?.memo ?? {};
   memo.recordsBefore ??= (await readInstalled(sys)).length;
   const cancel = async (): Promise<number> => {
-    io.out(await cancelledText(memo, sys));
+    if (!sync?.pickFile) {
+      const text = await cancelledText(memo, sys);
+      io.out(text, cancelledLook(text));
+    }
     if (sync) sync.cancelled = true;
     return 0;
   };
@@ -831,12 +892,32 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
   const skipAll = (steps: InstallStep[]) => {
     sync?.skipped.push(...appKeys(steps));
     noteFailed([]);
-    io.out("没有安装软件。");
+    if (!sync?.choose) io.out("没有安装软件。");
     return 0;
+  };
+  const installNotes = (skip: InstallStep[]): Note[] => {
+    const next = makePlans(withoutSteps(manifest, skip));
+    return [...(installDir ? placesIn(installDir, movableIn(listInstallSteps(next.plan))) : []), ...reviewNotes(next.plan, next.depsPlan)].map((n) => ({ ...n, warn: n.text.startsWith("⚠") }));
   };
   // 有画面时，勾选页和进度里会列出要装的内容，不重复输出
   const canPick = willPick && planned.length > 0;
-  if (canPick) {
+  if (willPick && sync?.choose) {
+    const skipped = await sync.choose({
+      rows: (planned.length > 0 ? reviewRows(plan, off, hideSource).rows : []).map((r) => {
+        const reason = off.find((o) => failedKey(o.step) === failedKey(r.step))?.reason;
+        // 其他电脑新加的列在页面里，默认勾选
+        if (reason === ADDED) return { ...r, off: false };
+        return reason === undefined || reason === GONE ? r : { ...r, inUse: true };
+      }),
+      appOf: (step) => appKeys([step])[0],
+      offline,
+      notes: (skip) => installNotes(skip),
+    });
+    if (skipped === "cancel") return cancel();
+    if (offline) postponed = skipped.filter((s) => s.kind !== "package" && !isOff(s)).map(failedKey);
+    if (planned.length > 0 && skipped.length === planned.length) return skipAll(skipped);
+    if (skipped.length > 0) leaveOut(skipped);
+  } else if (canPick) {
     const review = reviewRows(plan, off, hideSource);
     const skipped = await pickInstall(
       {
@@ -845,10 +926,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
         allowEmpty: sync !== undefined || planned.every((s) => isOff(s) || (offline && s.kind !== "package")),
         hasSettings: sync?.hasSettings,
         offline,
-        notes: (skip) => {
-          const next = makePlans(withoutSteps(manifest, skip));
-          return [...(installDir ? placesIn(installDir, movableIn(listInstallSteps(next.plan))) : []), ...reviewNotes(next.plan, next.depsPlan)].map((n) => ({ ...n, warn: n.text.startsWith("⚠") }));
-        },
+        notes: installNotes,
       },
       screen,
     );
@@ -870,8 +948,9 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
   if (depsPlan.actions.length === 0 && listInstallSteps(plan).length === 0) {
     const report = await checkActualVersions(manifest, machine, deps.miseShimsDir, sys, io);
     const shadowed = report && formatShadowedVersions(report);
+    const nothing = sync ? (sync.nothing ?? "✓ 软件和开发环境都已装好。") : "✓ 本机和清单一致。";
     if (shadowed) io.out(`✓ 清单里的内容都已经装好。\n${shadowed}`);
-    else if (!report || report.ok) io.out(sync ? "✓ 软件和开发环境都已装好。" : "✓ 本机和清单一致。");
+    else if (!report || report.ok) nothing && io.out(nothing, { end: nothing.replace(/^✓ /, "") });
     else io.out("✓ 清单里的内容都已经装好。可以运行 kp check 确认实际用到的版本。");
     await offerAliasSettings(report, yes, sys, io);
     noteFailed([]);
@@ -909,6 +988,7 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
     if (installDir) io.out(placeNotes().map((n) => n.text).join("\n"));
   }
   noteInstalling();
+  if (sync) sync.changed = true;
   if ((await sync?.askSettings()) === "cancel") return cancel();
 
   // 要从 GitHub 下载东西时才检查：只改本地 PATH 不联网；winget 的软件来自各自的网站，下载失败的单独列出来
@@ -960,19 +1040,23 @@ async function handleApply(args: string[], sys: Sys, io: CliIO, sync?: SyncConte
   }
 
   const finish = async (results: InstallStepResult[], report: CheckReport | undefined) => {
-    io.out(
-      formatInstallSummary(
-          { results },
-          {
-            usable: report && usableVersions(report),
-            working: report && workingNames(results, report),
-            notice: reportNotice(report),
-            confirmed: report && isConfirmed(report),
-            backupDir: backupPath?.replace(/[\\/][^\\/]+$/, ""),
-            retryCommand: sync?.command,
-          },
-        ),
+    const text = formatInstallSummary(
+      { results },
+      {
+        usable: report && usableVersions(report),
+        working: report && workingNames(results, report),
+        notice: reportNotice(report),
+        confirmed: report && isConfirmed(report),
+        backupDir: backupPath?.replace(/[\\/][^\\/]+$/, ""),
+        retryCommand: sync?.command,
+      },
     );
+    const [first = "", ...others] = text.split("\n\n");
+    const ok = first.startsWith("✓");
+    const below = others.join("\n\n");
+    // kp sync 后面还有别的步骤：装好的上面已经列了，要做的事留到最后说
+    if (sync && ok && below) sync.closing.push(below);
+    io.out(text, sync ? { lines: ok ? [] : [text] } : { end: first.replace(/^[✓✗] /, ""), tone: ok ? "ok" : "warn", lines: below ? [below] : [] });
     await offerAliasSettings(report, yes, sys, io);
   };
 
@@ -1074,13 +1158,14 @@ async function removeApps(yes: boolean, command: string, sys: Sys, io: CliIO): P
       ? (await pickReset(choices, screen))?.flatMap((c) => c.items)
       : await askWhatToReset(recorded, choices, io);
     if (!picked) {
-      io.out(CANCELLED);
+      io.out(CANCELLED, cancelledLook(CANCELLED));
       return 0;
     }
   }
 
   const targets = picked;
   const chosen = inResetOrder(choices.filter((c) => targets.includes(c.items[0]!)), (c) => c.items[0]!);
+  screen?.step("删除");
   const view = screen && showResetProgress(chosen, screen);
   let results: ResetResult[];
   try {
@@ -1116,7 +1201,7 @@ async function handleUninstall(args: string[], sys: Sys, io: CliIO, scriptPath: 
     const count = (await readInstalled(sys)).filter((r) => r.kind === "package" || r.kind === "runtime" || r.kind === "tool").length;
     if (count === 0) {
       if (!(await confirm("卸载 kp？[Y/n] ", io))) {
-        io.out(CANCELLED);
+        io.out(CANCELLED, cancelledLook(CANCELLED));
         return 0;
       }
     } else {
@@ -1126,7 +1211,7 @@ async function handleUninstall(args: string[], sys: Sys, io: CliIO, scriptPath: 
       ];
       const row = await chooseOne("卸载 kp", rows, rows[0]!, "下一步", io);
       if (!row) {
-        io.out(CANCELLED);
+        io.out(CANCELLED, cancelledLook(CANCELLED));
         return 0;
       }
       if (row.apps) {
@@ -1142,16 +1227,15 @@ async function handleUninstall(args: string[], sys: Sys, io: CliIO, scriptPath: 
     }
   }
   const result = await withBusy(io, "正在卸载 kp…", () => uninstallKp(sys, home));
-  io.screen?.section();
   if (result.error) {
     io.err(`✗ 没有卸载：${result.error}`);
     return 1;
   }
-  io.out(`✓ 已卸载 kp${result.left ? `\n还有文件留在 ${result.left}，不需要的话可以自己删除。` : ""}`);
+  io.out(`✓ 已卸载 kp${result.left ? `\n还有文件留在 ${result.left}，不需要的话可以自己删除。` : ""}`, { end: "已卸载 kp", lines: result.left ? [`还有文件留在 ${result.left}，不需要的话可以自己删除。`] : [] });
   return 0;
 }
 
-/** 是不是自己的清单（kp init 存的），以后用 kp sync；团队清单用 kp apply。不联网 */
+/** 是不是自己的清单（kp sync 存的），以后用 kp sync；团队清单用 kp apply。不联网 */
 async function isOwnKit(ref: string, sys: Sys): Promise<boolean> {
   return isGitHubRef(ref) ? (await readSyncedKit(sys, ref)) !== undefined : typeof (await readBundle(sys, ref)) === "object";
 }
@@ -1209,16 +1293,18 @@ async function handleCheck(args: string[], sys: Sys, io: CliIO): Promise<number>
     };
   });
   const state = settings?.same ? "same" : settings && settings.lines.length > 0 ? "differ" : undefined;
-  if (io.screen) io.screen.print(checkLines(checkDetails(report, state), io.screen.columns()));
+  if (io.screen) {
+    const details = checkDetails(report, state);
+    io.screen.step("检查", details.source);
+    io.screen.print(checkLines(details, io.screen.columns() - 2));
+  }
   else io.out(formatCheckReport(report, state));
   if (settings && settings.lines.length > 0) {
-    io.screen?.section();
-    io.out(["设置和清单不同：", ...settings.lines].join("\n"));
+    io.out(["设置和清单不同：", ...settings.lines].join("\n"), { step: "设置和清单不同", lines: settings.lines });
   }
   const todos = await pendingTodos(sys);
   if (todos.length > 0) {
-    io.screen?.section();
-    io.out(todoText(todos).join("\n"));
+    io.out(todoText(todos).join("\n"), { step: "还要你自己做", lines: todos });
   }
   return report.ok ? 0 : 1;
 }
@@ -1226,11 +1312,15 @@ async function handleCheck(args: string[], sys: Sys, io: CliIO): Promise<number>
 /** 上次的选择，draft 是没保存的那次选的；都没有时为 undefined */
 async function lastChoices(sys: Sys, draft?: Choices): Promise<Choices | undefined> {
   const saved = await readInitChoices(sys);
-  if (!saved && !draft) return undefined;
+  return saved || draft ? { ...(await impliedChoices(sys)), ...saved, ...draft } : undefined;
+}
+
+/** 用户没有选过、但看得出来的 */
+async function impliedChoices(sys: Sys): Promise<Choices> {
   // 为了登录装的 gh 不是用户自己要的；从清单还原过设置的软件，以后也接着同步
   const gh: Choices = (await readInstalled(sys)).some((r) => r.kind === "gh") ? { "app:winget:github.cli": false } : {};
   const synced = Object.fromEntries((await readSyncedSettings(sys)).map((s) => [`settings:${s.app}`, true]));
-  return { ...gh, ...synced, ...saved, ...draft };
+  return { ...gh, ...synced };
 }
 
 /** 要写进仓库的文字。本机没有可以同步的设置时没有 settings：不动仓库里的 */
@@ -1250,9 +1340,8 @@ interface ChosenKit extends KitText {
 
 /** 选软件、版本和设置，last 是上次的选择；取消时返回 undefined */
 async function chooseKit(scan: AppScan, env: RuntimeScan, settings: SettingsScan, sys: Sys, screen: Screen, last?: Choices, now = last): Promise<ChosenKit | undefined> {
-  const apps = await pickApps(scan, env, screen, last, now);
-  const environment = apps && (await pickEnvironment(env, settings, scan, apps, screen, last, now));
-  return environment && toChosenKit(apps, environment, settings, choicesOf(scan, env, settings, apps, environment, last), sys);
+  const picked = await pickKit(scan, env, settings, screen, last, now);
+  return picked && toChosenKit(picked.apps, picked.environment, settings, choicesOf(scan, env, settings, picked.apps, picked.environment, last), sys);
 }
 
 function toChosenKit(apps: Picked<ScannedApp[]>, { versions, settings: chosen }: EnvironmentPick, settings: SettingsScan, choices: Choices, sys: Sys, addBack: string[] = []): ChosenKit {
@@ -1263,6 +1352,12 @@ function toChosenKit(apps: Picked<ScannedApp[]>, { versions, settings: chosen }:
     choices,
     addBack,
   };
+}
+
+/** 按每一项选没选，直接用扫描结果 */
+function kitFrom({ scan, env, settings }: Scans, choices: Choices, sys: Sys, addBack?: string[]): ChosenKit {
+  const { apps, environment } = pickAsBefore(scan, env, settings, choices);
+  return toChosenKit(apps, environment, settings, choices, sys, addBack);
 }
 
 const isEmptyKit = ({ kit, settings }: KitText) => {
@@ -1313,6 +1408,8 @@ interface SyncRecord {
   base?: Manifest;
   /** 其中本机存进去的 */
   prior?: Manifest;
+  /** 见 MergeOptions.known */
+  known?: Manifest;
   failed?: string[];
   gone?: string[];
   /** 本机运行过 kp sync */
@@ -1320,23 +1417,28 @@ interface SyncRecord {
   settings?: StoredAppSettings[];
   /** 本机存过哪些软件的设置 */
   priorSettings: string[];
+  /** 见 SyncedKit.later */
+  later?: string[];
 }
 
 /** ref 是清单地址；syncedAs 见 SyncedKit.place */
 async function readSyncRecord(sys: Sys, ref: string, syncedAs = ref): Promise<SyncRecord> {
   const synced = await readSyncedKit(sys, syncedAs);
-  const saved = await readInitChoices(sys);
+  const sameKit = synced !== undefined || (await readLastManifest(sys))?.toLowerCase() === ref.toLowerCase();
+  return { ...recordOf(synced, await readInitChoices(sys)), ...(sameKit && { settings: await settingsSyncedWith(sys, syncedAs) }) };
+}
+
+function recordOf(synced: SyncedKit | undefined, saved: Choices | undefined): SyncRecord {
   const parse = (text: string | undefined) => (text === undefined ? undefined : parseManifest(text, "清单").manifest);
   // 不记得选过什么时，没勾选不能当成用户取消的
   const prior = saved && parse(synced?.mine);
-  const sameKit = synced !== undefined || (await readLastManifest(sys))?.toLowerCase() === ref.toLowerCase();
   return {
     base: parse(synced?.kit),
     prior,
     failed: synced?.failed,
     gone: synced?.gone,
     synced: synced?.synced,
-    ...(sameKit && { settings: await settingsSyncedWith(sys, syncedAs) }),
+    later: synced?.later,
     priorSettings: prior ? Object.keys(saved!).flatMap((id) => (id.startsWith("settings:") && saved![id] ? [id.slice("settings:".length)] : [])) : [],
   };
 }
@@ -1355,6 +1457,8 @@ interface SaveTarget {
   file?: KitFile;
   settings?: KitFile;
   record: SyncRecord;
+  /** 文件方式：本机存过、读过的版本；存好以后加上新的 */
+  versions?: KitVersion[];
   /** 失败时返回原因 */
   save: (next: KitText) => Promise<string | undefined>;
 }
@@ -1386,10 +1490,12 @@ interface Extra {
   removals?: KitItem[];
   /** 用本机的换掉清单里的 */
   useMine: string[];
+  /** 双向时：这些不改，清单里保持原样（写法见 LocalChange.key）；只删 removals 里的，其他没选的都不算删除 */
+  skip?: string[];
 }
 
 /** 把本机的内容合并进已有的清单，再去掉取消勾选的和另外选的；仓库里的看不懂时返回原因，不能覆盖 */
-function mergeIntoRepo(chosen: ChosenKit, { scan, env, settings: scanned }: Scans, target: SaveTarget, { removals = [], useMine }: Extra): MergedKit | { error: string } {
+function mergeIntoRepo(chosen: ChosenKit, { scan, env, settings: scanned }: Scans, target: SaveTarget, { removals = [], useMine, skip }: Extra): MergedKit | { error: string } {
   const unreadable = (file: string) => ({ error: `看不懂${target.place === "file" ? ` ${target.label} ` : `仓库里的 ${file}`}，没有保存。可能是新版 kp 保存的，运行 kp update 升级后再试；如果手动改过，请检查格式。` });
   const old = target.file ? parseManifest(target.file.text, "清单").manifest : { schemaVersion: 1, packages: {}, runtimes: {}, tools: {} };
   if (!old) return unreadable("kit.yaml");
@@ -1399,19 +1505,21 @@ function mergeIntoRepo(chosen: ChosenKit, { scan, env, settings: scanned }: Scan
   const mine = (chosen.settings !== undefined && parseSettings(chosen.settings)) || [];
   const present = presentOf(scan, env, scanned);
   // 清单整份不在了，不能当成其他电脑逐项删掉的
-  const { base, prior, priorSettings, settings: baseSettings } = target.file ? target.record : { priorSettings: [] };
+  const { base, prior, known, priorSettings, settings: baseSettings } = target.file ? target.record : { priorSettings: [] };
   const idOf = (kind: KitItem["kind"], key: string) => choiceIdOf(kind, key, kit, scan) ?? `${kind}:${key}`;
   const addBack = (kind: KitItem["kind"], key: string) => chosen.addBack.includes(idOf(kind, key));
 
-  const merged = mergeManifests(old, kit, { base, prior, addBack });
-  const settings = mergeSettings(oldSettings, mine, { base: baseSettings, sameKit: base !== undefined && target.settings !== undefined, addBack, partial: present.partial, useMine });
+  const merged = mergeManifests(old, kit, { base, prior, known, addBack, skip: (kind, key) => skip?.includes(`${kind}:${key}`) === true });
+  const settings = mergeSettings(oldSettings, mine, { base: baseSettings, sameKit: base !== undefined && target.settings !== undefined, addBack, skip: skip?.flatMap((key) => (key.startsWith("settings:") ? [key.slice("settings:".length)] : [])), partial: present.partial, useMine });
   const rest = [...merged.rest, ...settings.rest];
   const owners = new Map(merged.rest.map((i) => [i, ownershipOf(i, old, { prior, present: present.kit, mine: kit })]));
   const goneKit = merged.rest.filter((i) => owners.get(i) === "gone" && present.isGone(i));
-  const removed = [
-    ...merged.rest.filter((i) => owners.get(i) === "dropped"),
-    ...settings.rest.filter((i) => priorSettings.includes(i.key) && present.settings.includes(i.key)),
-  ];
+  const removed = skip
+    ? []
+    : [
+        ...merged.rest.filter((i) => owners.get(i) === "dropped"),
+        ...settings.rest.filter((i) => priorSettings.includes(i.key) && present.settings.includes(i.key)),
+      ];
   removed.push(...removals.filter((i) => rest.some((o) => isSame(o, i)) && !removed.some((o) => isSame(o, i))));
   const undecided = rest.filter((i) => !removed.some((o) => isSame(o, i)));
   // 软件卸载了，留在清单里的设置也算
@@ -1482,26 +1590,44 @@ async function fileTarget(last: string | undefined, sys: Sys): Promise<SaveTarge
   const label = await shortPath(path, sys);
   const old = await readBundle(sys, path);
   if (old === "newer") return { error: `${label} 是新版 kp 保存的，运行 kp update 升级后再试。` };
+  const synced = old && (await readSyncedKit(sys, bundlePlace(old)));
+  return { ...(await fileTargetAt(path, old, old && addVersion(synced?.versions, old), sys)), record: await readSyncRecord(sys, path, old && bundlePlace(old)) };
+}
+
+/** old 是那里现在的内容；versions 是本机知道的版本，包括 old */
+async function fileTargetAt(path: string, old: KitBundle | undefined, versions: KitVersion[] | undefined, sys: Sys): Promise<SaveTarget> {
+  const label = await shortPath(path, sys);
   const id = old?.id ?? crypto.randomUUID();
-  return {
+  const target: SaveTarget = {
     place: "file",
     syncedAs: bundlePlace({ id, savedAt: "", kit: "" }),
     label,
     ref: path,
     ...(old && { name: label, file: { text: old.kit, sha: "" } }),
     ...(old?.settings !== undefined && { settings: { text: old.settings, sha: "" } }),
-    record: await readSyncRecord(sys, path, old && bundlePlace(old)),
-    save: (next) => writeKitFile(sys, path, formatBundle({ ...next, id })).then(() => undefined, () => `写不进 ${label}，文件可能正在使用，或没有权限。`),
+    record: { priorSettings: [] },
+    versions,
+    save: async (next) => {
+      const text = formatBundle({ ...next, id, from: sys.env("COMPUTERNAME"), history: knownVersions(versions) });
+      try {
+        await writeKitFile(sys, path, text);
+      } catch {
+        return `写不进 ${label}，文件可能正在使用，或没有权限。`;
+      }
+      target.versions = addVersion(versions, parseBundle(text) as KitBundle);
+      return undefined;
+    },
   };
+  return target;
 }
 
 /** 登录并找到要存的仓库；不能继续时返回退出码，原因已经说明 */
 async function gitHubTarget(lastRepo: string | undefined, memo: NetCheckMemo, sys: Sys, io: CliIO): Promise<SaveTarget | number> {
   if (!(await withBusy(io, "正在检查网络…", () => ensureGitHubReachable(sys, memo, false)))) {
-    io.err(formatGitHubCheckResult(memo.failure!, "kp init"));
+    io.err(formatGitHubCheckResult(memo.failure!, "kp sync"));
     return 1;
   }
-  const exitCode = await setUpGitHubAccess("kp init", "保存到 GitHub 要登录", false, memo, sys, io);
+  const exitCode = await setUpGitHubAccess("kp sync", "保存到 GitHub 要登录", false, memo, sys, io);
   if (exitCode !== undefined) return exitCode;
   const { proxyUrl } = memo;
   const account = await currentAccount(sys, { proxyUrl });
@@ -1514,19 +1640,25 @@ async function gitHubTarget(lastRepo: string | undefined, memo: NetCheckMemo, sy
   const start = name !== undefined && owner!.toLowerCase() === account.login.toLowerCase() ? name : DEFAULT_KIT_REPO_NAME;
   const repo = await chooseRepo(account.login, start, proxyUrl, sys, io);
   if (!repo) return 1;
+  return repoTarget(repo, proxyUrl, sys, () => createKitRepo(sys, { name: repo.name, proxyUrl }));
+}
+
+/** create：保存前先建好仓库；已经有的不用 */
+async function repoTarget({ fullName, file, settings }: { fullName: string; file?: KitFile; settings?: KitFile }, proxyUrl: string | undefined, sys: Sys, create?: () => ReturnType<typeof createKitRepo>): Promise<SaveTarget> {
   return {
     place: "github",
-    syncedAs: `github:${repo.fullName}`,
-    label: `https://github.com/${repo.fullName}`,
-    ref: `github:${repo.fullName}`,
-    name: repo.fullName,
-    file: repo.file,
-    settings: repo.settings,
-    record: await readSyncRecord(sys, `github:${repo.fullName}`),
+    syncedAs: `github:${fullName}`,
+    label: `https://github.com/${fullName}`,
+    ref: `github:${fullName}`,
+    name: fullName,
+    file,
+    settings,
+    record: await readSyncRecord(sys, `github:${fullName}`),
     save: async (next) => {
-      const created = await createKitRepo(sys, { name: repo.name, proxyUrl });
+      const created = await create?.();
+      if (created && !created.ok) return created.message;
       // 带上确认时看到的那一版：之后被别处改过就不会覆盖
-      const saved = created.ok ? await saveKitFiles(sys, created.repo.fullName, next, { expected: { kit: repo.file?.sha, settings: repo.settings?.sha }, proxyUrl }) : created;
+      const saved = await saveKitFiles(sys, created?.repo.fullName ?? fullName, next, { expected: { kit: file?.sha, settings: settings?.sha }, proxyUrl });
       return saved.ok ? undefined : saved.message;
     },
   };
@@ -1540,13 +1672,18 @@ function notInKit(fresh: Fresh[], kit: KitContent, stored: StoredAppSettings[]):
   return fresh.filter(({ kind, key }) => (kind === "packages" ? !ids.includes(key) : kind === "settings" ? !stored.some((s) => s.app === key) : !Object.hasOwn(kit[kind], key)));
 }
 
-const LATER = "选好的内容留在本机，运行 kp init 接着保存。";
+const LATER = "选好的内容留在本机，运行 kp sync 接着保存。";
 
 /** 本机扫描的结果 */
 interface Scans {
   scan: AppScan;
   env: RuntimeScan;
   settings: SettingsScan;
+}
+
+async function scanLocal(sys: Sys): Promise<Scans> {
+  const [scan, env, settings] = await Promise.all([scanApps(sys), scanRuntimes(sys), readVaultHistory(sys).then((h) => scanSettings(sys, undefined, h))]);
+  return { scan, env, settings };
 }
 
 interface SaveOptions {
@@ -1605,13 +1742,12 @@ async function chooseTarget(chosen: ChosenKit, scans: Scans, { justChosen, hasDr
 
   for (;;) {
     const plans = { file: merge(file), github: github && merge(github) };
-    const known = "name" in file || lastRepo !== undefined || github !== undefined;
     const plan = plans[place];
     const active = plan && !("error" in plan) ? plan : undefined;
     const { undecided = [], fresh = [], conflicts = [], deleted = [] } = active ?? {};
     const rows = [
-      { key: "file" as const, name: "文件", detail: "name" in file ? file.name : known ? "不用登录" : "适合换新电脑时用一次" },
-      { key: "github" as const, name: "GitHub", detail: github?.name ?? (lastRepo !== undefined ? `${lastRepo}；${offline ? "现在连不上" : "需登录"}` : known ? "需登录" : "适合几台电脑经常同步；需登录") },
+      { key: "file" as const, name: "文件", detail: "name" in file ? file.name : "不用登录，要自己传文件" },
+      { key: "github" as const, name: "GitHub", detail: github?.name ?? (lastRepo !== undefined ? `${lastRepo}；${offline ? "现在连不上" : "需登录"}` : "需登录，不用传文件") },
       ...(github ? [{ key: "account" as const, name: "其他 GitHub 账号", detail: "" }] : []),
       ...(fresh.length > 0 ? [{ key: "join" as const, name: `加入新发现的 ${fresh.length} 项`, detail: "" }] : []),
       ...(!justChosen || deleted.length > 0 ? [{ key: "again" as const, name: "重新选择要同步的内容…", detail: "" }] : []),
@@ -1703,34 +1839,32 @@ async function chooseTarget(chosen: ChosenKit, scans: Scans, { justChosen, hasDr
 
 const draftOf = ({ choices, addBack }: ChosenKit): InitDraft => ({ choices, ...(addBack.length > 0 && { addBack }) });
 
-/** kp init：选好后先存在本地，再选保存在哪里；选 GitHub 时才登录、建私有仓库。中断后重新运行会用上次的勾选接着保存 */
-async function handleInit(args: string[], sys: Sys, io: CliIO): Promise<number> {
+/** kp sync 里选「保存」（也就是 kp init）：选好后先存在本地，再选保存在哪里；选 GitHub 时才登录、建私有仓库。中断后重新运行会用上次的勾选接着保存 */
+async function handleInit(args: string[], sys: Sys, io: CliIO, chooseAgain = false): Promise<number> {
   if (args.includes("--dry-run")) return handleInitPreview(args, sys, io);
   if (args.length > 0) {
-    io.err(`未知参数：${args.join(" ")}\n用法：kp init [--dry-run]`);
+    io.err(`未知参数：${args.join(" ")}\n运行 kp help 查看用法。`);
     return 1;
   }
   if (!io.screen || io.isInteractive?.() === false) {
-    io.err("kp init 要在终端里勾选，请直接在终端窗口里运行。");
+    io.err("保存要在终端里勾选，请直接在终端窗口里运行。");
     return 1;
   }
   const draft = await readInitDraft(sys);
   const last = await lastChoices(sys);
   const current = await lastChoices(sys, draft?.choices);
   if (!current) io.out("保存本机的软件、开发环境，以及软件里的主题、字体等设置。\n不保存密码和密钥。");
-  const [scan, env, settings] = await withBusy(io, SCANNING, () => Promise.all([scanApps(sys), scanRuntimes(sys), readVaultHistory(sys).then((h) => scanSettings(sys, undefined, h))]));
+  const scans = await withBusy(io, SCANNING, () => scanLocal(sys));
+  const { scan, env, settings } = scans;
   // 列表为空时没有勾选页可以显示提醒；软件没扫描出来就不要接着保存
   const noApps = scan.apps.length + scan.optional.length === 0;
   if (noApps && scan.warnings.length > 0) {
-    io.err([...scan.warnings.map((w) => `✗ ${w}`), "没有列出任何软件，所以没有继续。处理好后重新运行 kp init。"].join("\n"));
+    io.err([...scan.warnings.map((w) => `✗ ${w}`), "没有列出任何软件，所以没有继续。处理好后重新运行 kp sync。"].join("\n"));
     return 1;
   }
   if (env.runtimes.length + env.tools.length === 0) for (const w of env.warnings) io.err(`⚠ ${w}`);
   const { screen } = io;
-  const kitOf = (choices: Choices, addBack: string[] = []) => {
-    const { apps, environment } = pickAsBefore(scan, env, settings, choices);
-    return toChosenKit(apps, environment, settings, choices, sys, addBack);
-  };
+  const kitOf = (choices: Choices, addBack?: string[]) => kitFrom(scans, choices, sys, addBack);
   const reselect = async (now: ChosenKit, off: string[]) => {
     const unticked = Object.fromEntries(off.map((id) => [id, false]));
     const next = await chooseKit(scan, env, settings, sys, screen, last && { ...last, ...unticked }, { ...now.choices, ...unticked });
@@ -1748,11 +1882,11 @@ async function handleInit(args: string[], sys: Sys, io: CliIO): Promise<number> 
 
   let chosen = current && kitOf(current, draft?.addBack);
   // 上次选的本机都没有了：重新走一遍勾选页
-  const justChosen = !chosen || (!draft && isEmptyKit(chosen));
+  const justChosen = chooseAgain || !chosen || (!draft && isEmptyKit(chosen));
   if (justChosen) {
     chosen = await chooseKit(scan, env, settings, sys, screen, last);
     if (!chosen) {
-      io.out(CANCELLED);
+      io.out(CANCELLED, cancelledLook(CANCELLED));
       return 0;
     }
     if (isEmptyKit(chosen)) {
@@ -1762,7 +1896,7 @@ async function handleInit(args: string[], sys: Sys, io: CliIO): Promise<number> 
     await saveInitDraft(sys, draftOf(chosen));
   }
 
-  const target = await chooseTarget(chosen!, { scan, env, settings }, { justChosen, hasDraft: justChosen || draft !== undefined, reselect, join }, {}, sys, io, screen);
+  const target = await chooseTarget(chosen!, scans, { justChosen, hasDraft: justChosen || draft !== undefined, reselect, join }, {}, sys, io, screen);
   if (typeof target === "number") return target;
   const { next, unchanged, deleted, synced } = target;
   // 可能在最后一页重新选过
@@ -1775,27 +1909,522 @@ async function handleInit(args: string[], sys: Sys, io: CliIO): Promise<number> 
     return 1;
   }
   await saveInitDraft(sys, undefined);
-  // 其他电脑删掉、没有加回的，以后也不加；只是换了版本的仍然接着同步
-  await saveInitChoices(sys, { ...chosen.choices, ...Object.fromEntries(deleted.filter((d) => !d.replaced).map((d) => [d.id, false])) });
-  // 有冲突的没有存进清单，不能记成见过，否则 kp sync 看不出本机改过
-  if (!target.conflicts.some((c) => !c.used && settingsRules[c.app]?.vaults)) await saveVaultsSeen(sys, chosen.vaults);
+  await rememberSaved(sys, target, {
+    choices: { ...chosen.choices, ...notKept(deleted) },
+    // 有冲突的没有存进清单，不能记成见过，否则 kp sync 看不出本机改过
+    vaults: target.conflicts.some((c) => !c.used && settingsRules[c.app]?.vaults) ? [] : chosen.vaults,
+    kit: next.kit,
+    mine: synced.mine,
+    gone: target.gone,
+    removed: target.removed,
+    apps: ((chosen.settings !== undefined && parseSettings(chosen.settings)) || []).map((s) => s.app),
+    settings: synced.settings,
+  });
+  await saveLastAction(sys, "save");
+  const next2 = unchanged ? [] : nextStep(target, cloudFolder(sys, target.ref));
+  const done = unchanged ? "清单没有变化" : "已保存";
+  io.out([`✓ ${done}：${target.label}`, ...next2].join("\n"), { end: done, detail: target.label, lines: next2 });
+  return 0;
+}
+
+/** 其他电脑删掉、没有加回的，以后也不加；只是换了版本的仍然接着同步 */
+const notKept = (deleted: MergedKit["deleted"]): Choices => Object.fromEntries(deleted.filter((d) => !d.replaced).map((d) => [d.id, false]));
+
+/** 保存后要记下的，以后才看得出是哪边改的 */
+interface Saved {
+  choices: Choices;
+  /** 合并过哪些 Obsidian 仓库 */
+  vaults: VaultSettings[];
+  /** 保存后整份清单 */
+  kit: string;
+  /** 其中本机存的 */
+  mine: string;
+  /** 这次发现卸载了、清单里还保留着的 */
+  gone: KitItem[];
+  removed: KitItem[];
+  /** 哪些软件的设置和清单比较过；其他的记录不变 */
+  apps: string[];
+  /** 其中和清单一致的 */
+  settings: StoredAppSettings[];
+  /** 见 SyncedKit.later；第一次保存时没有 */
+  later?: string[];
+}
+
+async function rememberSaved(sys: Sys, target: SaveTarget, saved: Saved): Promise<void> {
+  await saveInitChoices(sys, saved.choices);
+  await saveVaultsSeen(sys, saved.vaults);
   await saveLastManifest(sys, target.ref);
   // 卸载过的只提示一次，但第一次 kp sync 时仍然不能默认装回来；重新装上的不算
-  const own = parseManifest(synced.mine, "清单").manifest;
-  const gone = [...new Set([...(target.record.gone ?? []), ...target.gone.map((i) => `${i.kind}:${i.key}`)])].filter((id) => {
+  const own = parseManifest(saved.mine, "清单").manifest;
+  const gone = [...new Set([...(target.record.gone ?? []), ...saved.gone.map((i) => `${i.kind}:${i.key}`)])].filter((id) => {
     const [kind, key] = [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)];
     return !Object.hasOwn(own?.[kind as "packages" | "runtimes" | "tools"] ?? {}, key);
   });
   // 只记本机保存的：其他电脑的设置还没还原到本机，记了以后就不会再还原
-  const merged = (chosen.settings !== undefined && parseSettings(chosen.settings)) || [];
   const before = await readSyncedSettings(sys);
-  const update = (old: StoredAppSettings[]) => [...removeFromSettings(old, target.removed).filter((o) => !merged.some((m) => m.app === o.app)), ...synced.settings];
+  const update = (old: StoredAppSettings[]) => [...removeFromSettings(old, saved.removed).filter((o) => !saved.apps.includes(o.app)), ...saved.settings];
   const records = update(before);
   if (before.length + records.length > 0) await saveSyncedSettings(sys, records);
-  await saveSyncedKit(sys, { place: target.syncedAs, kit: next.kit, mine: synced.mine, settings: update(target.record.settings ?? []), ...(gone.length > 0 && { gone }), ...(target.record.synced && { synced: true }), ...(target.record.failed && { failed: target.record.failed }) });
-  io.screen?.section();
-  io.out(`✓ ${unchanged ? "清单没有变化" : "已保存"}：${target.label}`);
-  return 0;
+  // 和清单一样的仓库算在用清单的设置：其他电脑以后改了，照常跟着更新
+  const isUsed = (v: VaultSettings) => saved.settings.some((s) => settingsRules[s.app]?.vaults && isDeepStrictEqual(s.files, v.files));
+  await saveVaultChoices(sys, saved.vaults.filter(isUsed).map((v) => v.path), true);
+  await saveSyncedKit(sys, { place: target.syncedAs, kit: saved.kit, mine: saved.mine, settings: update(target.record.settings ?? []), ...(gone.length > 0 && { gone }), ...(target.record.synced && { synced: true }), ...(target.record.failed && { failed: target.record.failed }), ...(saved.later && { later: [...(target.record.later ?? []).filter((k) => k.startsWith("restore:")), ...saved.later] }), ...(target.versions && { versions: target.versions }) });
+}
+
+/** 本机的变化，和怎样存到清单 */
+interface LocalPlan {
+  target: SaveTarget;
+  rows: LocalChange[];
+  /** 以前就没选的 */
+  hidden: LocalChange[];
+  /** 清单里有、本机没选的，可以从清单删除 */
+  removable: LocalChange[];
+  /** 其他电脑从清单删掉、本机还有的 */
+  deleted: string[];
+  losesComments: boolean;
+  /** 从来没保存过的电脑，原来就有、没有存到清单的有几项 */
+  others: number;
+  /** 按勾选的合并；ticked 为空时什么都不改。seen：在页面上看过的（localKey），没勾的也记下来 */
+  merge: (ticked: LocalChange[], seen: Set<string>) => { plan: MergedKit; remember: Saved };
+}
+
+const without = (choices: Choices, ids: string[]): Choices => Object.fromEntries(Object.entries(choices).filter(([id]) => !ids.includes(id)));
+const hashOf = (value: unknown) => Bun.hash(JSON.stringify(value)).toString(36);
+/** 没勾的一项记成什么：内容以后又变了，就算新的变化 */
+const laterRestore = (row: RestoreRow) => `restore:${row.key}#${hashOf(row.stored)}`;
+
+/** 只看不改。target.record 是上次同步时的记录，later 是上次没勾的 */
+async function planLocalChanges(target: SaveTarget, scans: Scans, sys: Sys): Promise<LocalPlan | { error: string }> {
+  const { file, settings: storedFile, record } = target;
+  const old = file && parseManifest(file.text, "清单").manifest;
+  const stored = storedFile ? parseSettings(storedFile.text) : [];
+  const later = record.later ?? [];
+  const items = scannedItems(scans.scan, scans.env, scans.settings);
+  // 看不懂时下面合并会说明原因
+  const missing = old && stored ? notInKit(items, old, stored).map((i) => i.id) : [];
+  // 清单里是别的大版本，不算已经有
+  const other = old ? scans.env.runtimes.filter((r) => old.runtimes[r.name]?.every((v) => !sameMajor(r.name, v, r.version))).map((r) => `runtime:${r.name}`) : [];
+  const inKit = (id: string) => !missing.includes(id) && !other.includes(id);
+  const saved = await readInitChoices(sys);
+  const implied = Object.fromEntries(Object.entries(await impliedChoices(sys)).filter(([id]) => !id.startsWith("settings:") || stored?.some((s) => `settings:${s.app}` === id)));
+  // 从清单装上的，以后本机升级、卸载了才认得出来。从来没保存过的电脑，原来就有的不列出来，免得一下子冒出很多
+  const settled: Choices = { ...implied, ...saved, ...Object.fromEntries(items.filter((i) => saved?.[i.id] === undefined && (!saved || inKit(i.id))).map((i) => [i.id, inKit(i.id)])) };
+  const fresh = pickAsBefore(scans.scan, scans.env, scans.settings, saved ? settled : implied).fresh.map((f) => f.id);
+  const shown = saved ? [...fresh, ...later.filter((id) => items.some((i) => i.id === id) && !inKit(id))] : [];
+  const optional = scannedItems({ ...scans.scan, apps: [] }, { ...scans.env, runtimes: [], tools: [] }, { ...scans.settings, apps: [] }).map((i) => i.id);
+  const hidden = saved ? items.map((i) => i.id).filter((id) => settled[id] !== true && !inKit(id) && !shown.includes(id) && !optional.includes(id) && id !== "app:winget:github.cli") : [];
+  const candidates: Choices = { ...settled, ...Object.fromEntries([...shown, ...hidden].map((id) => [id, true])) };
+
+  const chosen = kitFrom(scans, candidates, sys, [...hidden, ...shown.filter((id) => !fresh.includes(id))]);
+  const full = mergeIntoRepo(chosen, scans, target, { useMine: [], skip: [] });
+  if ("error" in full) return full;
+  if (!old || !stored) return { error: "看不懂清单" };
+  const mine = parseManifest(chosen.kit, "清单").manifest!;
+  const mySettings = (chosen.settings !== undefined && parseSettings(chosen.settings)) || [];
+  const failed = record.failed ?? [];
+  const nameOf = (g: KitItem) => `${g.kind}:${g.key.replace(/^(.+)@[^@]*$/, g.kind === "runtimes" ? "$1" : "$&")}`;
+  // 没装成功的，不是用户卸载的
+  const gone = full.gone.filter((g) => !failed.includes(nameOf(g)));
+  const changesFor = (items: KitItem[]) =>
+    localChanges(
+      { kit: old, settings: stored },
+      { kit: parseManifest(full.next.kit, "清单").manifest!, settings: (full.next.settings !== undefined && parseSettings(full.next.settings)) || [] },
+      { conflicts: full.conflicts.map((c) => c.app), gone: items },
+      scans.scan,
+    );
+  const all = changesFor(gone);
+  // 只是补上其他系统的安装 ID，不是本机的变化
+  const quiet = all.filter((r) => r.type === "updated" && r.key.startsWith("packages:") && r.ids.length > 0 && !missing.includes(r.ids[0]!)).map((r) => r.key);
+  const laterKey = (r: LocalChange) => (r.type === "added" ? (r.ids[0] ?? r.key) : `${r.key}#${hashOf(mySettings.find((s) => `settings:${s.app}` === r.key)?.files ?? r.detail)}`);
+  const visible = all.filter((r) => !quiet.includes(r.key));
+  const isHidden = (r: LocalChange) => r.type === "added" && r.ids.some((id) => hidden.includes(id));
+  const rows = visible.filter((r) => !isHidden(r)).map((r) => (r.type !== "gone" && later.includes(laterKey(r)) ? { ...r, on: false } : r));
+  const hiddenRows = visible.filter(isHidden);
+  const removable = changesFor(full.undecided.filter((i) => i.kind !== "settings" && !full.gone.some((g) => isSame(g, i)))).filter((r) => r.type === "gone");
+
+  const merge = (ticked: LocalChange[], seen: Set<string>) => {
+    const left = [...rows, ...hiddenRows].filter((r) => !ticked.includes(r));
+    const skip = left.filter((r) => r.type !== "gone").map((r) => r.key);
+    const removals = ticked.flatMap((r) => (r.type === "gone" ? r.items : []));
+    const plan = mergeIntoRepo(chosen, scans, target, {
+      useMine: ticked.filter((r) => r.type === "conflict").map((r) => r.key.slice("settings:".length)),
+      skip: [...skip, ...quiet],
+      removals,
+    }) as MergedKit;
+    // 软件从清单删掉了、本机还留着设置文件的：设置也删，而且不再当成本机要存的
+    const orphans = removals.filter((i) => i.kind === "settings" && !plan.removed.some((o) => isSame(o, i)));
+    if (orphans.length > 0 && plan.next.settings !== undefined) {
+      plan.next.settings = formatStored(removeFromSettings(parseSettings(plan.next.settings)!, orphans));
+      plan.synced.settings = removeFromSettings(plan.synced.settings, orphans);
+      plan.removed = [...plan.removed, ...orphans];
+    }
+    const wasSeen = (r: LocalChange) => seen.has(localKey(r));
+    const decided = seen.size > 0;
+    const dropped = [
+      ...rows.filter((r) => r.type === "gone" && (wasSeen(r) || ticked.includes(r))).flatMap((r) => r.items.map(nameOf)),
+      ...left.filter((r) => r.type === "added").map((r) => r.key),
+      ...(decided ? plan.changes.deleted.filter((d) => !d.replaced).map((d) => `${d.kind}:${d.key}`) : []),
+    ];
+    // 还没告诉用户的删除、没有存的，记录都不动，下次还看得出来
+    const untouched = [...skip, ...(decided ? [] : plan.changes.deleted.map((d) => `${d.kind}:${d.key}`))].flatMap((key) => (key.startsWith("settings:") ? [key.slice("settings:".length)] : []));
+    const apps = mySettings.map((s) => s.app).filter((app) => !untouched.includes(app));
+    const own = ownItems(record.prior, mine, old, { skip: (kind, key) => skip.includes(`${kind}:${key}`), drop: (kind, key) => dropped.includes(`${kind}:${key}`) });
+    const added = left.filter((r) => r.type === "added");
+    // 没看过的新变化不记，下次还默认勾选
+    const unseen = added.filter((r) => !isHidden(r) && !wasSeen(r) && !later.includes(laterKey(r))).flatMap((r) => r.ids);
+    const remember: Saved = {
+      choices: { ...without(candidates, [...orphans.map((i) => `settings:${i.key}`), ...unseen]), ...(decided && notKept(plan.deleted)), ...Object.fromEntries(added.flatMap((r) => r.ids.filter((id) => !unseen.includes(id)).map((id) => [id, false]))) },
+      vaults: untouched.some((app) => settingsRules[app]?.vaults) ? [] : chosen.vaults,
+      kit: plan.next.kit,
+      mine: formatManifest(own),
+      gone: rows.filter((r) => r.type === "gone" && wasSeen(r) && !ticked.includes(r)).flatMap((r) => r.items),
+      removed: plan.removed,
+      apps,
+      settings: plan.synced.settings,
+      later: left.filter((r) => r.type !== "gone" && r.type !== "conflict" && !isHidden(r) && (wasSeen(r) || later.includes(laterKey(r)))).map(laterKey),
+    };
+    return { plan, remember };
+  };
+  const others = saved ? 0 : fresh.filter((id) => !inKit(id)).length;
+  return { target, rows, hidden: hiddenRows, removable, deleted: full.deleted.map((d) => d.name), losesComments: full.losesComments, others, merge };
+}
+
+/** 存好以后告诉用户存了什么；文件要自己传，写明在哪里、下一步做什么 */
+function savedText(target: SaveTarget, ticked: LocalChange[], cloud: string | undefined): string {
+  const [saved, removed] = [ticked.filter((r) => r.type !== "gone"), ticked.filter((r) => r.type === "gone")];
+  return [
+    ...(saved.length > 0 ? [`✓ 已保存到清单：${changeNames(saved)}`] : []),
+    ...(removed.length > 0 ? [`✓ 已从清单删除：${names(removed.map((r) => r.name))}`] : []),
+    ...nextStep(target, cloud),
+  ].join("\n");
+}
+
+/** 画面里一项一行，如「✓ node   20.11.0 → 20.12.0」 */
+function doneLines(rows: LocalChange[]): string[] {
+  const width = columnWidth(rows.map((r) => r.name));
+  return rows.map((r) => `✓ ${r.detail && r.type !== "gone" ? padTo(r.name, width) + r.detail : r.name}`);
+}
+
+/** 清单存成文件时，接下来要用户做的 */
+function nextStep(target: SaveTarget, cloud: string | undefined): string[] {
+  if (target.place !== "file") return [];
+  return [cloud ? `清单在 ${target.label}，等 ${cloud} 同步完，再到另一台电脑运行 kp sync` : `下一步：把 ${target.label} 传到另一台电脑，在那里运行 kp sync`];
+}
+
+interface SyncInput {
+  /** 交给安装流程的清单地址 */
+  target: string;
+  /** GitHub 仓库，或已经读好的清单文件 */
+  source: string | KitBundle;
+  /** 先还原，再存本机的变化 */
+  twoWay: boolean;
+  /** 文件方式：以后存在哪里 */
+  own?: string;
+  /** 文件方式：是不是刚收到的 */
+  received?: boolean;
+  only?: Direction;
+  /** kp 自己找到的清单：可能不是用户要的，可以改选别的 */
+  other?: () => Promise<number>;
+}
+
+/** 一页里「选择传来的文件…」那一行 */
+const PICK_FILE = "pick-file";
+const EMPTY_KIT = "schema_version: 1\n";
+
+/** 文件方式：两台电脑各自存过、还没互传时，从两边都知道的那个版本开始比，本机后来加的才不会被当成别处删掉了 */
+function sinceShared(synced: SyncedKit, bundle: KitBundle): SyncedKit {
+  const { base } = compareBundle(bundle, synced.versions);
+  if (synced.versions === undefined || base?.savedAt === synced.versions[0]?.savedAt) return synced;
+  const kit = base?.kit ?? EMPTY_KIT;
+  const [mine, shared] = [synced.mine, kit].map((text) => (text === undefined ? undefined : parseManifest(text, "清单").manifest));
+  const both = <T>(a: Record<string, T>, b: Record<string, T>) => Object.fromEntries(Object.entries(a).filter(([key]) => Object.hasOwn(b, key)));
+  return {
+    ...synced,
+    kit,
+    settings: base?.settings ?? [],
+    ...(mine && shared && { mine: formatManifest({ packages: both(mine.packages, shared.packages), runtimes: both(mine.runtimes, shared.runtimes), tools: both(mine.tools, shared.tools) }) }),
+  };
+}
+
+/** 还原、保存、从清单删除放在一页里选，然后先还原、再保存 */
+async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean; dir?: string; command: string }, last: string | undefined, memo: NetCheckMemo, sys: Sys, io: CliIO): Promise<number> {
+  const { target, source, twoWay, only = "both" } = input;
+  const { yes, dryRun, dir } = flags;
+  const canAskUser = io.isInteractive?.() !== false && !yes && !dryRun;
+  const screen = canAskUser ? io.screen : undefined;
+  const place = typeof source === "string" ? target : bundlePlace(source);
+  const known = await readSyncedKit(sys, place);
+  // 0.3.5 及以前没有记版本：上次用的那份就是最新的
+  if (known && typeof source !== "string" && known.versions === undefined && last !== undefined) {
+    const before = await readBundle(sys, last);
+    if (typeof before === "object" && before.id === source.id) known.versions = addVersion(undefined, before);
+  }
+  const versions = typeof source === "string" ? undefined : addVersion(known?.versions, source);
+  const synced = known && typeof source !== "string" ? sinceShared(known, source) : known;
+  const baseSettings = synced?.settings ?? (await settingsSyncedWith(sys, place));
+
+  // 不能提问又没加 --yes 时，下面会说明并停下，不用看设置
+  const settings =
+    (yes || dryRun || canAskUser) &&
+    (await prepareSettings(sys, source, { proxyUrl: memo.proxyUrl, yes, dryRun, saveWith: twoWay ? undefined : "要存到清单，再运行一次 kp sync" }, {
+      out: io.out,
+      err: io.err,
+      busy: (text, run) => withBusy(io, text, run),
+      confirm: (prompt, fallback) => confirm(prompt, io, fallback),
+      ask: (prompt, parse) => askUntilValid(prompt, parse, io),
+      canPrompt: canAskUser,
+      screen: io.screen,
+    }));
+
+  /** 清单里现在的内容和本机的变化 */
+  let saveTo: SaveTarget | undefined;
+  let looked = false;
+  const readTarget = async (): Promise<SaveTarget | string> => {
+    if (typeof source !== "string") return fileTargetAt(input.own!, source, versions, sys);
+    const found = await inspectRepo(sys, source, { proxyUrl: memo.proxyUrl });
+    if (!found.ok) return `没有检查本机的变化：${found.message}`;
+    // 还原时已经提醒过这个仓库是公开的
+    if (found.info.status === "public") return "public";
+    if (found.info.status !== "kitport" || !found.info.file) return `${source} 里没有清单了，没有保存本机的变化`;
+    const { repo, file, settings: stored } = found.info;
+    return repoTarget({ fullName: repo.fullName, file, settings: stored }, memo.proxyUrl, sys);
+  };
+  const planLocal = async (record: SyncedKit | undefined, scans: Scans): Promise<LocalPlan | undefined> => {
+    if (!saveTo) return undefined;
+    // 清单里现在有什么，要当作已经知道的；其他电脑删掉的靠上次的记录认出来
+    saveTo.record = {
+      ...recordOf(record && { ...record, kit: saveTo.file!.text }, await readInitChoices(sys)),
+      ...(synced && { known: parseManifest(synced.kit, "清单").manifest }),
+      settings: record?.settings ?? baseSettings,
+    };
+    const plan = await planLocalChanges(saveTo, scans, sys);
+    if ("error" in plan) {
+      io.err(`✗ ${plan.error}`);
+      return undefined;
+    }
+    return plan;
+  };
+  /** 读清单、扫描本机；不能存时说明原因 */
+  let scans: Scans | undefined;
+  const lookLocal = async () => {
+    looked = true;
+    const [found, scanned] = await withBusy(io, SCANNING, () => Promise.all([readTarget(), scanLocal(sys)]));
+    scans = scanned;
+    if (typeof found !== "string") saveTo = found;
+    else if (found === "public") {
+      if (twoWay) io.out("仓库是公开的，不会把本机的变化存进去。");
+    } else if (twoWay) io.err(`✗ ${found}`);
+  };
+
+  let restore: Restore | undefined;
+  let asked = false;
+  let picked: { settings: (row: RestoreRow) => boolean; local: Set<string>; seen: Set<string>; later: string[] } | undefined;
+  let pageShown = false;
+  /** 只保存时没有装的，下次还默认勾选 */
+  let waiting: string[] = [];
+  /** 两边都改过、这次没有选的 */
+  let open: string[] = [];
+  const selection = () => ({ skipped: sync.skipped, installing: sync.installing, place, base: baseSettings });
+  const sync: SyncContext = {
+    memo,
+    command: flags.command,
+    synced,
+    hasSettings: Boolean(settings),
+    skipped: [],
+    installing: [],
+    failedApps: [],
+    closing: [],
+    place,
+    askSettings: async () => {
+      if (!settings || asked) return undefined;
+      asked = true;
+      const answer = await settings({ ...selection(), ...(picked && { choose: async (rows: RestoreRow[]) => rows.filter(picked!.settings) }) });
+      if (answer === "cancel") return answer;
+      restore = answer;
+      return undefined;
+    },
+    ...(screen && {
+      choose: async (install: InstallRows) => {
+        let found: { rows: RestoreRow[]; notes: (chosen: RestoreRow[]) => Note[] } = { rows: [], notes: () => [] };
+        if (settings) {
+          const installing = install.rows.flatMap((r) => install.appOf(r.step) ?? []);
+          await settings({ skipped: [], installing, place, base: baseSettings, quiet: true, choose: async (rows, notes) => void (found = { rows, notes }) });
+        }
+        if (twoWay) await lookLocal();
+        const local = twoWay ? await planLocal(synced, scans!) : undefined;
+        const later = synced?.later ?? [];
+        const { rows, more, tied } = syncRows({
+          install: install.rows,
+          appOf: install.appOf,
+          settings: found.rows,
+          local: local ?? { rows: [], hidden: [], removable: [] },
+          offline: install.offline,
+          isLater: (r) => later.includes(laterRestore(r)),
+          failed: synced?.failed ?? [],
+          twoWay,
+          only,
+        });
+        const settingOf = new Map(found.rows.map((r) => [settingKey(r), r]));
+        const chosenSettings = (ticked: Set<string>) => found.rows.filter((r) => ticked.has(settingKey(r)) || ticked.has(tied.get(settingKey(r)) ?? ""));
+        let ticked = new Set<string>();
+        if (rows.length > 0) {
+          // 用户传来的文件可能放在别处，kp 找不到
+          const byFile = twoWay && typeof source !== "string" && !input.received;
+          if (input.other) rows.push({ key: PICK_FILE, side: "remove", section: "remove", group: "不是这份清单？", name: "选择其他清单", on: false });
+          const has = (side: SyncRow["side"]) => rows.some((r) => r.on && r.side === side);
+          const fresh = rows.some((r) => r.on || r.section === "conflict" || r.section === "remove");
+          if (byFile) rows.push({ key: PICK_FILE, side: "remove", section: "remove", group: "没有找到新的清单文件", name: "选择文件", detail: "从其他电脑传来的", on: false });
+          const answer = await pickSync(screen, {
+            title: !twoWay ? "选择要还原的内容" : !fresh ? "没有新的变化，这些还没有同步" : has("restore") && has("save") ? "清单和本机都有变化" : has("restore") ? "清单有更新" : has("save") ? "本机有变化" : "有几项需要你选择",
+            rows,
+            more,
+            enter: twoWay ? "同步" : "还原",
+            enterEmpty: "结束",
+            notes: (now) => {
+              const keys = new Set(now.map((r) => r.key));
+              const skipped = install.rows.filter((r) => !keys.has(installKey(r.step))).map((r) => r.step);
+              const steps = install.rows.length - skipped.length;
+              return [
+                ...(install.offline ? [{ text: "现在连不上 GitHub，开发环境装不了", warn: true }] : []),
+                ...(steps > 0 ? [...(twoWay && sys.platform === "windows" && install.rows.some((r) => r.step.kind === "package" && keys.has(installKey(r.step))) ? [{ text: "弹出管理员授权时请选「是」" }] : []), ...install.notes(skipped)] : []),
+                ...found.notes(chosenSettings(keys)),
+                ...(local?.losesComments && now.some((r) => r.side !== "restore" && !r.key.includes(":settings:")) ? [{ text: "kit.yaml 里手写的注释不会保留，可在 GitHub 历史记录里找回。", warn: true }] : []),
+                ...(local && local.deleted.length > 0 ? [{ text: `其他电脑已从清单删除：${names(local.deleted)}，本机的保留` }] : []),
+              ];
+            },
+          });
+          if (!answer) return "cancel";
+          ticked = new Set(answer.map((r) => r.key));
+          if (ticked.has(PICK_FILE)) {
+            sync.pickFile = true;
+            return "cancel";
+          }
+          pageShown = true;
+        }
+        const keys = new Set(chosenSettings(ticked).map((r) => r.key));
+        const conflicts = rows.filter((r) => r.section === "conflict");
+        if (ticked.size > 0) open = [...new Set(conflicts.filter((r) => !conflicts.some((o) => o.pair === r.pair && ticked.has(o.key))).map((r) => r.name))];
+        if (only === "save") waiting = install.rows.filter((r) => !r.off).map((r) => failedKey(r.step));
+        picked = {
+          settings: (r) => keys.has(r.key),
+          local: ticked,
+          seen: new Set(rows.map((r) => r.key)),
+          later: [...settingOf].flatMap(([key, r]) => (rows.some((o) => o.key === key && o.section === "restore") && !ticked.has(key) ? [laterRestore(r)] : [])),
+        };
+        if (twoWay) sync.nothing = rows.length > 0 ? "" : more.length === 0 ? "✓ 软件和设置都和清单一致" : typeof source === "string" ? "✓ 没有新的变化" : "";
+        return install.rows.filter((r) => !ticked.has(installKey(r.step))).map((r) => r.step);
+      },
+    }),
+  };
+
+  const exitCode = await handleApply([target, ...(yes ? ["--yes"] : []), ...(dryRun ? ["--dry-run"] : []), ...(dir !== undefined ? [`--dir=${dir}`] : [])], sys, io, sync);
+  if (!sync.cancelled && (await sync.askSettings()) === "cancel") {
+    const text = await cancelledText(memo, sys);
+    io.out(text, cancelledLook(text));
+    sync.cancelled = true;
+  }
+  if (dryRun) {
+    if (!twoWay || !sync.loaded || memo.failure) return exitCode;
+    await lookLocal();
+    const would = (await planLocal(synced, scans!))?.rows.filter((r) => r.on) ?? [];
+    if (would.length > 0) io.out(`会存到清单的本机变化：${changeNames(would)}`);
+    return exitCode;
+  }
+  const pickAnother = async (): Promise<number> => {
+    const found = await chooseKitFile(source as KitBundle, false, sys, io);
+    if (typeof found === "number") return found;
+    return runSync({ target: found.path, source: found.bundle, twoWay: found.bundle.id === (source as KitBundle).id, received: true, own: await ownFile(found.path, input.own, sys), only }, flags, last, {}, sys, io);
+  };
+  if (sync.pickFile) {
+    await saveLastManifest(sys, last);
+    return input.other ? input.other() : pickAnother();
+  }
+  if (sync.cancelled || !sync.loaded || !sync.failed) {
+    // 没有做完：仍然用原来的清单，下次还会列出来
+    await saveLastManifest(sys, last);
+    return exitCode;
+  }
+
+  await saveSyncedKit(sys, {
+    place,
+    kit: sync.kit!,
+    ...(synced?.mine !== undefined && { mine: synced.mine }),
+    ...(synced?.gone && { gone: synced.gone }),
+    synced: true,
+    failed: [...sync.failed, ...waiting],
+    settings: baseSettings,
+    later: [...(picked?.later ?? []), ...(synced?.later ?? []).filter((k) => !k.startsWith("restore:"))],
+    ...(versions && { versions }),
+  });
+  if (typeof source !== "string") {
+    const own = await keepKitFile(target, source, input, sys, io);
+    await saveLastManifest(sys, own);
+    if (saveTo && saveTo.ref !== own) saveTo = await fileTargetAt(own, source, versions, sys);
+    input.own = own;
+  }
+  const restoreFailed = await restore?.(sync.failedApps);
+  await saveLastAction(sys, "restore");
+  const code = restoreFailed ? 1 : exitCode;
+  if (memo.failure) return code;
+
+  /** 画面最后的一步：做完了没有，还有什么要用户做 */
+  const finishPage = (code: number, left: boolean) => {
+    if (!screen || !pageShown || (twoWay && picked!.local.size === 0)) return;
+    const what = twoWay ? "同步" : "还原";
+    const tone: Tone = code !== 0 || left ? "warn" : "ok";
+    screen.end(tone === "ok" ? `${what}完成` : `${what}完成，还有几项没有处理`);
+    if (sync.closing.length > 0) screen.print(paint(sync.closing.join("\n"), screen.columns() - 2).split("\n"));
+  };
+  // 第一次还原：记下本机原来有什么，以后新装的才认得出来
+  if (!twoWay && (await readInitChoices(sys))) {
+    finishPage(code, false);
+    return code;
+  }
+  if (!looked) await lookLocal();
+  else if (sync.changed || restore) scans = await withBusy(io, SCANNING, () => scanLocal(sys));
+  const now = await readSyncedKit(sys, place);
+  const plan = await planLocal(now, scans!);
+  // 公开的仓库不存，不算出错
+  if (!plan) return code;
+  const all = [...plan.rows, ...plan.hidden, ...plan.removable];
+  const ticked = all.filter((r) => picked?.local.has(localKey(r)));
+  const { plan: next, remember } = plan.merge(ticked, new Set([...(picked?.seen ?? [])].filter((k) => !k.startsWith("restore:"))));
+  if (ticked.length > 0) {
+    const problem = await withBusy(io, "正在保存…", () => plan.target.save(next.next));
+    if (problem !== undefined) {
+      io.err(`✗ ${problem}`);
+      return 1;
+    }
+  }
+  await rememberSaved(sys, plan.target, remember);
+  if (ticked.length > 0) {
+    const cloud = cloudFolder(sys, plan.target.ref);
+    const [saved, removed] = [ticked.filter((r) => r.type !== "gone"), ticked.filter((r) => r.type === "gone")];
+    const looks = [...(saved.length > 0 ? [{ step: "保存到清单", lines: doneLines(saved) }] : []), ...(removed.length > 0 ? [{ step: "从清单删除", lines: doneLines(removed) }] : [])];
+    io.out(savedText(plan.target, ticked, cloud), looks[0]);
+    if (looks[1]) io.screen?.step(looks[1].step), io.screen?.print(looks[1].lines.map((l) => paint(l)));
+    sync.closing.push(...nextStep(plan.target, cloud));
+  } else if (!picked && twoWay && plan.rows.length > 0) io.out(`本机有 ${plan.rows.length} 项变化没有存到清单，运行 kp sync 选择`);
+  if (pageShown && twoWay && picked!.local.size === 0) io.out("没有改动。", { end: "没有改动", tone: "idle" });
+  // 免得以为已经完全一致
+  if (open.length > 0) {
+    const text = `! 还没有同步：${names(open)}（两边都改过，下次再选）`;
+    io.out(text, { lines: [] });
+    sync.closing.unshift(text);
+  }
+  if (plan.others > 0) {
+    const text = `本机另外有 ${plan.others} 项没有存到清单，以后同步时按 h 可以选`;
+    io.out(text, { lines: [] });
+    sync.closing.push(text);
+  }
+  finishPage(code, open.length > 0);
+  // 没有新文件时，文件可能放在别处，只有用户知道
+  if (screen && twoWay && typeof source !== "string" && !input.received && !pageShown) {
+    const rows = [{ name: "结束", more: false }, { name: "选择文件", more: true }];
+    const row = await chooseOne("没有找到新的清单文件", rows, rows[0]!, "确定", io);
+    if (row?.more) return pickAnother();
+  }
+  return code;
 }
 
 /** 有好几份清单、或第一次用这个账号时让用户选；上次用过的直接用。取消或不能提问时返回 undefined */
@@ -1853,7 +2482,7 @@ async function findGitHubKit(options: { yes: boolean; dryRun: boolean; canSwitch
       io.err(
         [
           `账号 ${account.login} 下没有找到 kitport 清单${account.accessUnknown ? "，也可能是当前登录没有权限读取它" : ""}。`,
-          canSwitch ? "第一次使用：运行 kp init。" : "清单在别的账号下：运行 gh auth login 换账号。第一次使用：运行 kp init。",
+          canSwitch ? "第一次使用：运行 kp sync，选「保存」。" : "清单在别的账号下：运行 gh auth login 换账号。第一次使用：运行 kp sync，选「保存」。",
         ].join("\n"),
       );
       if (!canSwitch || !(await confirm("清单在别的账号下？换账号 [y/N] ", io, false))) return 1;
@@ -1866,7 +2495,7 @@ async function findGitHubKit(options: { yes: boolean; dryRun: boolean; canSwitch
         return 0;
       }
       if (picked !== "switch") {
-        io.out(`✓ 找到你的清单 ${picked.fullName}（${picked.updatedAt.slice(0, 10)} 更新）`);
+        io.out(`✓ 找到你的清单 ${picked.fullName}（${picked.updatedAt.slice(0, 10)} 更新）`, { step: "读取清单", detail: picked.fullName });
         if (!picked.private) io.out("⚠ 这个仓库是公开的，任何人都能看到你的清单。建议在 GitHub 上改为私有。");
         return picked;
       }
@@ -1895,7 +2524,7 @@ async function chooseKitFile(last: KitBundle | undefined, dryRun: boolean, sys: 
     // 窗口弹不出来（如远程命令行），改成输入
     path ??= (await (io.ask ?? defaultAsk)("窗口没有弹出，请输入 kitport.json 的位置，回车取消：")).trim().replace(/^"(.*)"$/, "$1");
     if (path === "") {
-      io.out(CANCELLED);
+      io.out(CANCELLED, cancelledLook(CANCELLED));
       return 0;
     }
     const bundle = await readBundle(sys, path);
@@ -1918,7 +2547,7 @@ async function chooseKitFile(last: KitBundle | undefined, dryRun: boolean, sys: 
       ];
       const row = await chooseOne("这份清单比本机上次用的旧", rows, rows[0]!, "下一步", io);
       if (!row) {
-        io.out(CANCELLED);
+        io.out(CANCELLED, cancelledLook(CANCELLED));
         return 0;
       }
       if (!row.use) {
@@ -1943,160 +2572,205 @@ async function readGivenKit(arg: string, sys: Sys, io: CliIO): Promise<{ path: s
   return 1;
 }
 
-/** kp sync：找到存好的清单，按它安装。日常的双向同步还没做 */
-async function handleSync(args: string[], sys: Sys, io: CliIO): Promise<number> {
-  const usage = "用法：kp sync [文件] [--dry-run] [--yes] [--dir 位置]";
-  const { rest, dir } = takeDir(args);
+/** 收到的文件以后存在哪里：「下载」里的可能会被删掉，存进自己那一份；其他地方（U 盘、网盘文件夹）就在原处 */
+async function ownFile(path: string, last: string | undefined, sys: Sys): Promise<string> {
+  const downloads = await downloadsDir(sys);
+  const isIn = (p: string) => downloads !== undefined && p.toLowerCase().startsWith(`${downloads}\\`.toLowerCase());
+  if (!isIn(path)) return path;
+  if (last !== undefined && !isGitHubRef(last) && !isIn(last) && typeof (await readBundle(sys, last)) === "object") return last;
+  const own = await kitFilePath(sys);
+  // 新版 kp 存的看不懂，不能换掉：仍然用收到的那份
+  return (await readBundle(sys, own)) === "newer" ? path : own;
+}
+
+const tellFile = (path: string, bundle: KitBundle, io: CliIO) => {
+  const details = [savedTime(bundle) && `${savedTime(bundle)} 保存`, bundle.from && `来自 ${bundle.from}`].filter(Boolean).join("，");
+  const name = path.split(/[\\/]/).at(-1)!;
+  io.out(`✓ 已读取 ${name}${details && `（${details}）`}`, { step: "读取清单", detail: [name, details].filter(Boolean).join("，") });
+};
+
+/** 第一次还原时自己找清单：「下载」里的文件，或已登录的 GitHub。只找到一份才算 */
+async function findOnlyKit(sys: Sys, io: CliIO): Promise<{ path: string; bundle: KitBundle } | "github" | undefined> {
+  const [files, online] = await withBusy(io, "正在查找你的清单…", async () => {
+    const inGitHub = async () => {
+      if (!(await isGhLoggedIn(sys))) return false;
+      const found = await findKitRepos(sys, {});
+      return found.ok && found.repos.length > 0;
+    };
+    return Promise.all([findDownloadedKits(sys), inGitHub()]);
+  });
+  const isOne = new Set(files.map((f) => f.bundle.id)).size === 1;
+  if (isOne && !online) return files[0];
+  return files.length === 0 && online ? "github" : undefined;
+}
+
+/** kp sync：第一次先问保存还是还原；以后两边的变化放在一页里，先还原、再保存 */
+async function handleSync(args: string[], sys: Sys, io: CliIO, byHand = false): Promise<number> {
+  const usage = "用法：kp sync [文件] [--choose] [--save] [--restore] [--dry-run] [--yes] [--dir 位置]";
+  const taken = takeDir(args);
+  const { dir } = taken;
+  const [choose, onlySave, onlyRestore] = ["--choose", "--save", "--restore"].map((a) => taken.rest.includes(a));
+  const rest = taken.rest.filter((a) => !["--choose", "--save", "--restore"].includes(a));
   const [given, ...extra] = rest.filter((a) => !a.startsWith("-"));
   const unknown = [...rest.filter((a) => a.startsWith("-") && !["--dry-run", "--yes", "-y"].includes(a)), ...extra];
   if (unknown.length > 0) {
     io.err(`未知参数：${unknown.join(" ")}\n${usage}`);
     return 1;
   }
-  const memo: NetCheckMemo = { recordsBefore: (await readInstalled(sys)).length };
   const yes = args.includes("--yes") || args.includes("-y");
   const dryRun = args.includes("--dry-run");
+  const clash = choose && (given !== undefined || yes) ? `--choose 不能和${given !== undefined ? "文件" : " --yes "}一起用` : onlySave && onlyRestore ? "--save 不能和 --restore 一起用" : onlySave && (given !== undefined || yes) ? `--save 不能和${given !== undefined ? "文件" : " --yes "}一起用` : undefined;
+  if (clash) {
+    io.err(`${clash}\n${usage}`);
+    return 1;
+  }
+  const only: Direction = onlySave ? "save" : onlyRestore ? "restore" : "both";
+  const memo: NetCheckMemo = { recordsBefore: (await readInstalled(sys)).length };
   const interactive = io.isInteractive?.() !== false && !yes;
   const canAskUser = interactive && !dryRun;
   const last = await readLastManifest(sys);
   const lastRepo = last !== undefined && isGitHubRef(last) ? last.slice("github:".length) : undefined;
-  const lastBundle = last !== undefined && lastRepo === undefined ? await readBundle(sys, last) : undefined;
+  let lastPath = last !== undefined && lastRepo === undefined ? last : undefined;
+  let lastBundle = lastPath === undefined ? undefined : await readBundle(sys, lastPath);
+  if (lastPath !== undefined && lastBundle === undefined) {
+    // U 盘换了盘符，或原来的文件不在了
+    const id = await readLastFileId(sys);
+    const moved = id === undefined ? undefined : (await findKitFiles(sys, lastPath, id))[0];
+    if (moved) [lastPath, lastBundle] = [await ownFile(moved.path, undefined, sys), moved.bundle];
+  }
+  const flags = { yes, dryRun, dir, command: given === undefined ? "kp sync" : `kp sync ${quoteArg(given)}` };
+  const run = (input: SyncInput) => runSync({ ...input, only }, flags, last, memo, sys, io);
+  const other = () => handleSync(args, sys, io, true);
 
-  let place: "file" | "github" | "account" = given !== undefined || lastBundle ? "file" : "github";
-  if (interactive && given === undefined) {
-    const rows = [
-      { key: "file" as const, name: "文件", detail: "选择保存的 kitport.json" },
-      { key: "github" as const, name: "GitHub", detail: lastRepo ?? "登录保存时用的账号" },
-      // 换账号会改动 gh，预览时不提供
-      ...(lastRepo !== undefined && !dryRun ? [{ key: "account" as const, name: "其他 GitHub 账号", detail: "" }] : []),
-    ];
-    const row = await chooseOne("清单保存在哪里？", rows, rows[lastRepo === undefined ? 0 : 1]!, "下一步", io);
-    if (!row) {
-      io.out(CANCELLED);
-      return 0;
+  // 选好了还没保存的要接着保存
+  const hasDraft = given === undefined && interactive && (await readInitDraft(sys)) !== undefined;
+  const usual = given === undefined && !choose && !hasDraft;
+  if (typeof lastBundle === "object" && lastPath !== undefined && (usual || given !== undefined)) {
+    const mine = lastBundle;
+    const known = await readSyncedKit(sys, bundlePlace(mine));
+    if (known && given === undefined) {
+      const versions = known.versions ?? addVersion(undefined, mine);
+      const news = (await findKitFiles(sys, lastPath, mine.id)).filter((f) => compareBundle(f.bundle, versions).isNew).sort((a, b) => (a.bundle.savedAt < b.bundle.savedAt ? 1 : -1))[0];
+      if (news) {
+        tellFile(news.path, news.bundle, io);
+        return run({ target: news.path, source: news.bundle, twoWay: true, received: true, own: await ownFile(news.path, lastPath, sys) });
+      }
+      return run({ target: lastPath, source: mine, twoWay: true, own: lastPath });
     }
-    place = row.key;
+  }
+  if (lastBundle === "newer" && usual && !interactive) {
+    io.err("✗ 上次的清单是新版 kp 保存的，运行 kp update 升级后再试。");
+    return 1;
   }
 
-  let target: string;
-  let source: string | KitBundle;
+  const usedRepo = usual && lastRepo !== undefined && (await isOwnKit(last!, sys)) ? lastRepo : undefined;
+  if (interactive && given === undefined && usedRepo === undefined) {
+    const rows = [{ name: "保存本机的软件和环境配置", action: "save" as const }, { name: "还原到本机", action: "restore" as const }];
+    const before = !choose && !hasDraft && last !== undefined ? await readLastAction(sys) : undefined;
+    const action = byHand ? "restore" : only !== "both" ? only : (await chooseOne("要做什么？", rows, rows.find((r) => r.action === before) ?? rows[0]!, "下一步", io))?.action;
+    if (!action) {
+      io.out(CANCELLED, cancelledLook(CANCELLED));
+      return 0;
+    }
+    if (action === "save") {
+      if (dir !== undefined && !dryRun) {
+        const { error } = await chooseDir(dir, false, { apps: true, dev: true }, sys, io);
+        if (error) {
+          io.err(error);
+          return 1;
+        }
+      }
+      return handleInit(dryRun ? ["--dry-run"] : [], sys, io, choose);
+    }
+  }
+
+  let place: "file" | "github" | "account" = given !== undefined || lastBundle ? "file" : "github";
+  let found: { path: string; bundle: KitBundle } | undefined;
+  let foundOnline = false;
+  if (interactive && given === undefined && usedRepo === undefined) {
+    const usedBefore = last !== undefined && (await isOwnKit(last, sys));
+    const auto = choose || usedBefore || byHand ? undefined : await findOnlyKit(sys, io);
+    if (auto === "github") foundOnline = true;
+    else if (auto) [place, found] = ["file", auto];
+    else {
+      const rows = [
+        { key: "file" as const, name: "文件", detail: "选择保存的 kitport.json" },
+        { key: "github" as const, name: "GitHub", detail: lastRepo ?? "登录保存时用的账号" },
+        // 换账号会改动 gh，预览时不提供
+        ...(lastRepo !== undefined && !dryRun ? [{ key: "account" as const, name: "其他 GitHub 账号", detail: "" }] : []),
+      ];
+      const row = await chooseOne("清单保存在哪里？", rows, rows[lastRepo === undefined ? 0 : 1]!, "下一步", io);
+      if (!row) {
+        io.out(CANCELLED, cancelledLook(CANCELLED));
+        return 0;
+      }
+      place = row.key;
+    }
+  }
+
   if (place === "file") {
     const received = typeof lastBundle === "object" ? lastBundle : undefined;
     // 不能提问时用上次那份
-    const found =
-      given !== undefined
-        ? await readGivenKit(given, sys, io)
-        : interactive
-          ? await chooseKitFile(received, dryRun, sys, io)
-          : typeof lastBundle === "object"
-            ? { path: last!, bundle: lastBundle }
-            : undefined;
-    if (found === undefined) {
+    const chosen = found ?? (given !== undefined ? await readGivenKit(given, sys, io) : interactive ? await chooseKitFile(received, dryRun, sys, io) : received && { path: lastPath!, bundle: received });
+    if (chosen === undefined) {
       io.err("✗ 上次的清单是新版 kp 保存的，运行 kp update 升级后再试。");
       return 1;
     }
-    if (typeof found === "number") return found;
-    [target, source] = [found.path, found.bundle];
-    const time = savedTime(found.bundle);
-    io.out(`✓ 已读取 ${found.path.split(/[\\/]/).at(-1)}${time && `（${time} 保存）`}`);
+    if (typeof chosen === "number") return chosen;
+    tellFile(chosen.path, chosen.bundle, io);
+    const known = received && received.id === chosen.bundle.id ? await readSyncedKit(sys, bundlePlace(received)) : undefined;
     // 选文件时已经问过；直接写了路径的照用
-    if (given !== undefined && received && received.id === found.bundle.id && received.savedAt > found.bundle.savedAt) io.out(`⚠ 这份清单比本机上次用的旧，上次用的是 ${savedTime(received)} 保存的。`);
-  } else {
-    // 没人能回答时，不为了找清单去装 gh
-    if (yes && !dryRun && lastRepo === undefined && !(await isGhLoggedIn(sys, undefined))) {
-      io.err(WHICH_KIT);
-      return 1;
+    if (given !== undefined && received && received.id === chosen.bundle.id && !compareBundle(chosen.bundle, known?.versions ?? addVersion(undefined, received)).isNew && received.savedAt !== chosen.bundle.savedAt) {
+      io.out(`⚠ 这份清单比本机上次用的旧，上次用的是 ${savedTime(received)} 保存的。`);
     }
-    const repo = await findGitHubKit({ yes, dryRun, canSwitch: canAskUser, switchFirst: place === "account" }, memo, sys, io);
-    if (typeof repo === "number") return repo;
-    [target, source] = [`github:${repo.fullName}`, repo.fullName];
+    return run({ target: chosen.path, source: chosen.bundle, twoWay: known !== undefined && !choose, received: true, own: await ownFile(chosen.path, received && lastPath, sys), ...(found && { other }) });
   }
-  const kitPlace = typeof source === "string" ? target : bundlePlace(source);
-  const synced = await readSyncedKit(sys, kitPlace);
 
-  // 不能提问又没加 --yes 时，下面会说明并停下，不用看设置
-  const canProceed = yes || dryRun || canAskUser;
-  const settings =
-    canProceed &&
-    (await prepareSettings(sys, source, { proxyUrl: memo.proxyUrl, yes, dryRun }, {
-      out: io.out,
-      err: io.err,
-      busy: (text, run) => withBusy(io, text, run),
-      confirm: (prompt, fallback) => confirm(prompt, io, fallback),
-      ask: (prompt, parse) => askUntilValid(prompt, parse, io),
-      canPrompt: canAskUser,
-      screen: io.screen,
-    }));
-  let restore: Restore | undefined;
-  let asked = false;
-  const sync: SyncContext = {
-    memo,
-    command: given === undefined ? "kp sync" : `kp sync ${quoteArg(given)}`,
-    synced,
-    hasSettings: Boolean(settings),
-    skipped: [],
-    installing: [],
-    failedApps: [],
-    place: kitPlace,
-    askSettings: async () => {
-      if (!settings || asked) return undefined;
-      asked = true;
-      const answer = await settings(sync);
-      if (answer === "cancel") return answer;
-      restore = answer;
-      return undefined;
-    },
-  };
-  const flags = [...rest.filter((a) => a.startsWith("-")), ...(dir !== undefined ? [`--dir=${dir}`] : [])];
-  const exitCode = await handleApply([target, ...flags], sys, io, sync);
-  if (!sync.cancelled && (await sync.askSettings()) === "cancel") {
-    io.out(await cancelledText(memo, sys));
-    sync.cancelled = true;
+  // 没人能回答时，不为了找清单去装 gh
+  if (yes && !dryRun && lastRepo === undefined && !(await isGhLoggedIn(sys, undefined))) {
+    io.err(WHICH_KIT);
+    return 1;
   }
-  if (dryRun) return exitCode;
-  if (typeof source !== "string") await keepKitFile(target, sync.cancelled || !sync.loaded ? undefined : source, last, sys, io);
-  if (sync.cancelled) return exitCode;
-  if (sync.failed && sync.kit !== undefined) {
-    await saveSyncedKit(sys, { place: kitPlace, kit: sync.kit, ...(synced?.mine !== undefined && { mine: synced.mine }), synced: true, failed: sync.failed, settings: await settingsSyncedWith(sys, kitPlace) });
-  }
-  return (await restore?.(sync.failedApps)) ? 1 : exitCode;
+  // 自己找到的不再问是不是这个账号
+  const repo = await findGitHubKit({ yes, dryRun, canSwitch: canAskUser && !foundOnline, switchFirst: place === "account" }, memo, sys, io);
+  if (typeof repo === "number") return repo;
+  // 选的是别的仓库（如换了账号）时只还原
+  return run({ target: `github:${repo.fullName}`, source: repo.fullName, twoWay: usedRepo !== undefined && repo.fullName.toLowerCase() === usedRepo.toLowerCase(), ...(foundOnline && { other }) });
 }
 
-/** 选的文件可能在「下载」里，之后会被删掉：在「文档」里留一份，以后 kp init 合并进这一份。取消时仍然用原来的 */
-async function keepKitFile(path: string, bundle: KitBundle | undefined, last: string | undefined, sys: Sys, io: CliIO): Promise<void> {
-  if (!bundle) return saveLastManifest(sys, last);
-  const own = await kitFilePath(sys);
-  if (own === path) return;
+/** 收到的文件和以后要用的不是同一个位置时，在那里留一份。返回以后真正用的位置 */
+async function keepKitFile(path: string, bundle: KitBundle, { own = path, twoWay }: SyncInput, sys: Sys, io: CliIO): Promise<string> {
+  if (own === path) return path;
   try {
     const old = await readBundle(sys, own);
-    // 新版 kp 存的看不懂，不能换掉
-    if (old === "newer") return;
-    // 本机的更新时不换掉
-    if (typeof old !== "object" || old.savedAt <= bundle.savedAt) {
+    if (old === "newer") return path;
+    // 同一份清单，本机的更新时不换掉
+    if (twoWay || typeof old !== "object" || old.id !== bundle.id || old.savedAt <= bundle.savedAt) {
       const backup = await replaceKitFile(sys, own, await sys.readFile(path));
-      if (backup) io.out(`「文档」里原来的清单有这份没有的内容，已备份为 ${backup.split(/[\\/]/).at(-1)}`);
+      if (backup && !twoWay) io.out(`「文档」里原来的清单有这份没有的内容，已备份为 ${backup.split(/[\\/]/).at(-1)}`);
     }
-    await saveLastManifest(sys, own);
+    return own;
   } catch {
-    // 写不进「文档」时继续用选的那份
+    // 写不进去时继续用选的那份
+    return path;
   }
 }
 
-/** kp init --dry-run：在终端里选好后显示会生成的清单；不能勾选或加了 --all 时只列出扫描结果。都不保存 */
+/** 预览保存：在终端里选好后显示会生成的清单；不能勾选或加了 --all 时只列出扫描结果。都不保存 */
 async function handleInitPreview(args: string[], sys: Sys, io: CliIO): Promise<number> {
   const unknown = args.filter((a) => a !== "--dry-run" && a !== "--all");
   if (unknown.length > 0) {
-    io.err(`未知参数：${unknown.join(" ")}\n用法：kp init --dry-run [--all]`);
+    io.err(`未知参数：${unknown.join(" ")}\n运行 kp help 查看用法。`);
     return 1;
   }
   io.out("预览，不保存，也不改动本机。");
-  const [scan, env, settings] = await withBusy(io, SCANNING, () => Promise.all([scanApps(sys), scanRuntimes(sys), readVaultHistory(sys).then((h) => scanSettings(sys, undefined, h))]));
+  const { scan, env, settings } = await withBusy(io, SCANNING, () => scanLocal(sys));
   const settingsPart = settingsLines(settings, io.screen?.columns() ?? 100);
   if (settingsPart.length > 0) settingsPart.unshift("");
   if (io.screen && !args.includes("--all") && io.isInteractive?.() !== false) {
     const chosen = await chooseKit(scan, env, settings, sys, io.screen, await lastChoices(sys));
     if (!chosen) {
-      io.out(CANCELLED);
+      io.out(CANCELLED, cancelledLook(CANCELLED));
       return 0;
     }
     io.screen.print(["", "  会生成这样的清单（没有保存）", "", ...chosen.kit.trimEnd().split("\n").map((l) => (l ? `  ${l}` : "")), ...settingsPart]);

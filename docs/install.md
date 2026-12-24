@@ -16,7 +16,7 @@ curl -fsSL https://kitport.kelvoid.com/install.sh | sh
 - 不需要管理员权限，全部装在用户目录。
 - **不在电脑上放我们自己编译的 exe**：只放有官方签名的 Bun 运行时、kp 的 JS 文件和一个启动脚本（M0 实测：自己编译的 exe 会被公司电脑拦截）。
 - Bun 运行时**不加进 PATH**，不会和用户自己装的 Bun / Node 冲突。
-- 结束时不提问，只显示下一步命令（`kp init` / `kp sync`）。
+- 结束时不提问，只显示下一步命令（`kp sync`）。
 - 升级 kp 程序本身：`kp update`（不影响清单和已装的软件）。有新版本时，`kp apply`、`kp check` 结束后会提示一行；每天最多联网查一次，查不到不报错，脚本和 CI 里不查。
 
 ## 装在哪里
@@ -27,8 +27,8 @@ curl -fsSL https://kitport.kelvoid.com/install.sh | sh
   lib/kp.js                     kp 本体
   bin/kp.cmd 或 bin/kp          启动脚本：bun --use-system-ca kp.js 参数…
   backups/                      改用户 PATH / shell 配置前的备份（永不自动删除）
-  init-draft.json               kp init 勾选好但还没保存时，记着勾了哪些（保存后删除）
-  synced-kit.json               上次保存或同步时的清单，用来分清是哪台电脑改的，只存在本机
+  init-draft.json               kp sync 勾选好但还没保存时，记着勾了哪些（保存后删除）
+  synced-kit.json               上次保存或同步时的清单，用来分清是哪台电脑改的，只存在本机；清单存成文件时，还记着最近 10 个版本（0.4.0 起）
   logs/                         最近 10 次安装每一项的用时，只存在本机
   synced-settings.json          上次同步的软件设置，用来分清是本机改的还是清单改的，只存在本机
   state.json                    上次使用的清单地址、上次检查新版本的结果，以及 kitport 装过什么（kp reset 用）

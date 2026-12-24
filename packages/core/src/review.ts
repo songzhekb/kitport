@@ -88,8 +88,8 @@ const displayName = (step: InstallStep) => (step.kind === "package" ? appName(st
 /** 没装成功的记录里的写法，如 packages:jq */
 export const failedKey = (step: InstallStep): string => `${step.kind}s:${step.name}`;
 
-const ADDED = "其他电脑新加";
-const GONE = "上次没有装或已经卸载";
+export const ADDED = "其他电脑新加";
+export const GONE = "上次没有装或已经卸载";
 
 /** 上次同步后清单新加的、本机卸载过的：说明原因。清单换了新版本、本机装着旧的，照常更新 */
 function offSinceSynced(step: InstallStep, plan: ApplyPlan, synced: Manifest, env: RuntimeScan): string | undefined {
@@ -134,7 +134,7 @@ export function defaultsOff(plan: ApplyPlan, env: RuntimeScan, synced?: SyncedKi
 
 /** 不能勾选时，用一行说明哪些没有装 */
 export function formatOff(off: OffStep[], dryRun = false): string {
-  return `${dryRun ? "默认不安装" : "没有安装"}：${off.map((o) => `${displayName(o.step)}（${o.reason}）`).join("、")}。要安装，运行 kp sync 选择`;
+  return `${dryRun ? "默认不安装" : "没有安装"}：${off.map((o) => `${displayName(o.step)}（${o.reason}）`).join("、")}${off.some((o) => o.reason === ADDED || o.reason === GONE) ? "。要安装，运行 kp sync 选择" : ""}`;
 }
 
 /** 勾选列表下面的一条说明；有 label 的在画面里写成「名称  内容」，没有画面时用 text */

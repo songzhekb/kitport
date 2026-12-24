@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createFakeSys } from "../src/fake-sys.ts";
-import { addSyncedSettings, readSyncedKit, saveSyncedKit, saveSyncedSettings, settingsSyncedWith, readInitChoices, readInitDraft, readLastManifest, saveInitChoices, saveInitDraft, saveLastManifest } from "../src/state.ts";
+import { addSyncedSettings, forgetSyncedApps, readSyncedKit, saveSyncedKit, saveSyncedSettings, settingsSyncedWith, readInitChoices, readInitDraft, readLastManifest, saveInitChoices, saveInitDraft, saveLastManifest } from "../src/state.ts";
 
 const DIR = "C:/Users/test/.kitport";
 const DRAFT = `${DIR}/init-draft.json`;
@@ -74,4 +74,28 @@ test("同步记录：每个地方各一份；读得懂以前只有一份的写�
 
   for (let i = 2; i < 9; i++) await saveSyncedKit(sys, { place: `file:${i}`, kit: "" });
   expect(JSON.parse(await sys.readFile(FILE)).places.map((p: { place: string }) => p.place)).toEqual(["file:8", "file:7", "file:6", "file:5", "file:4"]);
+});
+
+test("同步记录里的版本和没勾的项：存好能读，改其他内容时不丢", async () => {
+  const sys = createFakeSys({ homeDir: "C:\\Users\\demo" });
+  const FILE = "C:\\Users\\demo\\.kitport\\synced-kit.json";
+  const settings = [{ app: "zed", platform: "windows" as const, files: { "settings.json": { theme: "A" } } }];
+  const versions = [{ savedAt: "2", kit: "b", settings, history: ["1", "0"] }, { savedAt: "1", kit: "a" }];
+  const kept = { versions, later: ["app:winget:git.git"] };
+  await saveSyncedKit(sys, { place: "file:1", kit: "b", mine: "b", synced: true, ...kept });
+  await saveSyncedKit(sys, { place: "file:2", kit: "x" });
+  expect(await readSyncedKit(sys, "file:1")).toEqual({ place: "file:1", kit: "b", mine: "b", synced: true, ...kept });
+  expect(await readSyncedKit(sys, "file:2")).toEqual({ place: "file:2", kit: "x" });
+
+  await addSyncedSettings(sys, "file:1", settings);
+  expect(await readSyncedKit(sys, "file:1")).toMatchObject({ settings, ...kept });
+  await forgetSyncedApps(sys);
+  expect(await readSyncedKit(sys, "file:1")).toEqual({ place: "file:1", kit: "b", settings, ...kept });
+  expect((await readSyncedKit(sys, "file:2"))!).not.toHaveProperty("versions");
+
+  // 只留 10 个；看不懂的不要
+  await saveSyncedKit(sys, { place: "file:1", kit: "b", versions: Array.from({ length: 12 }, (_, i) => ({ savedAt: String(i), kit: "" })) });
+  expect((await readSyncedKit(sys, "file:1"))!.versions!.map((v) => v.savedAt)).toEqual(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+  await sys.writeFile(FILE, JSON.stringify({ places: [{ place: "file:1", kit: "b", versions: [null, { savedAt: 1 }, { savedAt: "1", kit: "a", settings: "x", history: [1, "0"] }], later: [1, "k"] }] }));
+  expect(await readSyncedKit(sys, "file:1")).toEqual({ place: "file:1", kit: "b", versions: [{ savedAt: "1", kit: "a", history: ["0"] }], later: ["k"] });
 });

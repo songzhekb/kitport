@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { resolve } from "node:path";
-import { createFakeSys } from "../src/fake-sys.ts";
-import { bundlePlace, formatBundle, kitFilePath, parseBundle, pickKitFile, replaceKitFile, writeKitFile, type KitBundle } from "../src/kit-file.ts";
+import { createFakeSys, type FakeSysOptions } from "../src/fake-sys.ts";
+import { addVersion, bundlePlace, cloudFolder, compareBundle, downloadsDir, findDownloadedKits, findKitFiles, formatBundle, kitFilePath, knownVersions, parseBundle, pickKitFile, replaceKitFile, writeKitFile, type KitBundle, type KitVersion } from "../src/kit-file.ts";
 import { createManifestReader } from "../src/manifest-reader.ts";
 import { parseManifest } from "../src/manifest.ts";
 import { formatStored, parseSettings, type StoredAppSettings } from "../src/settings-file.ts";
@@ -173,4 +173,235 @@ describe("createManifestReader 读本机文件", () => {
   test("普通 kit.yaml 原样返回", async () => {
     expect((await read("kit.yaml", KIT)).text).toBe(KIT);
   });
+});
+
+describe("来源电脑和版本记录", () => {
+  test("原样保存；旧版 kp 认识的部分不变", () => {
+    const text = formatBundle({ kit: KIT, settings: formatStored(APPS), id: "abc", from: "HOME-PC", history: ["b", "a"] }, now);
+    expect(parseBundle(text)).toMatchObject({ from: "HOME-PC", history: ["b", "a"] });
+    const { from, history, ...known } = JSON.parse(text);
+    expect(`${JSON.stringify(known, null, 2)}\n`).toBe(formatBundle({ kit: KIT, settings: formatStored(APPS), id: "abc" }, now));
+    expect(known.kitport).toBe(1);
+  });
+
+  test("最多 50 个，留新的；不含自己、不重复；空的也写", () => {
+    const history = (list: string[]) => (parseBundle(formatBundle({ kit: KIT, history: list }, now)) as KitBundle).history;
+    const many = Array.from({ length: 60 }, (_, i) => `v${60 - i}`);
+    expect(history([now.toISOString(), "v60", ...many])).toEqual(many.slice(0, 50));
+    expect(history([])).toEqual([]);
+  });
+
+  test("写法不对的当作没有", () => {
+    const parsed = (extra: object) => parseBundle(JSON.stringify({ kitport: 1, saved_at: "x", kit: {}, ...extra }));
+    expect(parsed({ from: 1, history: "a" })).toEqual({ savedAt: "x", kit: "{}" });
+    expect(parsed({ from: "\x1b[31mPC", history: ["a", 1] })).toEqual({ savedAt: "x", kit: "{}", history: ["a"] });
+  });
+});
+
+/** 一台用文件同步的电脑：保存、读对方的文件，都记进 versions */
+class Pc {
+  versions: KitVersion[] = [];
+  /** 时间写成当天几点几分，如 0900 */
+  save(hhmm: string, content = "", old = false): KitBundle {
+    const time = new Date(`2026-12-23T${hhmm.slice(0, 2)}:${hhmm.slice(2)}:00Z`);
+    return this.saveAt(time, content, old);
+  }
+  saveAt(time: Date, content = "", old = false): KitBundle {
+    const kit = `schema_version: 1\npackages: { ${content} }\n`;
+    const bundle = parseBundle(formatBundle({ kit, id: "1", ...(!old && { history: knownVersions(this.versions) }) }, time)) as KitBundle;
+    this.versions = addVersion(this.versions, bundle);
+    return bundle;
+  }
+  read(bundle: KitBundle) {
+    this.versions = addVersion(this.versions, bundle);
+  }
+  compare(bundle: KitBundle) {
+    const { isNew, base } = compareBundle(bundle, this.versions);
+    return { isNew, base: base?.savedAt };
+  }
+}
+
+describe("compareBundle", () => {
+  test("没有记录时都算新的", () => {
+    expect(compareBundle(new Pc().save("0900"), undefined)).toEqual({ isNew: true });
+    expect(compareBundle(parseBundle(SAVED) as KitBundle, [])).toEqual({ isNew: true });
+  });
+
+  test("一来一回直线传递", () => {
+    const [home, work] = [new Pc(), new Pc()];
+    const v1 = home.save("0900");
+    work.read(v1);
+    const v2 = work.save("1000");
+    expect(home.compare(v2)).toEqual({ isNew: true, base: v1.savedAt });
+    home.read(v2);
+    const v3 = home.save("1100");
+    // 中间少传一次也接得上
+    const v4 = home.save("1200");
+    expect(work.compare(v4)).toEqual({ isNew: true, base: v2.savedAt });
+    work.read(v4);
+    expect(work.compare(v3).isNew).toBe(false);
+  });
+
+  // 时钟不准：对方的时间可以比两边都知道的版本还早
+  test.each(["1030", "0930", "0100"])("各自存过、没互传（对方的时间 %s）：从分开前的版本比，合并后接着直线传", (workTime) => {
+    const [home, work] = [new Pc(), new Pc()];
+    const v1 = home.save("0900");
+    work.read(v1);
+    const mine = home.save("1000", "git: { winget: Git.Git }");
+    const theirs = work.save(workTime, "jq: { winget: jqlang.jq }");
+    // base 里没有本机后来加的 git，不会被当成对方删掉的
+    expect(home.compare(theirs)).toEqual({ isNew: true, base: v1.savedAt });
+    expect(work.compare(mine)).toEqual({ isNew: true, base: v1.savedAt });
+    home.read(theirs);
+    const both = home.save("1100");
+    expect(work.compare(both)).toEqual({ isNew: true, base: theirs.savedAt });
+    work.read(both);
+    // 合并进去的那份再收到，不算新的
+    expect(work.compare(mine)).toEqual({ isNew: false, base: v1.savedAt });
+    expect(home.compare(both)).toEqual({ isNew: false, base: both.savedAt });
+  });
+
+  test("读了对方的、还没再存，对方又存了一次", () => {
+    const [home, work] = [new Pc(), new Pc()];
+    const v1 = home.save("0900");
+    work.read(v1);
+    home.save("1000");
+    const v2 = work.save("1010");
+    home.read(v2);
+    expect(home.compare(work.save("1020"))).toEqual({ isNew: true, base: v2.savedAt });
+  });
+
+  test("收到旧文件、同一份再下载一次", () => {
+    const [home, work] = [new Pc(), new Pc()];
+    const [v1, v2] = [home.save("0900"), home.save("1000")];
+    // 只读过 v2，v1 是从它的记录里知道的
+    work.read(v2);
+    expect(work.compare(v2)).toEqual({ isNew: false, base: v2.savedAt });
+    expect(work.compare(v1)).toEqual({ isNew: false, base: undefined });
+    expect(home.compare(v1)).toEqual({ isNew: false, base: v1.savedAt });
+  });
+
+  test("旧版 kp 存的没有记录：比时间，新的从本机最新的比", () => {
+    const [home, old] = [new Pc(), new Pc()];
+    const [v1, v2] = [home.save("0900"), home.save("1000")];
+    expect(home.compare(old.save("1100", "", true))).toEqual({ isNew: true, base: v2.savedAt });
+    expect(home.compare(old.save("0930", "", true))).toEqual({ isNew: false, base: v1.savedAt });
+    expect(home.compare({ savedAt: v2.savedAt, kit: "" })).toEqual({ isNew: false, base: v2.savedAt });
+    expect(home.compare({ savedAt: "", kit: "" })).toEqual({ isNew: false, base: undefined });
+    // 对方时钟快：读过的那份比本机后来存的时间晚，仍然认得出来
+    const fast = old.save("2000", "", true);
+    home.read(fast);
+    home.save("1200");
+    expect(home.compare(fast)).toEqual({ isNew: false, base: fast.savedAt });
+  });
+
+  test("超过 50 个版本：很久以前的文件仍然认得出；太久没互传时没有 base，不猜", () => {
+    const [home, work] = [new Pc(), new Pc()];
+    const at = (minute: number) => new Date(Date.UTC(2026, 0, 1, 0, minute));
+    const v1 = home.saveAt(at(0));
+    work.read(v1);
+    const mine = work.saveAt(at(1));
+    const all = Array.from({ length: 70 }, (_, i) => home.saveAt(at(i + 2)));
+    expect(home.versions).toHaveLength(10);
+    expect(all.at(-1)!.history).toHaveLength(50);
+    expect(home.compare(v1).isNew).toBe(false);
+    expect(home.compare(mine).isNew).toBe(true);
+    // 每次都收到的一方，记得的比文件里写的多
+    for (const v of all) work.read(v);
+    expect(work.compare(all[0]!).isNew).toBe(false);
+    // 分开后对方又存了 70 次
+    const away = new Pc();
+    away.read(v1);
+    away.saveAt(at(1));
+    expect(away.compare(all.at(-1)!)).toEqual({ isNew: true, base: undefined });
+  });
+});
+
+test("addVersion：设置一起记；重复的只留一份", () => {
+  const bundle = parseBundle(formatBundle({ kit: KIT, settings: formatStored(APPS), history: ["a"] }, now)) as KitBundle;
+  const once = addVersion([{ savedAt: "b", kit: "{}", history: ["c"] }], bundle);
+  expect(once).toEqual([{ savedAt: bundle.savedAt, kit: bundle.kit, settings: APPS, history: ["b", "a", "c"] }, { savedAt: "b", kit: "{}" }]);
+  expect(addVersion(once, bundle)).toEqual(once);
+});
+
+const FOLDERS = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders\\{374DE290-123F-4565-9164-39C4925E467B}";
+const DOWN = "C:\\Users\\test\\Downloads";
+const pc = (files: Record<string, string>, options: FakeSysOptions = {}) => createFakeSys({ files, registry: { [FOLDERS]: "%USERPROFILE%\\Downloads" }, ...options });
+
+describe("downloadsDir", () => {
+  test("先查注册表，不启动 PowerShell", async () => {
+    const sys = pc({});
+    expect(await downloadsDir(sys)).toBe(DOWN);
+    expect(await downloadsDir(pc({}, { registry: { [FOLDERS]: "E:\\Down" } }))).toBe("E:\\Down");
+    expect(sys.execCalls).toEqual([]);
+  });
+
+  test.each([["没有记录", undefined], ["中文读出来是乱码", "D:\\\uFFFD\uFFFD"], ["变量认不出", "%X%\\Down"]])("%s：改用 PowerShell", async (_, value) => {
+    const ask = (stdout: string, exitCode = 0) => downloadsDir(pc({}, { registry: value === undefined ? {} : { [FOLDERS]: value }, commands: () => ({ exitCode, stdout, stderr: "" }) }));
+    expect(await ask("\uFEFFD:\\下载\r\n")).toBe("D:\\下载");
+    expect(await ask("\r\n")).toBeUndefined();
+    expect(await ask("D:\\下载", 1)).toBeUndefined();
+  });
+
+  test("不是 Windows 时不找", async () => {
+    expect(await downloadsDir(createFakeSys({ platform: "macos" }))).toBeUndefined();
+  });
+});
+
+describe("找清单文件", () => {
+  const saved = (day: number, id?: string) => formatBundle({ kit: KIT, ...(id && { id }), history: [] }, new Date(Date.UTC(2026, 0, day)));
+  const paths = (found: { path: string }[]) => found.map((f) => f.path);
+
+  test("「下载」里只读 kp 命名的，新的在前", async () => {
+    const names = { "kitport.json": saved(1), "kitport (1).json": saved(3), "kitport(2).json": saved(2), "Kitport2.json": saved(4), "my-kitport.json": saved(9), "kitport.json.bak": saved(9), "kitport-old.json": saved(9), "kitport3.json": "{}", "kitport4.json": NEWER };
+    const sys = pc(Object.fromEntries(Object.entries(names).map(([n, text]) => [`${DOWN}\\${n}`, text])));
+    const read: string[] = [];
+    const { readFile } = sys;
+    sys.readFile = (path) => (read.push(path), readFile(path));
+    expect(paths(await findDownloadedKits(sys))).toEqual(["Kitport2.json", "kitport (1).json", "kitport(2).json", "kitport.json"].map((n) => `${DOWN}\\${n}`));
+    expect(read.filter((p) => /my-|bak|old/.test(p))).toEqual([]);
+    expect(await findDownloadedKits(pc({}))).toEqual([]);
+  });
+
+  test("上次的位置在前，编号不同的不算；同一个文件只列一次", async () => {
+    const files = { "D:\\kitport.json": saved(1, "a"), [`${DOWN}\\kitport.json`]: saved(2, "a"), [`${DOWN}\\kitport (1).json`]: saved(3, "b"), [`${DOWN}\\kitport (2).json`]: saved(4) };
+    expect(paths(await findKitFiles(pc(files), "D:\\kitport.json", "a"))).toEqual(["D:\\kitport.json", `${DOWN}\\kitport.json`]);
+    expect(paths(await findKitFiles(pc(files), `${DOWN}\\kitport.json`, "a"))).toEqual([`${DOWN}\\kitport.json`]);
+  });
+
+  test("U 盘换了盘符：在其他盘的相同位置找，只认编号", async () => {
+    const files = { "E:\\kp\\kitport.json": saved(1, "b"), "F:\\kp\\kitport.json": saved(2, "a"), "G:\\kp\\kitport.json": saved(3, "b"), "H:\\kitport.json": saved(4, "a") };
+    const sys = pc(files);
+    expect(paths(await findKitFiles(sys, "E:\\kp\\kitport.json", "a"))).toEqual(["F:\\kp\\kitport.json"]);
+    expect(sys.execCalls).toEqual([]);
+    expect(await findKitFiles(pc({}), "E:\\kp\\kitport.json", "a")).toEqual([]);
+    // 还在原处就不看别的盘
+    expect(paths(await findKitFiles(pc({ ...files, "E:\\kp\\kitport.json": saved(1, "a") }), "E:\\kp\\kitport.json", "a"))).toEqual(["E:\\kp\\kitport.json"]);
+  });
+
+  test("没有编号的旧清单：只看上次的位置", async () => {
+    const files = { "F:\\kitport.json": saved(1), [`${DOWN}\\kitport.json`]: saved(2) };
+    expect(await findKitFiles(pc(files), "E:\\kitport.json", undefined)).toEqual([]);
+    expect(paths(await findKitFiles(pc(files), "F:\\kitport.json", undefined))).toEqual(["F:\\kitport.json"]);
+  });
+
+  test("断开的网络盘没有回应：不一直等", async () => {
+    const sys = pc({ "F:\\kitport.json": saved(1, "a") });
+    const { readFile } = sys;
+    sys.readFile = (path) => (path.startsWith("Z:") ? new Promise(() => {}) : readFile(path));
+    expect(paths(await findKitFiles(sys, "E:\\kitport.json", "a"))).toEqual(["F:\\kitport.json"]);
+  });
+});
+
+test.each([
+  ["D:\\Cloud\\kp\\kitport.json", "OneDrive"],
+  ["C:\\Users\\test\\OneDrive - 公司\\kitport.json", "OneDrive"],
+  ["C:\\Users\\test\\Dropbox\\a\\kitport.json", "Dropbox"],
+  ["G:\\我的云端硬盘\\kitport.json", "Google Drive"],
+  ["C:\\Users\\test\\Nutstore\\1\\kitport.json", "坚果云"],
+  ["D:\\CloudBackup\\kitport.json", undefined],
+  ["D:\\Dropbox-old\\kitport.json", undefined],
+  ["E:\\OneDrive", undefined],
+])("cloudFolder：%s", (path, name) => {
+  expect(cloudFolder(createFakeSys({ env: { OneDrive: "D:\\Cloud", OneDriveConsumer: "" } }), path)).toBe(name as string);
 });

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { formatBundle, formatStored, readLastManifest, readSyncedKit, saveLastManifest, saveSyncedKit } from "@kitport/core";
+import { formatBundle, formatStored, readLastManifest, readSyncedKit, saveInitChoices, saveLastManifest, saveSyncedKit } from "@kitport/core";
 import { simulatedMachine, type FakeRepos } from "../../../scripts/demo.ts";
 import { runCli } from "../src/main.ts";
 import { fakeScreen } from "./fake-screen.ts";
@@ -16,13 +16,14 @@ runtimes:
 const kits = (...names: string[]): FakeRepos => new Map(names.map((n) => [`alice/${n}`, { description: DESCRIPTION, file: KIT }]));
 
 const [FILE, GITHUB] = ["1", "2"];
-/** 没有画面的终端。place 回答「清单保存在哪里？」，answers 只写后面的回答 */
+/** 没有画面的终端。「要做什么？」选还原，place 回答「清单保存在哪里？」，answers 只写后面的回答 */
 async function sync(sys: ReturnType<typeof simulatedMachine>, args: string[] = [], answers?: string[], place = GITHUB) {
   const lines: string[] = [];
   const say = (t: string) => void lines.push(t);
   const ask = async (prompt: string) => {
     const title = lines.at(-1);
     say(prompt);
+    if (title?.startsWith("要做什么？")) return "2";
     return title?.startsWith("清单保存在哪里？") ? place : (answers?.shift() ?? "");
   };
   const code = await runCli(["sync", ...args], sys, { out: say, err: say, ask, isInteractive: () => answers !== undefined });
@@ -67,10 +68,16 @@ describe("第一次 kp sync", () => {
     expect(await sync(sys, ["--yes"])).toMatchObject({ code: 1, text: expect.stringContaining("例如 kp apply alice/") });
     const cancelled = await sync(sys, [], ["n"]);
     expect(cancelled).toMatchObject({ code: 0, text: expect.stringContaining("已取消") });
-    const picked = await sync(sys, [], ["9", "2", "n"]);
-    expect(picked.text).toContain("没看懂「9」");
-    expect(picked.text).toContain("✓ 找到你的清单 alice/kit2");
-    expect((await sync(sys, [], ["n"])).text).toContain("✓ 找到你的清单 alice/kit2");
+    const quit = await sync(sys, [], ["9", "2", "n"]);
+    expect(quit.text).toContain("没看懂「9」");
+    expect(quit.text).toContain("✓ 找到你的清单 alice/kit2");
+    expect(quit.text).toContain("已取消");
+    // 取消的不算用过，还让用户选
+    const picked = await sync(sys, [], ["2", "", ""]);
+    expect(picked).toMatchObject({ code: 0, text: expect.stringContaining("用哪份清单？") });
+    const again = await sync(sys, [], []);
+    expect(again.text).toContain("✓ 找到你的清单 alice/kit2");
+    expect(again.text).not.toContain("用哪份清单？");
   });
 
   test("没有清单：说明两种可能，不改动", async () => {
@@ -78,7 +85,7 @@ describe("第一次 kp sync", () => {
     const { code, text } = await sync(sys, ["--yes"]);
     expect(code).toBe(1);
     expect(text).toContain("账号 alice 下没有找到 kitport 清单");
-    expect(text).toContain("运行 kp init");
+    expect(text).toContain("第一次使用：运行 kp sync，选「保存」");
   });
 
   test("不能提问又没登录：说明怎么登录", async () => {
@@ -124,10 +131,14 @@ describe("第一次 kp sync", () => {
     expect((await sync(sys, ["--dry-run"])).code).toBe(0);
   });
 
-  test("电脑上原来登录的是别的账号：可以换账号再找；用过的不再问", async () => {
+  test("电脑上原来登录的是别的账号：只有一份清单时直接用；加 --choose 可以换账号再找；用过的不再问", async () => {
     const both = new Map([...kits("my-kit"), ["bob/my-kit", { description: DESCRIPTION, file: KIT }]]);
+    const auto = await sync(await loggedIn("new", both), [], ["n"]);
+    expect(auto.text).toContain("✓ 找到你的清单 alice/my-kit");
+    for (const page of ["清单保存在哪里？", "用哪份清单？"]) expect(auto.text).not.toContain(page);
+
     const sys = await loggedIn("new", both);
-    const first = await sync(sys, [], ["2", "", ""]);
+    const first = await sync(sys, ["--choose"], ["2", "", ""]);
     expect(first.text).toContain("用哪份清单？\n1. alice/my-kit  2026-12-22 更新\n2. 其他 GitHub 账号");
     expect(first.text).toContain("✓ 找到你的清单 bob/my-kit");
     expect(first.code).toBe(0);
@@ -145,7 +156,10 @@ describe("第一次 kp sync", () => {
 
 describe("清单保存在文件里", () => {
   const DOCS = "C:\\Users\\demo\\Documents\\kitport.json";
-  const PICKED = "D:\\下载\\kitport.json";
+  /** 用户在窗口里选、或直接写的位置，kp 自己不会去找 */
+  const PICKED = "D:\\备份\\kitport.json";
+  /** 浏览器下载的位置，kp 会自己找；以后可能被删掉，所以「文档」里另存一份 */
+  const DOWNLOADED = "C:\\Users\\demo\\Downloads\\kitport.json";
   const ZED = "C:\\Users\\demo\\AppData\\Roaming\\Zed\\settings.json";
   const bundle = (savedAt: string, kit = KIT) =>
     formatBundle({ kit, settings: formatStored([{ app: "zed", platform: "windows", files: { "settings.json": { theme: "One Dark" } } }]) }, new Date(savedAt));
@@ -169,22 +183,30 @@ describe("清单保存在文件里", () => {
     return { sys, titles };
   }
 
-  test("装好软件、还原设置，不用 GitHub；「文档」里留一份，删掉原来的也能 kp check", async () => {
-    const { sys } = await withFiles({ [PICKED]: NEW }, PICKED);
+  test.each([
+    ["在「下载」里：不问在哪里，「文档」里留一份，删掉原来的也能 kp check", DOWNLOADED, DOCS],
+    ["在别处选的：以后就用那一份，不另外存", PICKED, PICKED],
+  ])("装好软件、还原设置，不用 GitHub。%s", async (_, path, kept) => {
+    const { sys, titles } = await withFiles({ [path]: NEW }, ...(path === PICKED ? [PICKED] : []));
     const urls: string[] = [];
     const { httpRequest } = sys;
     sys.httpRequest = (url, options) => (urls.push(url), httpRequest(url, options));
     const { code, text } = await sync(sys, [], ["", ""], FILE);
     expect(code).toBe(0);
+    expect(text.includes("清单保存在哪里？")).toBe(path === PICKED);
+    expect(titles).toHaveLength(path === PICKED ? 1 : 0);
     expect(text).toContain("✓ 已读取 kitport.json（2026-12-20 00:00 保存）");
     expect(installs(sys)).toEqual(["jdx.mise", "node@20.11.0", "python@3.12", "jqlang.jq"]);
     expect(await sys.readFile(ZED)).toContain("One Dark");
-    // 只检测过有没有装 gh
-    expect(sys.execCalls.filter((c) => c.command === "gh" && c.args[0] !== "--version")).toEqual([]);
+    // 只检测过有没有装 gh、有没有登录
+    expect(sys.execCalls.filter((c) => c.command === "gh" && c.args[0] !== "--version" && c.args.slice(0, 2).join(" ") !== "auth status")).toEqual([]);
     expect(urls.filter((u) => u.includes("/repos/"))).toEqual([]);
 
-    expect(await sys.readFile(DOCS)).toBe(NEW);
-    await sys.removeFile(PICKED);
+    expect(await readLastManifest(sys)).toBe(kept);
+    // 本机的变化都没有选过，内容不变
+    expect(await sys.readFile(kept)).toBe(NEW);
+    expect(await sys.exists(DOCS)).toBe(kept === DOCS);
+    if (path !== kept) await sys.removeFile(path);
     const lines: string[] = [];
     expect(await runCli(["check"], sys, { out: (t) => void lines.push(t), err: (t) => void lines.push(t) })).toBe(0);
     expect(lines.join("\n")).toContain("kitport.json");
@@ -199,13 +221,14 @@ describe("清单保存在文件里", () => {
   });
 
   test.each([
-    ["取消选文件", "", 1],
-    ["在安装选择页取消", PICKED, 2],
-  ])("%s：本机没有改动，记住的清单不变", async (_, pick, pages) => {
-    const { sys } = await withFiles({ [PICKED]: NEW }, pick);
+    ["取消选文件", PICKED, "", [["清单保存在哪里？", "\r"]]],
+    ["在还原那一页取消", PICKED, PICKED, [["清单保存在哪里？", "\r"], ["选择要还原的内容", "q"]]],
+    ["用「下载」里的，在还原那一页取消", DOWNLOADED, undefined, [["选择要还原的内容", "q"]]],
+  ] as [string, string, string | undefined, [string, string][]][])("%s：本机没有改动，记住的清单不变", async (_, path, pick, pages) => {
+    const { sys } = await withFiles({ [path]: NEW }, ...(pick === undefined ? [] : [pick]));
     const before = await readLastManifest(sys);
-    const { code, text, frames } = await onScreen(sys, ["\r", "q"]);
-    expect(frames).toHaveLength(pages);
+    const { code, text, frames } = await onScreen(sys, pages.map(([, keys]) => keys));
+    expect(frames.map((f) => f.split("\n")[0]!.trim())).toEqual(pages.map(([title]) => title));
     expect(installs(sys)).toEqual([]);
     expect([await sys.exists(DOCS), await sys.exists(ZED)]).toEqual([false, false]);
     expect(await readLastManifest(sys)).toBe(before);
@@ -215,22 +238,30 @@ describe("清单保存在文件里", () => {
 
   test("选的比上次用的旧：停下来问，默认重新选；仍然使用时不覆盖「文档」里较新的；--yes 用上次的文件，不弹窗", async () => {
     const old = "D:\\old.json";
-    const { sys, titles } = await withFiles({ [PICKED]: NEW, [old]: OLD }, PICKED, old, PICKED, old, old);
-    expect((await sync(sys, [], ["", ""], FILE)).text).not.toContain("用的旧");
-    const again = await onScreen(sys, ["\r", "\r"]);
-    expect(again.frames[1]).toBe(
-      ["  这份清单比本机上次用的旧", "❯ ● 重新选择文件   上次用的是 2026-12-20 00:00 保存的", "  ○ 仍然使用这份   2026-11-01 00:00 保存", "", "  ↑↓ 选择   回车 下一步   q 取消"].join("\n"),
-    );
-    expect(again.text).toContain("✓ 已读取 kitport.json（2026-12-20 00:00 保存）");
+    const { sys, titles } = await withFiles({ [DOWNLOADED]: NEW, [old]: OLD }, old, DOWNLOADED, old, old);
+    expect((await onScreen(sys, ["\r"])).text).not.toContain("用的旧");
 
-    expect((await onScreen(sys, ["\r", "q"])).text.trimEnd()).toEndWith("已取消，本机没有改动。");
-    const kept = await sync(sys, [], ["2", ""], FILE);
-    expect(kept.text).toContain("✓ 已读取 old.json（2026-11-01 00:00 保存）");
+    // 没有新文件、本机也没有变化：可以自己选文件
+    const again = await onScreen(sys, [["选择文件"], "\r"]);
+    expect(again.frames).toEqual([
+      ["  没有找到新的清单文件", "❯ ● 结束", "  ○ 选择文件", "", "  ↑↓ 选择   回车 确定   q 取消"].join("\n"),
+      ["  这份清单比本机上次用的旧", "❯ ● 重新选择文件   上次用的是 2026-12-20 00:00 保存的", "  ○ 仍然使用这份   2026-11-01 00:00 保存", "", "  ↑↓ 选择   回车 下一步   q 取消"].join("\n"),
+    ]);
+    expect(titles).toHaveLength(2);
+    expect(await readLastManifest(sys)).toBe(DOCS);
+
+    expect((await onScreen(sys, [["选择文件"], "q"])).text.trimEnd()).toEndWith("已取消，本机没有改动。");
+    expect(await readLastManifest(sys)).toBe(DOCS);
+
+    const kept = await onScreen(sys, [["选择文件"], ["仍然使用这份"], "\r"]);
+    expect(kept.frames[2]).toMatch(/\n+  还原到本机\n❯ ● Git +/);
+    expect(installs(sys)).toContain("Git.Git");
+    // 从别处选的就在原处存，「文档」里的不动
+    expect(await readLastManifest(sys)).toBe(old);
     expect(await sys.readFile(DOCS)).toBe(NEW);
-    const { code, text } = await sync(sys, ["--yes"]);
-    expect(code).toBe(0);
-    expect(text).toContain("✓ 已读取 kitport.json（2026-12-20 00:00 保存）");
-    expect(titles).toHaveLength(5);
+    expect((await sync(sys, ["--yes"])).code).toBe(0);
+    expect(await readLastManifest(sys)).toBe(old);
+    expect(titles).toHaveLength(4);
   });
 
   test("保存时间按本机时区显示", async () => {
@@ -272,16 +303,19 @@ describe("清单保存在文件里", () => {
 
   test("「文档」里原来的有新文件没有的内容：先备份再换；没有少东西时不备份", async () => {
     const less = bundle("2026-12-21T00:00:00Z", "schema_version: 1\npackages:\n  jq: { winget: jqlang.jq }\n");
-    const { sys } = await withFiles({ [DOCS]: NEW, [PICKED]: less });
-    const { text } = await sync(sys, [PICKED, "--yes"]);
+    const { sys } = await withFiles({ [DOCS]: NEW, [DOWNLOADED]: less });
+    const { text } = await sync(sys, [DOWNLOADED, "--yes"]);
     const backups = [...sys.files.keys()].filter((f) => f.includes("kitport.json.kitport-backup-"));
     expect(backups).toHaveLength(1);
     expect(sys.files.get(backups[0]!)).toBe(NEW);
     expect(text).toContain(`已备份为 ${backups[0]!.split("/").at(-1)}`);
     expect(await sys.readFile(DOCS)).toBe(less);
 
-    await sys.writeFile(PICKED, bundle("2026-12-22T00:00:00Z"));
-    expect((await sync(sys, [PICKED, "--yes"])).text).not.toContain("已备份为");
+    const more = bundle("2026-12-22T00:00:00Z");
+    await sys.writeFile(DOWNLOADED, more);
+    expect((await sync(sys, [DOWNLOADED, "--yes"])).text).not.toContain("已备份为");
+    expect(await sys.readFile(DOCS)).toBe(more);
+    expect([...sys.files.keys()].filter((f) => f.includes("kitport.json.kitport-backup-"))).toEqual(backups);
   });
 
   describe("连不上 GitHub", () => {
@@ -303,7 +337,7 @@ describe("清单保存在文件里", () => {
       expect(yes.text).toContain("无法访问 GitHub");
       expect(installs(sys)).toEqual([]);
 
-      const { code, frames } = await onScreen(sys, ["\r", "\r"], [PICKED]);
+      const { code, frames } = await onScreen(sys, ["\r"], [PICKED]);
       expect(code).toBe(0);
       for (const part of ["○ node", "○ python", "● jq", "现在连不上 GitHub，开发环境装不了"]) expect(frames[0]).toContain(part);
       expect(frames[0]).not.toContain("mise");
@@ -316,62 +350,95 @@ describe("清单保存在文件里", () => {
     test("硬要勾上开发环境：说明原因，不安装", async () => {
       const { sys } = await withFiles({ [PICKED]: NEW });
       offline(sys);
-      const { code, text } = await onScreen(sys, [" \r", "\r"], [PICKED]);
+      const { code, text } = await onScreen(sys, [["node"]], [PICKED]);
       expect(code).toBe(1);
       expect(text).toContain("✗ 无法访问 GitHub");
       expect(installs(sys)).toEqual([]);
     });
   });
 
-  test("选的文件内容有错、或「文档」里是新版 kp 存的：不覆盖「文档」里的", async () => {
+  test("文件内容有错：不覆盖「文档」里的", async () => {
     const broken = JSON.stringify({ kitport: 1, saved_at: "2027-01-01T00:00:00.000Z", kit: { schema_version: 1, packages: { jq: 5 } } });
-    const { sys } = await withFiles({ [PICKED]: broken, [DOCS]: NEW }, PICKED);
+    const { sys, titles } = await withFiles({ [DOWNLOADED]: broken, [DOCS]: NEW });
     const before = await readLastManifest(sys);
-    expect((await sync(sys, [], [""], FILE)).code).toBe(1);
+    expect(await sync(sys, [], [""], FILE)).toMatchObject({ code: 1, text: expect.stringContaining("✓ 已读取 kitport.json") });
+    expect(titles).toEqual([]);
     expect(await sys.readFile(DOCS)).toBe(NEW);
     expect(await readLastManifest(sys)).toBe(before);
+  });
 
+  test("「文档」里是新版 kp 存的：不覆盖，以后仍然用「下载」里那份", async () => {
     const newer = '{"kitport": 2}';
-    const { sys: other } = await withFiles({ [PICKED]: NEW, [DOCS]: newer }, PICKED);
+    const { sys: other } = await withFiles({ [DOWNLOADED]: NEW, [DOCS]: newer });
     expect((await sync(other, [], ["", ""], FILE)).code).toBe(0);
     expect(await other.readFile(DOCS)).toBe(newer);
-    expect(await readLastManifest(other)).toBe(PICKED);
+    expect(await readLastManifest(other)).toBe(DOWNLOADED);
   });
 });
 
-/** 有画面的终端：每个画面依次按 pages 里的键；frames 是每个画面刚出现时的样子 */
-async function onScreen(sys: ReturnType<typeof simulatedMachine>, pages: string[], args: string[] = []) {
+/** 依次移到这几行；勾选页里按空格切换，单选页只移过去。最后回车 */
+function keysFor(page: string, names: string[]): string {
+  const rows = page.split("\n").filter((l) => /^[❯ ] [●○] /.test(l));
+  const isPick = !page.includes("↑↓ 选择");
+  let at = rows.findIndex((r) => r.startsWith("❯"));
+  const keys = names.map((name) => {
+    const to = rows.findIndex((r) => r.slice(4).split(/ {3,}/)[0]!.trim() === name);
+    if (to < 0) throw new Error(`没有「${name}」这一行：\n${page}`);
+    const moves = (to < at ? "\x1b[A" : "\x1b[B").repeat(Math.abs(to - at));
+    at = to;
+    return moves + (isPick ? " " : "");
+  });
+  return `${keys.join("")}\r`;
+}
+
+/** 有画面的终端：每个画面依次按 pages 里的键，写成数组时是行的名称；frames 是每个画面刚出现时的样子。「要做什么？」选还原，不算在里面 */
+async function onScreen(sys: ReturnType<typeof simulatedMachine>, pages: (string | string[])[], args: string[] = []) {
   const lines: string[] = [];
   const say = (t: string) => void lines.push(t);
   const { screen, frames: drawn } = fakeScreen("");
   const frames: string[] = [];
-  screen.readKeys = (onKey) => {
-    frames.push(drawn.at(-1)!);
-    return fakeScreen(pages.shift() ?? "").screen.readKeys(onKey);
+  // runCli 会把抛出的错误变成退出码 1，所以另外记下来
+  let problem: string | undefined;
+  screen.readKeys = async (onKey) => {
+    if (drawn.at(-1)!.startsWith("  要做什么？")) return fakeScreen(drawn.at(-1)!.includes("❯ ● 还原到本机") ? "\r" : "\x1b[B\r").screen.readKeys(onKey);
+    const page = drawn.at(-1)!;
+    frames.push(page);
+    try {
+      const step = pages.shift();
+      if (step === undefined) throw new Error(`没有准备这一页：\n${page}`);
+      return await fakeScreen(typeof step === "string" ? step : keysFor(page, step)).screen.readKeys(onKey);
+    } catch (e) {
+      problem ??= (e as Error).message;
+      throw e;
+    }
   };
   const ask = async (prompt: string): Promise<never> => {
     throw new Error(`有画面时不应该用文字提问：${prompt}`);
   };
   const code = await runCli(["sync", ...args], sys, { out: say, err: say, ask, screen, isInteractive: () => true });
+  expect(problem).toBeUndefined();
+  // 写了却没有出现的页，说明流程和预期不同
+  expect(pages).toEqual([]);
   return { code, frames, text: lines.join("\n") };
 }
 
-test("选清单在哪里：第一次默认是文件；用过 GitHub 后默认是它，选「其他 GitHub 账号」能换", async () => {
+test("选清单在哪里：「下载」和 GitHub 里都有时才问，默认是文件；用过 GitHub 后不再问，加 --choose 时默认是它，选「其他 GitHub 账号」能换", async () => {
   const sys = await loggedIn("new", new Map([...kits("my-kit"), ["bob/bob-kit", { description: DESCRIPTION, file: KIT }]]));
   await sys.exec("gh", ["auth", "login"]);
   await sys.exec("gh", ["auth", "switch", "--user", "alice"]);
-  const DOWN = "\x1b[B";
+  await sys.writeFile("C:\\Users\\demo\\Downloads\\kitport.json", formatBundle({ kit: KIT }, new Date("2026-12-20T00:00:00Z")));
   // 选 GitHub，用 alice/my-kit，全部安装
-  const first = await onScreen(sys, [`${DOWN}\r`, "\r", "\r"]);
+  const first = await onScreen(sys, [["GitHub"], "\r", "\r"]);
   expect(first.code).toBe(0);
   expect(first.frames[0]).toBe(["  清单保存在哪里？", "❯ ● 文件     选择保存的 kitport.json", "  ○ GitHub   登录保存时用的账号", "", "  ↑↓ 选择   回车 下一步   q 取消"].join("\n"));
 
-  const again = await onScreen(sys, ["\r"]);
+  expect((await onScreen(sys, [])).frames).toEqual([]);
+  const again = await onScreen(sys, ["\r"], ["--choose"]);
   expect(again.frames).toHaveLength(1);
   expect(again.frames[0]).toMatch(/❯ ● GitHub +alice\/my-kit\n  ○ 其他 GitHub 账号/);
   expect(again.text).toContain("✓ 找到你的清单 alice/my-kit");
 
-  const other = await onScreen(sys, [`${DOWN}\r`, "\r", "\r"]);
+  const other = await onScreen(sys, [["其他 GitHub 账号"], "\r", "\r"], ["--choose"]);
   expect(other.frames[1]).toContain("换成哪个 GitHub 账号？\n❯ ● bob");
   expect(other.text).toContain("✓ 已换成 bob");
   expect(other.text).toContain("✓ 找到你的清单 bob/bob-kit");
@@ -381,7 +448,7 @@ test("选清单在哪里：第一次默认是文件；用过 GitHub 后默认是
   // 已经退出登录：刚登录的账号就直接用，不再问换成哪个
   await sys.exec("gh", ["auth", "logout"]);
   await sys.exec("gh", ["auth", "logout"]);
-  const relogin = await onScreen(sys, [`${DOWN}\r`, "\r", "\r"]);
+  const relogin = await onScreen(sys, [["其他 GitHub 账号"]], ["--choose"]);
   expect(relogin.text.split("输入验证码")).toHaveLength(2);
   expect(relogin.frames.join()).not.toContain("换成哪个");
 });
@@ -400,16 +467,27 @@ describe("用过的电脑再 kp sync", () => {
   }
   const DOCKER = "packages:\n  docker: { winget: Docker.DockerDesktop }\n  jq: { winget: jqlang.jq }\n";
 
-  test("其他电脑新加的、本机没有的默认不勾；都没勾时直接回车继续。记下这次的清单，保留 mine", async () => {
-    const { sys, repo } = await synced("packages:\n  jq: { winget: jqlang.jq }\n", DOCKER, { mine: "本机的" });
-    const { code, frames, text } = await onScreen(sys, ["\r", "\r"]);
+  test("其他电脑新加的默认勾选，本机卸载的只问要不要从清单删除；都没勾时直接回车结束，什么都不装。记下这次的清单，下次还列出来", async () => {
+    const JQ = "packages:\n  jq: { winget: jqlang.jq }\n";
+    const { sys, repo } = await synced(JQ, DOCKER, { mine: kit(JQ) });
+    // 本机存过 jq，后来卸载了；另外两项选过不同步
+    await saveInitChoices(sys, { "app:winget:jqlang.jq": true, "app:winget:github.cli": false, "app:msstore:9p1wxpkb68kx": false });
+    const file = repo.file!;
+    const { code, frames, text } = await onScreen(sys, [["docker"]]);
     expect(code).toBe(0);
-    // 自己的清单不写软件 ID；上次没装或卸载过的不写原因
-    expect(frames[1]).toMatch(/○ docker +其他电脑新加\n  ○ jq *\n\n  已选 0 项\n/);
-    expect(frames[1]).toContain("回车 继续");
-    expect(text.trimEnd()).toEndWith("没有安装软件。");
+    // 自己的清单不写软件 ID
+    expect(frames[0]).toMatch(/^  清单有更新\n+  还原到本机\n❯ ● docker +其他电脑新加\n+  从清单删除\n  ○ jq +本机已卸载\n\n/);
+    expect(frames[0]).toContain("回车 同步");
+    expect(text).not.toContain("安装完成");
     expect(installs(sys)).toEqual([]);
-    expect(await readSyncedKit(sys, PLACE)).toEqual({ place: PLACE, kit: repo.file!, mine: "本机的", synced: true, failed: [], settings: [] });
+    expect(repo.file).toBe(file);
+    // jq 记成卸载过，不再算本机的
+    expect(await readSyncedKit(sys, PLACE)).toEqual({ place: PLACE, kit: file, mine: kit(""), synced: true, failed: [], settings: [], gone: ["packages:jq"], later: [] });
+    // 都没有选：下次还列出来，默认不勾
+    const again = await onScreen(sys, ["\r"]);
+    expect(again.frames[0]).toMatch(/^  没有新的变化，这些还没有同步\n+  还原到本机\n❯ ○ docker +本机没装\n  ○ jq +本机没装\n\n  已选 0 项\n.*回车 结束/);
+    expect(installs(sys)).toEqual([]);
+    expect(repo.file).toBe(file);
   });
 
   test("--yes 只装默认勾选的，其他的用一行说明；上次没装成功的照装", async () => {
@@ -426,7 +504,7 @@ describe("用过的电脑再 kp sync", () => {
     const sys = await loggedIn("fail", repos);
     expect((await sync(sys, ["--yes"])).code).toBe(1);
     expect((await readSyncedKit(sys, PLACE))!.failed).toEqual(["packages:jq"]);
-    expect((await onScreen(sys, ["\r", "q"])).frames[1]).toMatch(/● jq/);
+    expect((await onScreen(sys, ["q"])).frames[0]).toMatch(/● jq/);
   });
 
   test("只是更新了版本：本机装着旧的才默认勾选", async () => {
@@ -435,10 +513,13 @@ describe("用过的电脑再 kp sync", () => {
     await sys.removeFile("C:\\Users\\demo\\.kitport\\synced-kit.json");
     expect((await sync(sys, ["--yes"])).code).toBe(0);
     repo.file = kit(BASE.replace("20.11.0", "20.12.0"));
-    expect((await onScreen(sys, ["\r", "q"])).frames[1]).toMatch(/● node +20\.12\.0（本机已有 20\.11\.0/);
+    expect((await onScreen(sys, ["q"])).frames[0]).toMatch(/● node +20\.12\.0（本机已有 20\.11\.0/);
 
     const other = await synced(BASE, BASE.replace("20.11.0", "20.12.0"));
-    expect((await onScreen(other.sys, ["\r", "q"])).frames[1]).toMatch(/○ node +20\.12\.0\n/);
+    // 本机没有的：列出来，默认不勾
+    other.sys.execCalls.length = 0;
+    expect((await onScreen(other.sys, ["\r"])).frames[0]).toMatch(/○ node +20\.12\.0\n/);
+    expect(installs(other.sys)).toEqual([]);
   });
 
   // 用户反馈（2026-12-23）：平时用 kp sync，reset 后却让运行 kp apply 加一长串路径
@@ -449,16 +530,18 @@ describe("用过的电脑再 kp sync", () => {
     const lines: string[] = [];
     expect(await runCli(["reset", "--yes"], sys, { out: (t) => void lines.push(t), err: (t) => void lines.push(t) })).toBe(0);
     expect(lines.join("\n")).toContain("想重新安装，直接运行 kp sync");
-    const { frames } = await onScreen(sys, ["\x1b[B\r", "\r", "q"]);
-    const page = frames.find((f) => f.includes("选择要安装的内容"))!;
+    const { frames } = await onScreen(sys, ["q"]);
+    const page = frames[0]!;
+    expect(page).toStartWith("  选择要还原的内容\n");
     expect(page).toContain("● jq");
     expect(page).toContain("● node");
-    expect(page).not.toContain("已经卸载");
+    // 只有「选择其他清单」没有勾
+    expect(page.replace("○ 选择其他清单", "")).not.toMatch(/○|卸载|本机没装/);
   });
 
   test("取消时不更新记录；这次登录过的，不说没有改动", async () => {
     const { sys } = await synced("", DOCKER);
-    const quit = await onScreen(sys, ["\r", "q"]);
+    const quit = await onScreen(sys, ["q"]);
     expect(quit.text.trimEnd()).toEndWith("已取消，本机没有改动。");
     expect((await readSyncedKit(sys, PLACE))!.kit).toBe(kit(""));
 
@@ -469,29 +552,42 @@ describe("用过的电脑再 kp sync", () => {
     expect(await readSyncedKit(fresh, PLACE)).toBeUndefined();
   });
 
-  test("本机在用 nvm 的其他版本：默认不勾选，--yes 不装并说明；勾上就照装", async () => {
+  test("本机在用 nvm 的其他版本：默认不勾选，--yes 不装并说明，以后不再每次列出来；勾上就照装", async () => {
     const body = 'runtimes:\n  node: "22.11.0"\ntools:\n  "npm:pnpm": "9"\n';
     const repos: FakeRepos = new Map([["alice/my-kit", { description: DESCRIPTION, file: kit(body) }]]);
     const sys = await loggedIn("nvm", repos);
     await saveLastManifest(sys, PLACE);
-    const { frames } = await onScreen(sys, ["\r", "q"]);
-    expect(frames[1]).toMatch(/○ node +22\.11\.0，本机在用 nvm 的 20\.11\.0，装了也不会生效\n +● pnpm/);
+    const { frames } = await onScreen(sys, ["q"]);
+    expect(frames[0]).toMatch(/○ node +22\.11\.0，本机在用 nvm 的 20\.11\.0，装了也不会生效\n +● pnpm/);
     sys.execCalls.length = 0;
     const { text } = await sync(sys, ["--yes"]);
-    expect(text).toContain("没有安装：node（本机在用 nvm 的 20.11.0，装了也不会生效）。要安装，运行 kp sync 选择");
+    expect(text).toContain("没有安装：node（本机在用 nvm 的 20.11.0，装了也不会生效）");
+    // 以后的同步页不会列出它，不能叫用户去那里选
+    expect(text).not.toContain("要安装，运行 kp sync 选择");
     expect(installs(sys)).toEqual(["jdx.mise"]);
-    await onScreen(sys, ["\r", " \r"]);
-    expect(installs(sys)).toContain("node@22.11.0");
+    const again = await onScreen(sys, []);
+    expect(again).toMatchObject({ code: 0, frames: [] });
+    expect(installs(sys)).toEqual(["jdx.mise"]);
+
+    const other = await loggedIn("nvm", repos);
+    await onScreen(other, [["node"]]);
+    expect(installs(other)).toContain("node@22.11.0");
   });
 
-  test("在还原设置那一页取消：什么都不装", async () => {
+  test("设置和软件在同一页，按 q 取消：什么都不装，设置不变，下次还列出来", async () => {
     const { sys, repo } = await synced("", DOCKER, { failed: ["packages:jq"] });
     await sys.exec("winget", ["install", "--id", "ZedIndustries.Zed"]);
     sys.execCalls.length = 0;
     repo.settings = formatStored([{ app: "zed", platform: "windows", files: { "settings.json": { theme: "One Dark" } } }]);
-    const { code, text } = await onScreen(sys, ["\r", "\r", "q"]);
-    expect(code).toBe(0);
-    expect(text.trimEnd()).toEndWith("已取消，本机没有改动。");
+    const before = await readSyncedKit(sys, PLACE);
+    for (let i = 0; i < 2; i++) {
+      const { code, text, frames } = await onScreen(sys, ["q"]);
+      expect(frames[0]).toMatch(/^  清单有更新\n+  还原到本机\n❯ ● docker +其他电脑新加\n  ● jq .*\n  ● Zed 的设置 *\n/);
+      expect(code).toBe(0);
+      expect(text.trimEnd()).toEndWith("已取消，本机没有改动。");
+    }
     expect(installs(sys)).toEqual([]);
+    expect(await sys.exists("C:\\Users\\demo\\AppData\\Roaming\\Zed\\settings.json")).toBe(false);
+    expect(await readSyncedKit(sys, PLACE)).toEqual(before);
   });
 });

@@ -65,9 +65,11 @@ describe("kp apply 的勾选画面", () => {
     const { code, frames, kept, installs, out, busy } = await run(machine(), "\r");
     expect(frames[0]!.split("\n").map((l) => l.trimEnd())).toEqual([
       `  选择要安装的内容   清单  ${MANIFEST.split(/[\\/]/).at(-1)}`,
+      "",
       "  开发工具",
       "❯ ● node   22.11.0",
       "  ● pnpm   9",
+      "",
       "  软件（弹出管理员授权时请选「是」）",
       "  ● Zed    ZedIndustries.Zed",
       "  ● jq     jqlang.jq",
@@ -241,7 +243,6 @@ describe("共用画面", () => {
     };
     const plain = (columns: number) => checkLines(details, columns).map((l) => Bun.stripANSI(l));
     expect(plain(80)).toEqual([
-      "  清单  kit.yaml",
       "  ✗ pnpm   9         未安装",
       "  ! node   22.11.0   没有生效，正在用 nvm 的 24.22.1",
       "  ✓ 其余 2 项正常",
@@ -249,8 +250,8 @@ describe("共用画面", () => {
       "  运行 kp apply 安装",
     ]);
     const narrow = plain(42);
-    expect(narrow).toHaveLength(7);
+    expect(narrow).toHaveLength(6);
     for (const l of narrow) expect(Bun.stringWidth(l)).toBeLessThan(42);
-    expect(narrow[3]).toMatch(/^ {21}\S/);
+    expect(narrow[2]).toMatch(/^ {21}\S/);
   });
 });

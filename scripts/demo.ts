@@ -1,5 +1,5 @@
 // 在模拟电脑上运行真实的 kp：界面、按键、流程都是真的，电脑是内存里的，不会安装或删除任何东西。
-// 用法：bun run demo [场景]（new / nvm / fail / two-drives / many-drives / pick-cancel / store-python），进入后输入 init、sync、apply、check、reset、exit
+// 用法：bun run demo [场景]（new / nvm / fail / two-drives / many-drives / pick-cancel / store-python），进入后输入 sync、apply、check、reset、exit
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -232,6 +232,7 @@ export function simulatedMachine(name: string, delay = 120, repos: FakeRepos = n
         return folder === undefined ? { exitCode: 1, stdout: "", stderr: "" } : ok(`${folder}\r\n`);
       }
       if (command === "powershell" && args.join(" ").includes("Win32_LogicalDisk")) return ok(["C: 120", ...(s.drives ?? [])].join("\r\n"));
+      if (command === "powershell" && /shell:Downloads/.test(args.join(" ")) && !args.join(" ").includes("OpenFileDialog")) return ok(`${HOME}\\Downloads\r\n`);
       if (command === "powershell" && args.join(" ").includes("MyDocuments")) return ok(`${HOME}\\Documents\r\n`);
       if (command === "powershell") return ok(args.join(" ").includes("SystemFontFamilies") ? "Consolas\r\nSegoe UI\r\n" : STORE_PACKAGES);
       if (command === "where") {
@@ -255,7 +256,7 @@ if (import.meta.main) {
     process.exit(1);
   }
   const sys = simulatedMachine(name);
-  console.log(`模拟电脑：${scenario.about}。不会改动这台电脑，GitHub 也是假的。输入 init、sync、apply、check、reset，或 exit 退出。\nreset 之后重新安装：apply demo.kit.yaml`);
+  console.log(`模拟电脑：${scenario.about}。不会改动这台电脑，GitHub 也是假的。输入 sync、apply、check、reset，或 exit 退出。\nreset 之后重新安装：apply demo.kit.yaml`);
   for (;;) {
     const rl = createInterface({ input: process.stdin, output: process.stdout });
     const line = (await rl.question("demo> kp ")).trim().replace(/^kp\s+/, "");

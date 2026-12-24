@@ -13,7 +13,7 @@
   $ProgressPreference = 'SilentlyContinue'
 
   function D([string]$b64) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64)) }
-  # 样式和 kp 一致（packages/cli/src/screen.ts）：缩进两格，低饱和的颜色，正在做的事在同一行更新
+  # 样式和 kp 一致（packages/cli/src/screen.ts）：步骤下面是竖线，低饱和的颜色，正在做的事在同一行更新
   $esc = [string][char]27
   $vt = $false
   try { $vt = [bool]$Host.UI.SupportsVirtualTerminal -and -not [Console]::IsOutputRedirected } catch {}
@@ -21,8 +21,11 @@
   function Gray([string]$text) { if ($vt -and -not $env:NO_COLOR) { "$esc[90m$text$esc[39m" } else { $text } }
   function Accent([string]$text) { Paint '122;162;214' $text }
   function Clear-Status { if ($vt) { Write-Host "`r$esc[2K" -NoNewline } }
-  function Status([string]$text) { if ($vt) { Write-Host "`r$esc[2K  $(Gray $text)" -NoNewline } else { Write-Host "  $text" } }
-  function Say([string]$text) { Clear-Status; if ($text) { Write-Host "  $text" } else { Write-Host '' } }
+  $ui = @{ Rail = $false }
+  function Lead { if ($ui.Rail) { Gray '│' } else { ' ' } }
+  function Step([string]$text, [string]$color) { Clear-Status; Write-Host ('{0} {1}' -f (Paint $color '•'), $text) }
+  function Status([string]$text) { if ($vt) { Write-Host "`r$esc[2K$(Lead) $(Gray $text)" -NoNewline } else { Write-Host "$(Lead) $text" } }
+  function Say([string]$text) { Clear-Status; if ($text) { Write-Host "$(Lead) $text" } elseif ($ui.Rail) { Write-Host (Lead) } else { Write-Host '' } }
   function Done([string]$text) { Say ('{0} {1}' -f (Paint '143;185;150' '✓'), $text) }
   function Bad([string]$text) { Say ('{0} {1}' -f (Paint '208;135;135' '✗'), $text) }
   function Fail([string]$text) {
@@ -81,6 +84,8 @@
     New-Item -ItemType Directory -Force -Path $tmp, $binDir, $libDir, $runtimeDir | Out-Null
 
     # 1. 读发布信息
+    Step '安装 kp' '122;162;214'
+    $ui.Rail = $true
     Status '正在读取版本信息…'
     $releaseText = Get-Text "$downloadBase/release.json"
     try { $release = $releaseText | ConvertFrom-Json } catch { Fail ('发布信息格式不对：{0}/release.json' -f $downloadBase) }
@@ -166,11 +171,11 @@
     }
 
     Say ''
-    if ($modifyPath) { Done '安装完成' }
-    else { Done ('安装完成。没有修改 PATH，请用完整路径运行：{0}' -f (Join-Path $binDir 'kp.cmd')) }
+    $ui.Rail = $false
+    Step '安装完成' '143;185;150'
+    if (-not $modifyPath) { Say ('没有修改 PATH，请用完整路径运行：{0}' -f (Join-Path $binDir 'kp.cmd')) }
     Say ''
-    Say ('{0}   保存软件和设置' -f (Accent 'kp init'))
-    Say ('{0}   还原软件和设置' -f (Accent 'kp sync'))
+    Say ('{0}   保存或还原软件和设置' -f (Accent 'kp sync'))
     if ($backup) {
       Say ''
       Say (Gray ('PATH 备份  {0}' -f $backupDir))
