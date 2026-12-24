@@ -770,6 +770,18 @@ describe("用文件来回传", () => {
     expect(b.files.get(left[0]!)).toBe(text("23"));
   });
 
+  test("参数写错时不启动 PowerShell；正常同步时提前查「文档」和字体", async () => {
+    const { b } = await files();
+    const scripts = async (...args: string[]) => {
+      const from = b.execCalls.length;
+      const { code } = await kp(b, {}, ["sync", ...args]);
+      return { code, ran: b.execCalls.slice(from).filter((c) => c.command === "powershell").map((c) => c.args.at(-1)!) };
+    };
+    for (const args of [["--foo"], ["--save", "--restore"]]) expect(await scripts(...args)).toEqual({ code: 1, ran: [] });
+    const { ran } = await scripts();
+    for (const part of ["MyDocuments", "SystemFontFamilies"]) expect(ran.filter((s) => s.includes(part))).toHaveLength(1);
+  });
+
   test("直接用 kp 留的备份同步：存进「文档」，不把备份当成以后的清单", async () => {
     const { b } = await files();
     const backup = "C:\\Users\\demo\\.kitport\\backups\\kitport-20261223-153715.json";

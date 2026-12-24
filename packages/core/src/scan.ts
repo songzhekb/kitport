@@ -245,8 +245,8 @@ export async function addStoreApps(sys: Sys, state: MachineState, ids: (string |
 /** 扫描本机，并认出清单里写的商店软件 */
 export async function scanFor(sys: Sys, manifest: { packages: Record<string, { winget?: string }> }): Promise<MachineState> {
   const ids = Object.values(manifest.packages).map((p) => p.winget);
-  // 读本机的商店软件要一两秒，不等 winget export 完
-  const listing = sys.platform === "windows" && ids.some((id) => id !== undefined && needsStoreLookup(id)) ? listStorePackages(sys) : undefined;
+  // 读本机的商店软件要一两秒，不等 winget export 完；清单里写的是 winget ID，本机装的也可能是商店版
+  const listing = sys.platform === "windows" && ids.some((id) => id !== undefined && [id, ...sameAppIds(id)].some(needsStoreLookup)) ? listStorePackages(sys) : undefined;
   // 扫描先出错时没有人等它
   listing?.catch(() => {});
   return addStoreApps(sys, await scanMachine(sys), ids, listing);

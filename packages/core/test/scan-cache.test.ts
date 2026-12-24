@@ -259,7 +259,11 @@ describe("开始以后", () => {
   });
 });
 
-test("商店软件和 winget export 同时读", async () => {
+test.each([
+  ["商店 ID", { snap: { winget: SNAP } }, true],
+  ["另有商店版的 winget ID", { firefox: { winget: "Mozilla.Firefox" } }, true],
+  ["没有商店版的", { git: { winget: "Git.Git" } }, false],
+])("清单里是%s：要用商店列表时，和 winget export 同时读", async (_, packages, reads) => {
   const { sys } = pc();
   const order: string[] = [];
   const { exec } = sys;
@@ -269,8 +273,10 @@ test("商店软件和 winget export 同时读", async () => {
     order.push(`结束 ${command} ${args[0]}`);
     return res;
   };
-  await scanFor(sys, manifest);
-  expect(order.indexOf("开始 powershell -NoProfile")).toBeLessThan(order.indexOf("结束 winget export"));
+  await scanFor(sys, { packages });
+  const start = order.indexOf("开始 powershell -NoProfile");
+  expect(start >= 0).toBe(reads);
+  expect(start).toBeLessThan(order.indexOf("结束 winget export"));
 });
 
 test("isReadOnlyCommand：自己的脚本分得清，认不出的当作会改变本机", () => {
