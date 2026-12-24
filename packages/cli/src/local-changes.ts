@@ -216,7 +216,7 @@ function onlyIn({ from, had }: Join, now: { kit: KitContent; settings: StoredApp
   const apps = Object.entries(packages)
     .filter(([key, p]) => !listed(`packages:${key}`) && ![p.winget, p.brew, p.cask].some((id) => id !== undefined && taken.includes(id.toLowerCase())))
     // 软件和它的设置一起存
-    .map(([key, p]) => row({ kind: "packages", key, name: appName(key) }, installed("packages", key), missing.filter((s) => s.key === key)));
+    .map(([key]) => row({ kind: "packages", key, name: appName(key) }, installed("packages", key), missing.filter((s) => s.key === key)));
   const versions = Object.entries(runtimes).flatMap(([name, all]) => {
     const has = [...(now.kit.runtimes[name] ?? []), ...(known?.runtimes[name] ?? [])];
     const left = all.filter((v) => !has.some((o) => sameMajor(name, o, v)));

@@ -93,17 +93,6 @@ export async function confirm(prompt: string, io: CliIO, fallback = true): Promi
   return (await askUntilValid(prompt, parse, io)) ?? false;
 }
 
-/** 和 confirm 一样，另外可以输入 s 换 GitHub 账号；canDelete 时还可以输入 d 选择要删除的 */
-async function confirmOrSwitch(prompt: string, io: CliIO, fallback: boolean, canDelete = false): Promise<"yes" | "no" | "switch" | "delete"> {
-  const parse = (a: string) => {
-    const t = a.trim().toLowerCase();
-    if (t === "") return fallback ? "yes" : "no";
-    if (t === "d" && canDelete) return "delete";
-    return t === "s" ? "switch" : /^(y|yes)$/.test(t) ? "yes" : /^(n|no)$/.test(t) ? "no" : undefined;
-  };
-  return (await askUntilValid(prompt, parse, io)) ?? "no";
-}
-
 /** 只能选一个的提问：有画面时用单选页，没有画面时输编号。取消时返回 undefined */
 export async function chooseOne<T extends ChoiceRow>(title: string, rows: T[], selected: T, enter: string, io: CliIO): Promise<T | undefined> {
   if (io.screen) return pickOne(io.screen, { title, rows, selected, enter: () => enter });

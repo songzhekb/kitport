@@ -8,7 +8,7 @@
 // 暂未做：Windows 只授权一次。
 import type { ApplyPlan } from "./apply.ts";
 import { appName, findApp } from "./apps.ts";
-import { backupStamp, failureReason, joinFor, platformLabel, shortSource, wingetFailure, wingetInstall, wingetInstallOk } from "./common.ts";
+import { backupStamp, failureReason, joinFor, wingetFailure, wingetInstall, wingetInstallOk } from "./common.ts";
 import { proxyEnvFor } from "./network.ts";
 import { startPrefetch } from "./prefetch.ts";
 import { createProgressParser, InstallProgress, type ProgressSink } from "./progress.ts";
