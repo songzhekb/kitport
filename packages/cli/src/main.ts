@@ -2303,7 +2303,7 @@ async function newFilePlace(sys: Sys, io: CliIO): Promise<NewPlace | undefined> 
   for (const { path, bundle } of await findDownloadedKits(sys)) {
     const known = await readSyncedKit(sys, bundlePlace(bundle));
     if (!compareBundle(bundle, known?.versions).isNew) continue;
-    tellFile(path, bundle, io);
+    tellFile(path, bundle, io, FOUND_NEW);
     const own = await ownFile(path, undefined, sys);
     return { moved: { end: "已改用文件", detail: await shortPath(own, sys) }, address: path, source: bundle, own };
   }
@@ -2368,6 +2368,8 @@ function declinedIn({ from, record }: Join): string[] {
 
 /** 一页里「选择其他清单」那一行 */
 const PICK_FILE = "pick-file";
+const ALL_SAME = "软件和设置都和清单一致";
+const NO_FILE = "没有找到新的清单文件";
 const EMPTY_KIT = "schema_version: 1\n";
 
 /** 文件方式：两台电脑各自存过、还没互传时，从两边都知道的那个版本开始比，本机后来加的才不会被当成别处删掉了 */
@@ -2572,7 +2574,7 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
         };
         if (twoWay) {
           sync.nothing = "";
-          if (rows.length === 0 && !join) idle = only === "restore" ? "没有要还原的" : only === "save" ? "没有要保存的" : more.length === 0 && local ? "软件和设置都和清单一致" : "没有新的变化";
+          if (rows.length === 0 && !join) idle = only === "restore" ? "没有要还原的" : only === "save" ? "没有要保存的" : more.length === 0 && local ? ALL_SAME : "没有新的变化";
         }
         return install.rows.filter((r) => !ticked.has(installKey(r.step))).map((r) => r.step);
       },
@@ -2657,10 +2659,12 @@ async function runSync(input: SyncInput, flags: { yes: boolean; dryRun: boolean;
       if (!screen || idle === undefined) break;
       const isFile = typeof source !== "string";
       const noFile = isFile && !input.received;
-      const key = await askKey(screen, idle, noFile ? "没有找到新的清单文件" : undefined, [...(noFile ? [["o", "选择文件"] as KeyHint] : []), ["c", "切换同步方式"]]);
+      const key = await askKey(screen, noFile ? NO_FILE : idle, noFile ? `${idle === ALL_SAME ? "本机和上次的清单一致" : idle}。收到了新文件的话，按 o 选择` : undefined, [...(noFile ? [["o", "选择文件"] as KeyHint] : []), ["c", "切换同步方式"]]);
       if (key === "o") return pickAnother();
       if (key !== "c") {
-        sayIdle();
+        // 不说「一致」，免得以为新文件已经同步了
+        if (noFile) io.out(NO_FILE, { end: NO_FILE, tone: "idle" });
+        else sayIdle();
         break;
       }
       const kind = await choosePlace(isFile, await placeName(), io);
@@ -2902,19 +2906,24 @@ async function readGivenKit(arg: string, sys: Sys, io: CliIO): Promise<{ path: s
 
 /** 收到的文件以后存在哪里：「下载」里的可能会被删掉，存进自己那一份；其他地方（U 盘、网盘文件夹）就在原处 */
 async function ownFile(path: string, last: string | undefined, sys: Sys): Promise<string> {
-  const downloads = await downloadsDir(sys);
-  const isIn = (p: string) => downloads !== undefined && p.toLowerCase().startsWith(`${downloads}\\`.toLowerCase());
-  if (!isIn(path)) return path;
-  if (last !== undefined && !isGitHubRef(last) && !isIn(last) && typeof (await readBundle(sys, last)) === "object") return last;
+  if (!(await isDownloaded(path, sys))) return path;
+  if (last !== undefined && !isGitHubRef(last) && !(await isDownloaded(last, sys)) && typeof (await readBundle(sys, last)) === "object") return last;
   const own = await kitFilePath(sys);
   // 新版 kp 存的看不懂，不能换掉：仍然用收到的那份
   return (await readBundle(sys, own)) === "newer" ? path : own;
 }
 
-const tellFile = (path: string, bundle: KitBundle, io: CliIO) => {
+async function isDownloaded(path: string, sys: Sys): Promise<boolean> {
+  const downloads = await downloadsDir(sys);
+  return downloads !== undefined && path.toLowerCase().startsWith(`${downloads}\\`.toLowerCase());
+}
+const FOUND_NEW = "在「下载」里找到新的清单";
+
+/** found：kp 自己在「下载」里找到的，写明是从哪来的 */
+const tellFile = (path: string, bundle: KitBundle, io: CliIO, found?: string) => {
   const details = [savedTime(bundle) && `${savedTime(bundle)} 保存`, bundle.from && `来自 ${bundle.from}`].filter(Boolean).join("，");
   const name = path.split(/[\\/]/).at(-1)!;
-  io.out(`✓ 已读取 ${name}${details && `（${details}）`}`, { step: "读取清单", detail: [name, details].filter(Boolean).join("，") });
+  io.out(`✓ ${found ?? "已读取"} ${name}${details && `（${details}）`}`, { step: found ?? "读取清单", detail: [name, details].filter(Boolean).join("，") });
 };
 
 /** 第一次还原时自己找清单：「下载」里的文件，或已登录的 GitHub。只找到一份才算 */
@@ -2992,7 +3001,7 @@ async function handleSync(args: string[], sys: Sys, io: CliIO, byHand = false): 
       const versions = known.versions ?? addVersion(undefined, mine);
       const news = (await findKitFiles(sys, lastPath, mine.id)).filter((f) => compareBundle(f.bundle, versions).isNew).sort((a, b) => (a.bundle.savedAt < b.bundle.savedAt ? 1 : -1))[0];
       if (news) {
-        tellFile(news.path, news.bundle, io);
+        tellFile(news.path, news.bundle, io, (await isDownloaded(news.path, sys)) ? FOUND_NEW : undefined);
         return run({ target: news.path, source: news.bundle, twoWay: true, received: true, own: await ownFile(news.path, lastPath, sys) });
       }
       return run({ target: lastPath, source: mine, twoWay: true, own: lastPath });
@@ -3057,7 +3066,7 @@ async function handleSync(args: string[], sys: Sys, io: CliIO, byHand = false): 
       return 1;
     }
     if (typeof chosen === "number") return chosen;
-    tellFile(chosen.path, chosen.bundle, io);
+    tellFile(chosen.path, chosen.bundle, io, found && "在「下载」里找到清单");
     const known = received && received.id === chosen.bundle.id ? await readSyncedKit(sys, bundlePlace(received)) : undefined;
     // 选文件时已经问过；直接写了路径的照用
     if (given !== undefined && received && received.id === chosen.bundle.id && !compareBundle(chosen.bundle, known?.versions ?? addVersion(undefined, received)).isNew && received.savedAt !== chosen.bundle.savedAt) {

@@ -27,7 +27,7 @@ const KIT = "选择要保存的软件和设置";
 const LISTS = { remove: "勾选要从清单里删除的内容", replace: "勾选要用本机设置换掉的软件" } as const;
 const RESTORE_PAGE = "选择要还原的内容";
 const SYNC_PAGES = [RESTORE_PAGE, "清单有更新", "本机有变化", "清单和本机都有变化", "没有新的变化，这些还没有同步", "有几项需要你选择"];
-const END_PAGES = ["软件和设置都和清单一致", "没有新的变化", "没有要还原的"];
+const END_PAGES = ["软件和设置都和清单一致", "没有新的变化", "没有要还原的", "没有找到新的清单文件"];
 const REMOVE = "从清单里删除本机没有的内容…";
 const RESELECT = "重新选择要同步的内容…";
 const RESTORE = "还原到本机";
@@ -1240,7 +1240,7 @@ describe("两台电脑用文件来回传", () => {
     const pickFile = end.includes("选择文件");
     const { syncPage, endPage } = await kp(sys, ["sync"], { choose, end });
     sys.exec = exec;
-    if (pickFile) expect(endPage).toBe("软件和设置都和清单一致\n没有找到新的清单文件\n回车 结束   o 选择文件   c 切换同步方式");
+    if (pickFile) expect(endPage).toBe("没有找到新的清单文件\n本机和上次的清单一致。收到了新文件的话，按 o 选择\n回车 结束   o 选择文件   c 切换同步方式");
     return syncPage;
   };
   const themeOf = async (sys: Sys) => JSON.parse(await sys.readFile(ZED)).theme;
