@@ -109,7 +109,7 @@ have_bun=""
 if [ "$have_bun" = "$bun_version" ]; then
   ok "Bun       $c_gray$bun_version$c_off"
 else
-  status "正在下载 Bun $bun_version（运行 kp 需要，约 40 MB）…"
+  status "正在下载 Bun $bun_version（运行 kp 需要）…"
   fetch "$BUN_BASE/bun-v$bun_version/SHASUMS256.txt" "$TMP/bun-sums.txt"
   fetch "$BUN_BASE/bun-v$bun_version/$bun_zip" "$TMP/$bun_zip"
   check_hash "$TMP/$bun_zip" "$TMP/bun-sums.txt" "$bun_zip"
